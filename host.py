@@ -496,7 +496,7 @@ def llm_stream(url, headers, body, on_delta, timeout=180):
             msg = json.loads(e.read()).get("error")
         except Exception:  # noqa: BLE001
             msg = e.reason
-        raise RuntimeError(f"модель ответила {e.code}: {str(msg)[:200]}")
+        raise RuntimeError(f"модель ответила {e.code}: {str(msg)[:600]}")
     if not fin:     # соединение закрылось без [DONE] и finish_reason: обрывок — не ответ, недописанный вызов не исполняем (аудит Х-02)
         raise RuntimeError("поток модели оборвался до конца ответа")
     out = [calls[i] for i in sorted(calls)]
@@ -512,6 +512,7 @@ class Host:
         self.kits_fn, self.run_tool, self.attach = kits_fn, run_tool, attach
         self.pushers = {}
         self.fns = {}           # ассистент → его тулзы последнего хода: замер контекста после сжатия считает и их
+        self.blk = {}           # вызов хода → его блоки: при сбое хода сделанное уходит в ленту
         self.cx = {}            # вызов хода → окно последнего шага {ctx, window}: лента обновляет его по шагам
 
     # ---------- вызовы из Сети ----------
@@ -539,7 +540,19 @@ class Host:
                 self.turn(call["call"], a, ctx)
             except Exception as e:  # noqa: BLE001 — ход сорвался: Сеть должна узнать, иначе собеседник ждёт вечно
                 self.log("host: ход сорвался", repr(e)[:300])
-                self.reply(call["call"], a, f"Ассистент не смог ответить: {str(e)[:160]}", [], None, error=True)
+                why = str(e)[:600]
+                try:        # модель узнает в следующем ходе, что этот сорвался и почему
+                    aid = str(a["assistant"]["id"])
+                    add(db(self.home), aid, self.chat_key(a["client"]["id"], a.get("thread")), "user",
+                        time.strftime("[%d.%m %H:%M UTC] ", time.gmtime()) + "[событие Сети — собеседник видит его плашкой] Твой ход "
+                        f"сорвался: {why}. Сделанное до сбоя — выше в истории; собеседнику ты в этом ходе ничего не ответил.",
+                        turn=int(time.time() * 1000))
+                except Exception as e2:  # noqa: BLE001
+                    self.log("host: событие сбоя не записано", repr(e2)[:200])
+                # шаги, сделанные до сбоя, — в ленту, а не пустым списком
+                self.reply(call["call"], a, why, self.blk.pop(call["call"], []), None, error=True)
+            finally:
+                self.blk.pop(call["call"], None)
             return None
         return False, "неизвестный вызов"
 
@@ -748,6 +761,7 @@ class Host:
             route = {**route, ADMIN_FN: {"kind": "node", "title": "Зову ответственного", "emoji": "🧑‍💼"}}
         self.fns[aid] = fns
         blocks, files, usage, final, empty = [], [], {}, "", 0
+        self.blk[call] = blocks      # сорвётся ход — сделанные шаги уйдут в ленту вместе с причиной
         kits = self.kits_fn()
         for rnd in range(ROUNDS):
             msgs = context(c, aid, chat, system, think=conf["model"].get("provider") != "own")

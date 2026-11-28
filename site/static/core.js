@@ -467,6 +467,7 @@ const NET_IC = {
   pen: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   off: '<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>',
   fold: '<path d="M5 9h14M5 15h14"/><path d="M9 4l3 3 3-3M9 20l3-3 3 3"/>',
+  warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.2v.3"/>',
   moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
   play: '<path d="M8 5l11 7-11 7z"/>',
   stub: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 12h8"/>',
@@ -476,6 +477,7 @@ function netKind(m, t) {
   if (m.net === 'asst_tell') return ['pen', 'info'];   // «ассистент получил сообщение от …» — собеседник видит пометку без текста
   if (m.net === 'asst_off') return ['off', 'wait'];   // машина владельца выключена — письмо ждёт
   if (m.net === 'asst_compact') return ['fold', 'info'];   // контекст ассистента сжат
+  if (m.net === 'asst_fail') return ['warn', 'no'];   // ход ассистента сорвался: лимит, ошибка модели
   if (m.net === 'stub_event') return ['stub', 'info'];   // событие стороннего сервиса через мост: оплатил, заказал
   if (m.net === 'asst_sleep') return ['moon', 'wait'];   // ассистент спит до…
   if (m.net === 'asst_wake') return ['play', 'yes'];     // проснулся
