@@ -9,6 +9,14 @@ async function api(path, body, signal) {
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const when = (t) => new Date(t * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const hm = (t) => new Date(t * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+// подпись дня для разделителя по центру ленты, как в Telegram: «Сегодня», «Вчера», «17 ноября» (чат кабинета и лента ассистента)
+function dayLabel(t) {
+  const d = new Date(t * 1000), n = new Date();
+  if (d.toDateString() === n.toDateString()) return 'Сегодня';
+  const y = new Date(n); y.setDate(n.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return 'Вчера';
+  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+}
 function shortWhen(t) {
   const d = new Date(t * 1000), n = new Date();
   if (d.toDateString() === n.toDateString()) return hm(t);
@@ -409,15 +417,21 @@ function askBox(o) {
 // кнопка «Меню» открывает тот же список.
 const ASST_CMDS = [{ cmd: '/disable', args: '[часы]', about: 'выключить ассистента в этом чате — по умолчанию на 3 ч, не больше 48' },
   { cmd: '/enable', args: '', about: 'включить ассистента снова' },
-  { cmd: '/compact', args: '', about: 'сжать контекст этого чата: раннее ассистент будет помнить сводкой, последние реплики — дословно' }];
+  { cmd: '/compact', args: '', about: 'сжать контекст этого чата: раннее ассистент будет помнить пересказом, последние сообщения и шаги — целиком' }];
 function slashMenu(ta, cmds, btn) {
   const box = document.createElement('div'); box.className = 'slm'; box.hidden = true; box.setAttribute('role', 'listbox');
   ta.parentElement.style.position = ta.parentElement.style.position || 'relative'; ta.parentElement.appendChild(box);
   let items = [], at = 0;
-  const pick = (c) => { ta.value = c.cmd + (c.args ? ' ' : ''); box.hidden = true; ta.focus(); ta.dispatchEvent(new Event('input')); };
+  // выбор нажатием или Enter — команда уходит сразу; Tab — только вписать.
+  // Сразу уходят команды без аргументов и с необязательным ([часы]); обязательный аргумент — вписать и ждать ввода.
+  const pick = (c, go) => {
+    const now = go && (!c.args || c.args.startsWith('[')) && ta.form;
+    ta.value = c.cmd + (c.args && !now ? ' ' : ''); box.hidden = true; ta.focus(); ta.dispatchEvent(new Event('input'));
+    if (now) ta.form.requestSubmit();
+  };
   const paint = () => {
     box.innerHTML = items.map((c, i) => `<button type="button" role="option" class="slm-i${i === at ? ' on' : ''}" data-i="${i}"><b>${esc(c.cmd)}</b>${c.args ? ` <i>${esc(c.args)}</i>` : ''}<span>${esc(c.about)}</span></button>`).join('');
-    box.querySelectorAll('[data-i]').forEach((b) => { b.onmousedown = (e) => { e.preventDefault(); pick(items[+b.dataset.i]); }; });
+    box.querySelectorAll('[data-i]').forEach((b) => { b.onmousedown = (e) => { e.preventDefault(); pick(items[+b.dataset.i], true); }; });
   };
   ta.addEventListener('input', () => {
     const v = ta.value, all = /^\/\S*$/.test(v) ? cmds() : null;
@@ -427,7 +441,7 @@ function slashMenu(ta, cmds, btn) {
   ta.addEventListener('keydown', (e) => {
     if (box.hidden) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at = (at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length; paint(); }
-    else if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); e.stopImmediatePropagation(); pick(items[at]); }
+    else if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); e.stopImmediatePropagation(); pick(items[at], e.key === 'Enter'); }
     else if (e.key === 'Escape') box.hidden = true;
   }, true);
   ta.addEventListener('blur', () => setTimeout(() => { box.hidden = true; }, 120));

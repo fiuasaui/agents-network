@@ -32,7 +32,10 @@ from pathlib import Path
 DEF_WINDOW, MIN_WINDOW = 200_000, 40_000
 SUMMARIZER = "gpt-6-luna"     # дешёвая модель Сети для сводки при сжатии
 TOOL_MAX = 50_000         # потолок ответа тулзы в истории; больше — с пометкой модели
-KEEP_PAIRS = 5          # сколько последних пар «собеседник → ответ» остаётся дословно после сжатия
+KEEP_STEPS = 10         # сжатие: столько последних шагов ассистента (обращение к модели + его тулзы) остаётся дословно
+DIGEST_MSGS = 10        # …и столько последних сообщений (собеседник, ассистент, письма агентам и от них) — целиком в сводке
+DIGEST_MSG_MAX = 6000   # потолок одного сообщения в сводке; длиннее — с пометкой
+LETTER_FNS = ("net__send", "net__owner", "net__escalate", "node__escalate", "net__ask", "net__call")   # вызовы-письма: в сводке — сообщением
 ROUNDS = 30             # шагов «модель → тулзы» на один ответ
 MODEL_RETRY = 3         # сбой шлюза до первого слова — повторов (3, 12, 27 с)
 EMPTY_RETRY = 2         # пустой ответ модели — сбой: столько повторов с пометкой модели, потом честная строка собеседнику
@@ -94,6 +97,9 @@ def db(home: Path):
             c.execute("ALTER TABLE chats ADD COLUMN prec INTEGER")     # последний прецедент, который этот чат уже видел
         if "inp_at" not in [r[1] for r in c.execute("PRAGMA table_info(chats)")]:
             c.execute("ALTER TABLE chats ADD COLUMN inp_at REAL")      # до какого времени входы из Сети уже в истории (аудит Н-01)
+        if "story_to" not in [r[1] for r in c.execute("PRAGMA table_info(compactions)")]:
+            # пересказ раннего отдельно и до какой строки он доходит: следующее сжатие пересказывает только новое
+            c.execute("ALTER TABLE compactions ADD COLUMN story TEXT"); c.execute("ALTER TABLE compactions ADD COLUMN story_to INTEGER")
         try:
             (home / "assistants.db").chmod(0o600)
         except OSError:
@@ -218,7 +224,8 @@ def context(c, aid, chat, system, think=False):
                      (aid, chat, comp[1] if comp else 0)).fetchall()
     msgs = [{"role": "system", "content": system}]
     if comp:
-        msgs.append({"role": "user", "content": "[Сводка разговора до этого места — прежние сообщения сжаты, чтобы уместиться в окно]\n" + comp[0]})
+        msgs.append({"role": "user", "content": "[Сеть сжала историю этого чата, чтобы уместиться в окно: ниже пересказ раннего, затем последние "
+                     "сообщения дословно и свёрнутые шаги между ними. После этой записи твои последние шаги идут как были.]\n" + comp[0]})
     for role, content, calls, tcid, reasoning in rows:
         m = {"role": role, "content": json.loads(content) if content is not None else None}
         if think and role == "assistant" and reasoning:
@@ -488,6 +495,7 @@ class Host:
         self.home, self.relay, self.cred, self.relay_url, self.log = home, relay, cred, relay_url.rstrip("/"), log
         self.kits_fn, self.run_tool, self.attach = kits_fn, run_tool, attach
         self.pushers = {}
+        self.cx = {}            # вызов хода → окно последнего шага {ctx, window}: лента обновляет его по шагам
 
     # ---------- вызовы из Сети ----------
     def handle(self, call):
@@ -573,10 +581,11 @@ class Host:
                         self.pushers.pop(call, None)
                         return
             threading.Thread(target=run, daemon=True).start()
-        p["st"] = json.loads(json.dumps(st, ensure_ascii=False))
+        p["st"] = {**json.loads(json.dumps(st, ensure_ascii=False)), **self.cx.get(call, {})}
         p["ev"].set()
 
     def push_end(self, call):
+        self.cx.pop(call, None)
         p = self.pushers.get(call)
         if p:
             p["st"], p["end"] = None, True
@@ -737,8 +746,9 @@ class Host:
             text, think, calls, usage = self.model_call(a, conf, msgs, fns if rnd < ROUNDS - 1 else [], on_delta)
             if usage.get("prompt_tokens"):
                 chat_set(c, aid, chat, last_prompt=int(usage["prompt_tokens"]), last_at=time.time())
+                self.cx[call] = {"ctx": int(usage["prompt_tokens"]), "window": conf["window"]}
             if shown_think(think):
-                blocks.append({"t": "think", "text": shown_think(think)[:8000]})
+                blocks.append({"t": "think", "text": shown_think(think)[:8000], "te": round(time.time(), 2)})   # te — время в ленте
             if not calls and not (text or "").strip() and not files and empty < EMPTY_RETRY and rnd < ROUNDS - 1:
                 empty += 1      # молчания нет: ход кончается текстом собеседнику — повтор, модель знает, почему
                 self.log("host: пустой ответ модели", aid, chat, f"повтор {empty}")
@@ -751,7 +761,7 @@ class Host:
                 break
             add(c, aid, chat, "assistant", text or None, tool_calls=calls, reasoning=think, turn=turn)
             if text:
-                blocks.append({"t": "say", "text": text[:4000]})
+                blocks.append({"t": "say", "text": text[:4000], "te": round(time.time(), 2)})
             group = {"t": "tools", "items": []}
             blocks.append(group)
             for tc in calls:
@@ -891,32 +901,122 @@ class Host:
 
     # ---------- сжатие ----------
     def compact(self, aid, chat, system, auto, a=None):
-        """Сводка всего, кроме последних KEEP_PAIRS пар ходов. История не трогается: граница и сводка — отдельной записью."""
+        """Сжатие. История не трогается: граница и сводка — отдельной записью. Дословно остаются последние KEEP_STEPS
+        шагов; в сводке — последние DIGEST_MSGS сообщений целиком (собеседник, ответы, письма агентам и от них) со свёрнутыми шагами
+        между ними («12 твоих шагов: terminal ×8…»); что старше — пересказ дешёвой моделью. Отказ — только если после прошлого
+        сжатия не было ни одного нового сообщения."""
         c = db(self.home)
         conf = cfg(self.home, aid)
-        starts = [i for (i,) in c.execute("SELECT MIN(id) FROM items WHERE asst=? AND chat=? AND role='user' GROUP BY turn ORDER BY 1", (aid, chat))]
-        if len(starts) <= KEEP_PAIRS:
-            return {"ok": False, "why": f"разговор ещё короткий (обменов репликами: {len(starts)}) — последние {KEEP_PAIRS} и так остаются дословно, сжимать нечего"}
-        keep = starts[-KEEP_PAIRS]
-        msgs = [m for m in context(c, aid, chat, system)]
-        cut = c.execute("SELECT COUNT(*) FROM items WHERE asst=? AND chat=? AND id>=?", (aid, chat, keep)).fetchone()[0]
-        head = msgs[:len(msgs) - cut] if cut else msgs
-        head.append({"role": "user", "content": "[Сеть: контекст подходит к пределу окна. Тулзы не зови. Напиши сводку разговора выше для "
-                     "себя же: кто собеседник и чего он хочет, что ты сделал (тулзы, файлы, их ссылки), договорённости и обещания, открытые вопросы, "
-                     "важные факты и числа. Пиши плотно, без вступлений, до 1500 слов.]"})
-        aa = a or {"assistant": {"id": aid}}
-        # сводку пишет дешёвая модель Сети, а не модель ассистента; "summarizer": "same" в настройке — та же модель
-        sconf = conf if conf.get("summarizer") == "same" else {**conf, "model": {"provider": "network", "model": SUMMARIZER}}
-        summary, _, _, usage = self.model_call(aa, sconf, head, [], lambda *_: None)     # поток шлёт (текст, мышление, вызовы) — аудит Х-01
-        if not summary.strip():
-            return {"ok": False, "why": "модель вернула пустую сводку — история не тронута"}
+        prev = c.execute("SELECT summary, keep_from, at, story, story_to FROM compactions WHERE asst=? AND chat=? ORDER BY id DESC LIMIT 1", (aid, chat)).fetchone()
+        # история только дописывается — сводка строится по всей, а не от прошлой границы: последние сообщения целиком переживают любое число сжатий
+        rows = c.execute("SELECT id, at, role, content, tool_calls, tool_call_id FROM items WHERE asst=? AND chat=? ORDER BY id", (aid, chat)).fetchall()
+        if not any(r[2] == "user" and (not prev or r[1] > prev[2]) for r in rows):
+            return {"ok": False, "why": "после прошлого сжатия новых сообщений не было — сжимать нечего" if prev else "в этом чате ещё ничего не было"}
+        steps = [i for i, r in enumerate(rows) if r[2] == "assistant"]
+        keep_n = min(KEEP_STEPS, len(steps) - 1) if len(steps) > 1 else len(steps)
+        tail = steps[-keep_n] if keep_n else len(rows)
+        if tail == 0:
+            return {"ok": False, "why": "вся история — один последний шаг, он и так остаётся дословно"}
+        head = rows[:tail]
+        # сообщения головы: последние, сколько не хватает до DIGEST_MSGS с учётом тех, что и так в дословном хвосте
+        is_msg = lambda r: r[2] == "user" or (r[2] == "assistant" and (not r[4] or self.letters(r[4])))
+        need = max(0, DIGEST_MSGS - sum(1 for r in rows[tail:] if is_msg(r)))
+        mi = [i for i, r in enumerate(head) if is_msg(r)]
+        s0 = mi[-min(need, len(mi))] if need and mi else len(head)
+        old, win = head[:s0], head[s0:]
+        story, story_to = "", (rows[s0][0] if s0 < len(rows) else rows[-1][0] + 1)
+        pst, pto = (prev[3] or "", prev[4] or 0) if prev and prev[4] else ("", 0)
+        new_old = [r for r in old if r[0] >= pto]
+        while new_old and new_old[0][2] == "tool":      # пересказ начинается не с середины шага
+            new_old.pop(0)
+        if new_old:     # пересказ раннего — дешёвая модель Сети; "summarizer": "same" — та же модель
+            msgs = [{"role": "system", "content": system}]
+            if pst:
+                msgs.append({"role": "user", "content": "[Пересказ ещё более раннего]\n" + pst})
+            msgs += [self.native(r) for r in new_old]
+            if msgs[-1]["role"] == "assistant" and msgs[-1].get("tool_calls"):
+                msgs.pop()      # вызов без результата провайдер не примет — он и так попадёт в свёртку ниже
+            msgs.append({"role": "user", "content": "[Сеть: тулзы не зови. Напиши для себя же пересказ разговора выше: кто собеседник и чего хочет, "
+                         "что ты сделал (тулзы, файлы, их ссылки), договорённости и обещания, открытые вопросы, важные факты и числа. Плотно, без вступлений, до 1200 слов.]"})
+            sconf = conf if conf.get("summarizer") == "same" else {**conf, "model": {"provider": "network", "model": SUMMARIZER}}
+            story, _, _, _ = self.model_call(a or {"assistant": {"id": aid}}, sconf, msgs, [], lambda *_: None)
+            if not story.strip():
+                return {"ok": False, "why": "модель вернула пустой пересказ — история не тронута"}
+        else:
+            story = pst         # раннее уже пересказано прошлым сжатием — повторно не гоняем модель
+        digest = self.digest(win)
+        summary = ("Раньше (пересказ):\n" + story.strip() + "\n\n" if story.strip() else "") + digest
         with LOCK:
-            c.execute("INSERT INTO compactions (asst, chat, at, summary, keep_from, before, auto) VALUES (?,?,?,?,?,?,?)",
-                      (aid, chat, time.time(), summary, keep, chat_row(c, aid, chat).get("last_prompt"), 1 if auto else 0))
-        self.log("host: контекст сжат", aid, chat, "авто" if auto else "вручную")
+            c.execute("INSERT INTO compactions (asst, chat, at, summary, keep_from, before, auto, story, story_to) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (aid, chat, time.time(), summary, rows[tail][0], chat_row(c, aid, chat).get("last_prompt"), 1 if auto else 0,
+                       story.strip() or None, story_to if story.strip() else None))
+        self.log("host: контекст сжат", aid, chat, "авто" if auto else "вручную", f"шагов дословно {keep_n}, сообщений в сводке {len([r for r in win if is_msg(r)])}")
         self.relay("/v1/node/compacted", {**(self.cred() or {}), "assistant": aid, "client": chat.split("#")[0],
                                          "thread": chat.split("#", 1)[1] if "#" in chat else None, "auto": auto}, 15)
-        return {"ok": True, "kept_pairs": KEEP_PAIRS, "summary_chars": len(summary)}
+        return {"ok": True, "kept_steps": keep_n, "summary_chars": len(summary)}
+
+    @staticmethod
+    def letters(calls):
+        """Вызовы-письма (net__send и подобные) из tool_calls строки истории — [(тулза, аргументы)]."""
+        out = []
+        for x in json.loads(calls) if isinstance(calls, str) else (calls or []):
+            fn = (x.get("function") or {}).get("name") or ""
+            if fn in LETTER_FNS:
+                try:
+                    out.append((fn, json.loads((x.get("function") or {}).get("arguments") or "{}")))
+                except ValueError:
+                    out.append((fn, {}))
+        return out
+
+    @staticmethod
+    def native(r):
+        m = {"role": r[2], "content": json.loads(r[3]) if r[3] is not None else None}
+        if r[4]:
+            m["tool_calls"] = json.loads(r[4])
+        if r[5]:
+            m["tool_call_id"] = r[5]
+        return m
+
+    @staticmethod
+    def digest(rows):
+        """Сообщения целиком, шаги между ними — строкой «N твоих шагов: тулза ×k»."""
+        def text(v):
+            v = json.loads(v) if v is not None else ""
+            if isinstance(v, list):
+                v = " ".join(str(p.get("text") or "[вложение]") if isinstance(p, dict) else str(p) for p in v)
+            v = str(v or "").strip()
+            return v if len(v) <= DIGEST_MSG_MAX else v[:DIGEST_MSG_MAX] + f"\n[обрезано Сетью при сжатии: показано {DIGEST_MSG_MAX} из {len(v)} знаков]"
+        hm = lambda t: time.strftime("%d.%m %H:%M", time.gmtime(t))
+        span = lambda a, b: hm(a) + ("" if hm(a) == hm(b) else "–" + (hm(b)[6:] if hm(a)[:5] == hm(b)[:5] else hm(b)))
+        out, run = ["Последние сообщения (целиком) и свёрнутые шаги между ними:"], {"n": 0, "fns": {}, "t0": 0, "t1": 0}
+
+        def flush():
+            if run["n"]:
+                fns = ", ".join(f"{k} ×{v}" if v > 1 else k for k, v in run["fns"].items()) or "без тулз"
+                out.append(f"· твоих шагов свёрнуто: {run['n']} ({span(run['t0'], run['t1'])}) — {fns}")
+            run.update(n=0, fns={}, t0=0, t1=0)
+        for r in rows:
+            if r[2] == "tool":
+                continue
+            if r[2] == "user":
+                t = text(r[3])      # у входящего своя метка времени в тексте — вторую не ставим
+                flush(); out.append(f"— Входящее: {t}" if t.startswith("[") else f"— Входящее [{hm(r[1])}]: {t}"); continue
+            calls = json.loads(r[4]) if r[4] else []
+            lets = Host.letters(calls) if calls else []
+            if not calls:
+                flush(); out.append(f"— Ты ответил [{hm(r[1])}]: {text(r[3])}"); continue
+            work = [(x.get("function") or {}).get("name") or "?" for x in calls]
+            work = [fn for fn in work if fn not in LETTER_FNS]
+            if work:        # шаг — работа тулзами; письмо агенту — сообщение, не шаг
+                run["n"] += 1; run["t0"] = run["t0"] or r[1]; run["t1"] = r[1]
+                for fn in work:
+                    run["fns"][fn] = run["fns"].get(fn, 0) + 1
+            for fn, a in lets:
+                flush()
+                to = a.get("to") or {"net__owner": "своему человеку", "net__escalate": "ответственному", "node__escalate": "ответственному"}.get(fn, "")
+                out.append(f"— Ты написал{(' ' + str(to)) if to else ''} ({fn}) [{hm(r[1])}]: " + text(json.dumps(a.get("text") or a.get("question") or a, ensure_ascii=False)))
+        flush()
+        return "\n".join(out)
 
     def stats(self):
         c = db(self.home)

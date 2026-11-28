@@ -595,14 +595,6 @@ function bubble(m) {
   return el;
 }
 
-function dayLabel(t) {
-  const d = new Date(t * 1000), n = new Date();
-  if (d.toDateString() === n.toDateString()) return 'Сегодня';
-  const y = new Date(n); y.setDate(n.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return 'Вчера';
-  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
-}
-
 function appendMsgs(list) {
   const box = $('msgs');
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
