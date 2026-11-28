@@ -10,8 +10,8 @@
               или {"provider": "own", "url": "…/v1/chat/completions", "key": "…", "model": "…"} — своя, ключ с машины не уходит
    "window": 200000, "autocompact": true}
 История только дописывается: вызов тулзы и её результат остаются как были. Когда окно хода (prompt_tokens из usage)
-подошло к порогу (окно минус 15%), узел сжимает: сводка всего, кроме последних 5 пар ходов, — следующий контекст
-= системный промпт + сводка + эти пары. Сжать вручную — вызов __compact__ (кнопка в кабинете).
+дошло до окна, узел сжимает: пересказ разговора моделью по промпту сжатия, последние 10 сообщений дословно,
+последние 10 шагов как были; затем замер нового контекста запросом к модели. Сжать вручную — /compact собеседника (__compact__).
 Прецеденты — оперативные уточнения владельца, таблица precedents здесь же: блоком сразу после промпта всем
 ассистентам машины (или одному — scope), по приоритету «частный случай · обычное уточнение · частая ситуация». Пишет
 администратор или человек запросом к узлу (POST /precedent воркера или /v1/assistant/precedent через Сеть → __precedent__);
@@ -35,6 +35,23 @@ TOOL_MAX = 50_000         # потолок ответа тулзы в истор
 KEEP_STEPS = 10         # сжатие: столько последних шагов ассистента (обращение к модели + его тулзы) остаётся дословно
 DIGEST_MSGS = 10        # …и столько последних сообщений (собеседник, ассистент, письма агентам и от них) — целиком в сводке
 DIGEST_MSG_MAX = 6000   # потолок одного сообщения в сводке; длиннее — с пометкой
+COMPACT_PROMPT = """Ты делаешь пересказ разговора ИИ-ассистента для сжатия его контекста (по образцу сжатия Claude Code). Ниже — системный промпт
+ассистента и расшифровка разговора. Сам разговор не продолжай и собеседнику не отвечай: после сжатия ассистент будет видеть только твой
+пересказ, последние сообщения дословно и последние шаги, — пиши так, чтобы он продолжил работу без потерь. Обращайся к ассистенту на «ты».
+
+Сначала в <analysis> коротко пройди разговор по порядку: каждый запрос собеседника, что ты сделал, где были ошибки и правки. Потом в <summary>
+разделы (пустой раздел — «нет»):
+1. Собеседник и его запросы — кто он и чего хочет, все явные просьбы и намерения подробно, как менялись.
+2. Все сообщения собеседника — каждое по порядку кратко, важные дословно (результаты тулз сюда не входят).
+3. Что ты сделал — тулзы и их итоги, файлы и ссылки на них, отправленные письма, что ответил собеседнику.
+4. Переписка с другими — кого звал или кому писал (владелец, ответственный, агенты), что они ответили.
+5. Договорённости и обещания — что ты обещал, о чём условились, решения собеседника.
+6. Ошибки и правки — что пошло не так, на что жаловался собеседник, как исправили.
+7. Факты — числа, имена, адреса, коды, цены, сроки, которые понадобятся дальше.
+8. Открытое — незавершённое и вопросы без ответа.
+9. На чём остановились — последнее, что делал, и следующий шаг, если он прямо следует из последнего запроса.
+Плотно, без вступлений; язык — как у собеседника."""
+TRANSCRIPT_ARG, TRANSCRIPT_RES = 1500, 2500     # потолки аргументов и результата тулзы в расшифровке для пересказа
 LETTER_FNS = ("net__send", "net__owner", "net__escalate", "node__escalate", "net__ask", "net__call")   # вызовы-письма: в сводке — сообщением
 ROUNDS = 30             # шагов «модель → тулзы» на один ответ
 MODEL_RETRY = 3         # сбой шлюза до первого слова — повторов (3, 12, 27 с)
@@ -43,6 +60,7 @@ EMPTY_NOTE = ("[событие Сети — собеседник его не в�
               "кончается твоим текстом собеседнику, он его ждёт. Ответь ему сейчас.")
 EMPTY_TEXT = "Ассистент не смог ответить — напиши ещё раз чуть позже."
 MAX_OUT = 4000
+PROBE_OUT = 16        # замер нового контекста после сжатия: ответ модели не нужен, нужен usage.prompt_tokens
 PRIORITIES = ("specific", "medium", "frequent")      # порядок в блоке: редкие меняются реже — стабильнее для кэша
 PREC_TITLE = {"specific": "ЧАСТНЫЕ СЛУЧАИ — применяй только если ситуация совпала точно, не притягивай к похожим",
               "medium": "ОБЫЧНЫЕ УТОЧНЕНИЯ", "frequent": "ЧАСТЫЕ СИТУАЦИИ — касаются многих, держи в виду постоянно"}
@@ -224,7 +242,7 @@ def context(c, aid, chat, system, think=False):
                      (aid, chat, comp[1] if comp else 0)).fetchall()
     msgs = [{"role": "system", "content": system}]
     if comp:
-        msgs.append({"role": "user", "content": "[Сеть сжала историю этого чата, чтобы уместиться в окно: ниже пересказ раннего, затем последние "
+        msgs.append({"role": "user", "content": "[Сеть сжала историю этого чата, чтобы уместиться в окно: ниже твой пересказ разговора, затем последние "
                      "сообщения дословно и свёрнутые шаги между ними. После этой записи твои последние шаги идут как были.]\n" + comp[0]})
     for role, content, calls, tcid, reasoning in rows:
         m = {"role": role, "content": json.loads(content) if content is not None else None}
@@ -495,6 +513,7 @@ class Host:
         self.home, self.relay, self.cred, self.relay_url, self.log = home, relay, cred, relay_url.rstrip("/"), log
         self.kits_fn, self.run_tool, self.attach = kits_fn, run_tool, attach
         self.pushers = {}
+        self.fns = {}           # ассистент → его тулзы последнего хода: замер контекста после сжатия считает и их
         self.cx = {}            # вызов хода → окно последнего шага {ctx, window}: лента обновляет его по шагам
 
     # ---------- вызовы из Сети ----------
@@ -617,7 +636,7 @@ class Host:
                 return
             time.sleep(min(60, float(r.get("retry_after") or 5) * (i + 1)))
 
-    def model_call(self, a, conf, msgs, fns, on_delta):
+    def model_call(self, a, conf, msgs, fns, on_delta, max_out=MAX_OUT):
         """Сбой шлюза до первого слова модели (502/503/504, обрыв связи) — повтор с паузой: собеседник не должен видеть
         «модель ответила 502» из-за минутного сбоя (замечание тестера 23.11). Начатый ответ не повторяем — дубли в ленте."""
         got = []
@@ -628,7 +647,7 @@ class Host:
             on_delta(*x)
         for i in range(MODEL_RETRY + 1):
             try:
-                return self.model_call1(a, conf, msgs, fns, d)
+                return self.model_call1(a, conf, msgs, fns, d, max_out)
             except Exception as e:  # noqa: BLE001
                 err = str(e)
                 transient = isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)) or re.search(r"ответила (429|50[0234])\b|оборвался", err)
@@ -637,9 +656,9 @@ class Host:
                 self.log("host: сбой модели, повтор", i + 1, err[:120])
                 time.sleep(3 * (i + 1) ** 2)
 
-    def model_call1(self, a, conf, msgs, fns, on_delta):
+    def model_call1(self, a, conf, msgs, fns, on_delta, max_out=MAX_OUT):
         m = conf["model"]
-        body = {"model": m.get("model"), "messages": msgs, "stream": True, "stream_options": {"include_usage": True}, "max_tokens": MAX_OUT,
+        body = {"model": m.get("model"), "messages": msgs, "stream": True, "stream_options": {"include_usage": True}, "max_tokens": max_out,
                 **({"tools": fns} if fns else {})}
         if m.get("provider") == "own":
             return llm_stream(m["url"], {"Authorization": "Bearer " + str(m.get("key") or "")}, body, on_delta)
@@ -729,6 +748,7 @@ class Host:
         if conf["escalate"]["on"] and not any((f.get("function") or {}).get("name") == ADMIN_FN for f in fns):
             fns = fns + [ADMIN_TOOL]        # узловая тулза: заявка ответственному; выключить — "escalate": {"on": false}
             route = {**route, ADMIN_FN: {"kind": "node", "title": "Зову ответственного", "emoji": "🧑‍💼"}}
+        self.fns[aid] = fns
         blocks, files, usage, final, empty = [], [], {}, "", 0
         kits = self.kits_fn()
         for rnd in range(ROUNDS):
@@ -903,8 +923,9 @@ class Host:
     def compact(self, aid, chat, system, auto, a=None):
         """Сжатие. История не трогается: граница и сводка — отдельной записью. Дословно остаются последние KEEP_STEPS
         шагов; в сводке — последние DIGEST_MSGS сообщений целиком (собеседник, ответы, письма агентам и от них) со свёрнутыми шагами
-        между ними («12 твоих шагов: terminal ×8…»); что старше — пересказ дешёвой моделью. Отказ — только если после прошлого
-        сжатия не было ни одного нового сообщения."""
+        между ними («12 твоих шагов: terminal ×8…»); перед ними — пересказ разговора: всегда запрос к модели с промптом COMPACT_PROMPT
+        по образцу Claude Code, потом замер нового контекста (measure). Отказ — только если после прошлого сжатия не было
+        ни одного нового сообщения."""
         c = db(self.home)
         conf = cfg(self.home, aid)
         prev = c.execute("SELECT summary, keep_from, at, story, story_to FROM compactions WHERE asst=? AND chat=? ORDER BY id DESC LIMIT 1", (aid, chat)).fetchone()
@@ -923,37 +944,55 @@ class Host:
         need = max(0, DIGEST_MSGS - sum(1 for r in rows[tail:] if is_msg(r)))
         mi = [i for i, r in enumerate(head) if is_msg(r)]
         s0 = mi[-min(need, len(mi))] if need and mi else len(head)
-        old, win = head[:s0], head[s0:]
-        story, story_to = "", (rows[s0][0] if s0 < len(rows) else rows[-1][0] + 1)
+        win = head[s0:]
+        # пересказ — всегда запросом к модели, по образцу сжатия Claude Code: всё новое с прошлого пересказа, включая
+        # последние сообщения и шаги (они останутся и дословно), поверх прошлого пересказа. "summarizer": "same" — та же модель
         pst, pto = (prev[3] or "", prev[4] or 0) if prev and prev[4] else ("", 0)
-        new_old = [r for r in old if r[0] >= pto]
-        while new_old and new_old[0][2] == "tool":      # пересказ начинается не с середины шага
-            new_old.pop(0)
-        if new_old:     # пересказ раннего — дешёвая модель Сети; "summarizer": "same" — та же модель
-            msgs = [{"role": "system", "content": system}]
-            if pst:
-                msgs.append({"role": "user", "content": "[Пересказ ещё более раннего]\n" + pst})
-            msgs += [self.native(r) for r in new_old]
-            if msgs[-1]["role"] == "assistant" and msgs[-1].get("tool_calls"):
-                msgs.pop()      # вызов без результата провайдер не примет — он и так попадёт в свёртку ниже
-            msgs.append({"role": "user", "content": "[Сеть: тулзы не зови. Напиши для себя же пересказ разговора выше: кто собеседник и чего хочет, "
-                         "что ты сделал (тулзы, файлы, их ссылки), договорённости и обещания, открытые вопросы, важные факты и числа. Плотно, без вступлений, до 1200 слов.]"})
-            sconf = conf if conf.get("summarizer") == "same" else {**conf, "model": {"provider": "network", "model": SUMMARIZER}}
-            story, _, _, _ = self.model_call(a or {"assistant": {"id": aid}}, sconf, msgs, [], lambda *_: None)
-            if not story.strip():
-                return {"ok": False, "why": "модель вернула пустой пересказ — история не тронута"}
-        else:
-            story = pst         # раннее уже пересказано прошлым сжатием — повторно не гоняем модель
+        new = [r for r in rows if r[0] >= pto]
+        while new and new[0][2] == "tool":      # пересказ начинается не с середины шага
+            new.pop(0)
+        # модели — расшифровка одним текстом, инструкция — системной ролью: репликами дешёвая модель продолжает разговор вместо пересказа
+        msgs = [{"role": "system", "content": COMPACT_PROMPT},
+                {"role": "user", "content": "=== Системный промпт ассистента ===\n" + system[:12000]
+                 + ("\n\n=== Пересказ более раннего разговора (прошлое сжатие) ===\n" + pst if pst else "")
+                 + "\n\n=== Расшифровка разговора" + (" после прошлого пересказа" if pst else "") + " ===\n" + self.transcript(new)
+                 + "\n\n=== Конец расшифровки. Теперь <analysis>, затем <summary> по разделам. ==="}]
+        sconf = conf if conf.get("summarizer") == "same" else {**conf, "model": {"provider": "network", "model": SUMMARIZER}}
+        try:
+            out, _, _, su = self.model_call(a or {"assistant": {"id": aid}}, sconf, msgs, [], lambda *_: None, 8000)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "why": f"модель не сделала пересказ ({str(e)[:160]}) — история не тронута"}
+        m = re.search(r"<summary>(.*?)(?:</summary>|$)", out or "", re.S)
+        story = (m.group(1) if m else re.sub(r"<analysis>.*?(</analysis>|$)", "", out or "", flags=re.S)).strip()
+        if not story:
+            return {"ok": False, "why": "модель вернула пустой пересказ — история не тронута"}
+        story_to = rows[-1][0] + 1
         digest = self.digest(win)
-        summary = ("Раньше (пересказ):\n" + story.strip() + "\n\n" if story.strip() else "") + digest
+        summary = "Пересказ разговора (сделан при сжатии):\n" + story + "\n\n" + digest
         with LOCK:
             c.execute("INSERT INTO compactions (asst, chat, at, summary, keep_from, before, auto, story, story_to) VALUES (?,?,?,?,?,?,?,?,?)",
                       (aid, chat, time.time(), summary, rows[tail][0], chat_row(c, aid, chat).get("last_prompt"), 1 if auto else 0,
-                       story.strip() or None, story_to if story.strip() else None))
-        self.log("host: контекст сжат", aid, chat, "авто" if auto else "вручную", f"шагов дословно {keep_n}, сообщений в сводке {len([r for r in win if is_msg(r)])}")
+                       story, story_to))
+        before = int(chat_row(c, aid, chat).get("last_prompt") or 0) or None
+        after = self.measure(a, conf, c, aid, chat, system)
+        if after:
+            chat_set(c, aid, chat, last_prompt=after)
+        self.log("host: контекст сжат", before, "→", after, aid, chat, "авто" if auto else "вручную", f"шагов дословно {keep_n}, сообщений в сводке {len([r for r in win if is_msg(r)])}")
         self.relay("/v1/node/compacted", {**(self.cred() or {}), "assistant": aid, "client": chat.split("#")[0],
-                                         "thread": chat.split("#", 1)[1] if "#" in chat else None, "auto": auto}, 15)
-        return {"ok": True, "kept_steps": keep_n, "summary_chars": len(summary)}
+                                         "thread": chat.split("#", 1)[1] if "#" in chat else None, "auto": auto,
+                                         "before": before, "after": after, "window": conf["window"]}, 15)
+        return {"ok": True, "kept_steps": keep_n, "summary_chars": len(summary), "before": before, "after": after}
+
+    def measure(self, a, conf, c, aid, chat, system):
+        """Сколько токенов займёт контекст следующего хода: тот же запрос, что пойдёт моделью ассистента, с тулзами
+        прошлого хода и ответом в PROBE_OUT токенов — число даёт сам провайдер (usage.prompt_tokens). Заодно греет кэш провайдера."""
+        try:
+            msgs = context(c, aid, chat, system, think=conf["model"].get("provider") != "own")
+            _, _, _, u = self.model_call(a or {"assistant": {"id": aid}}, conf, msgs, self.fns.get(aid) or [], lambda *_: None, PROBE_OUT)
+            return int(u.get("prompt_tokens") or 0) or None
+        except Exception as e:  # noqa: BLE001
+            self.log("host: замер контекста после сжатия не удался", aid, str(e)[:160])
+            return None
 
     @staticmethod
     def letters(calls):
@@ -967,6 +1006,30 @@ class Host:
                 except ValueError:
                     out.append((fn, {}))
         return out
+
+    @staticmethod
+    def transcript(rows):
+        """Расшифровка истории для пересказа: кто что сказал, какие тулзы с какими аргументами и что они вернули."""
+        def val(v):
+            v = json.loads(v) if v is not None else ""
+            if isinstance(v, list):
+                v = " ".join(str(p.get("text") or "[вложение]") if isinstance(p, dict) else str(p) for p in v)
+            return str(v or "").strip()
+        cut = lambda t, n: t if len(t) <= n else t[:n] + f"… [ещё {len(t) - n} знаков]"
+        out = []
+        for _, at, role, content, calls, _ in rows:
+            t = val(content)
+            if role == "user":
+                out.append("Входящее: " + t)
+            elif role == "assistant":
+                if t:
+                    out.append("Ассистент: " + t)
+                for x in json.loads(calls) if calls else []:
+                    f = x.get("function") or {}
+                    out.append(f"Ассистент вызвал {f.get('name')}({cut(str(f.get('arguments') or ''), TRANSCRIPT_ARG)})")
+            elif role == "tool":
+                out.append("  → результат: " + cut(t, TRANSCRIPT_RES))
+        return "\n".join(out)
 
     @staticmethod
     def native(r):
