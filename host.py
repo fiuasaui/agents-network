@@ -21,9 +21,8 @@
 Блоки от Сети: network — роль, правила Сети и формат ответа, обязателен (нет в parts — встаёт первым); kit — блок набора
 тулз или сетевых тулз ("kit": "kit:имя"), нет в parts — встаёт сразу после network и уже стоящих блоков наборов. У любой части "on":
 false — галочка владельца снята, часть пропускается (network выключить нельзя).
-Тулза узла node__escalate — обёртка над «позвать в чат» с зашитым адресатом из настройки "escalate": {"on", "to": admin · owner ·
-@адрес}: заявка (вопрос или готовый текст прецедента) в admin_calls и письмо адресату через Сеть; его ответы приходят в чат
-событием, пока у него есть доступ к чату (сутки); ассистент не засыпает.
+Заявок нет: позвать человека или агента ассистент может сетевыми тулзами net__owner и net__call — это обычное
+письмо из этого чата, ответ на него приходит в тот же чат событием.
 Журнал записей — precedents.jsonl (потолок 20 МБ × 2). Только stdlib.
 """
 import json, re, sqlite3, threading, time, unicodedata, urllib.request, urllib.error
@@ -51,7 +50,7 @@ COMPACT_PROMPT = """Ты делаешь пересказ разговора ИИ
 9. На чём остановились — последнее, что делал, и следующий шаг, если он прямо следует из последнего запроса.
 Плотно, без вступлений; язык — как у собеседника."""
 TRANSCRIPT_ARG, TRANSCRIPT_RES = 1500, 2500     # потолки аргументов и результата тулзы в расшифровке для пересказа
-LETTER_FNS = ("net__send", "net__owner", "net__escalate", "node__escalate", "net__ask", "net__call")   # вызовы-письма: в сводке — сообщением
+LETTER_FNS = ("net__send", "net__owner", "net__escalate", "node__escalate", "net__ask", "net__call")   # вызовы-письма: в сводке — сообщением (escalate — из старых историй)
 ROUNDS = 30             # шагов «модель → тулзы» на один ответ
 MODEL_RETRY = 3         # сбой шлюза до первого слова — повторов (3, 12, 27 с)
 EMPTY_RETRY = 2         # пустой ответ модели — сбой: столько повторов с пометкой модели, потом честная строка собеседнику
@@ -64,22 +63,11 @@ PRIORITIES = ("specific", "medium", "frequent")      # порядок в бло�
 PREC_TITLE = {"specific": "ЧАСТНЫЕ СЛУЧАИ — применяй только если ситуация совпала точно, не притягивай к похожим",
               "medium": "ОБЫЧНЫЕ УТОЧНЕНИЯ", "frequent": "ЧАСТЫЕ СИТУАЦИИ — касаются многих, держи в виду постоянно"}
 PREC_LOG_MAX = 20 * 2**20
-ADMIN_FN = "node__escalate"
-ESC_TO = ("admin", "owner")      # адресат вызова: администратор аккаунта (нет его — владелец), владелец или агент по адресу @…
 PART_KINDS = ("network", "kit", "text", "precedents", "file", "url")
 PART_MAX = 100_000              # знаков с одного источника — файла или адреса
 URL_TTL = 10                    # минут: адрес в сети перечитывается не чаще
 DEF_PARTS = [{"kind": "text"}, {"kind": "precedents"}]
 _URLC = {}
-ADMIN_TOOL = {"type": "function", "function": {"name": ADMIN_FN, "description": (
-    "Позвать ответственного — того, кто отвечает за тебя у владельца и может дописать тебе знание. Зови, когда "
-    "не знаешь ответа и его нет ни в промпте, ни в прецедентах; когда собеседник спорит с правилом или просит исключения; когда "
-    "видишь, что правило противоречит жизни. question — что неясно и что нужно, коротко, с сутью ситуации; precedent — если уже "
-    "понимаешь, какое общее правило помогло бы впредь, — его текст (обобщённо, без имён). Собеседнику скажи, что уточняешь, ответа "
-    "не выдумывай; ответ придёт в этот чат событием. Не засыпай и продолжай отвечать на остальное."),
-    "parameters": {"type": "object", "properties": {"question": {"type": "string", "description": "что неясно и почему — коротко"},
-                                                   "precedent": {"type": "string", "description": "предлагаемое общее правило, если есть"}},
-                   "required": ["question"]}}}
 DEF_MODEL = {"provider": "network", "model": "gpt-6.2-sol"}
 LOCK = threading.RLock()      # реентерабельный: входы хода пишутся транзакцией поверх add/chat_set (аудит Н-01)
 _DB = {}
@@ -108,8 +96,8 @@ def db(home: Path):
                                             PRIMARY KEY (asst, chat));
           CREATE TABLE IF NOT EXISTS precedents (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, upd REAL, text TEXT, priority TEXT,
                                                  scope TEXT, status TEXT, by TEXT, call INTEGER);
-          CREATE TABLE IF NOT EXISTS admin_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, asst TEXT, chat TEXT, question TEXT,
-                                                  draft TEXT, status TEXT, sent TEXT, precedent INTEGER);""")
+""")
+        c.execute("DROP TABLE IF EXISTS admin_calls")      # заявки сняты: зов — обычное письмо из чата
         if "prec" not in [r[1] for r in c.execute("PRAGMA table_info(chats)")]:
             c.execute("ALTER TABLE chats ADD COLUMN prec INTEGER")     # последний прецедент, который этот чат уже видел
         if "inp_at" not in [r[1] for r in c.execute("PRAGMA table_info(chats)")]:
@@ -178,17 +166,13 @@ def prec_section(c, aid):
 
 
 def prec_op(home, q):
-    """Прецеденты одним входом (воркер /precedent и вызов __precedent__ из Сети): op = add · list · set (text, priority, status) · calls."""
+    """Прецеденты одним входом (воркер /precedent и вызов __precedent__ из Сети): op = add · list · set (text, priority, status)."""
     c = db(home)
     if q.get("pid") is not None:        # номер прецедента: pid (в запросе через Сеть id занят ключом агента), на узле можно и id
         q = {**q, "id": q["pid"]}
     op = q.get("op") or ("add" if q.get("text") and not q.get("id") else "set" if q.get("id") else "list")
     if op == "list":
         return {"precedents": prec_rows(c, q.get("assistant") or None, active=not q.get("all"))}
-    if op == "calls":
-        keys = ("id", "at", "asst", "chat", "question", "draft", "status", "precedent")
-        return {"calls": [dict(zip(keys, r)) for r in c.execute(
-            "SELECT id, at, asst, chat, question, draft, status, precedent FROM admin_calls ORDER BY id DESC LIMIT ?", (min(int(q.get("limit") or 50), 500),))]}
     pr = q.get("priority") or "medium"
     if pr not in PRIORITIES:
         raise ValueError("priority — specific (частный случай) · medium (обычное уточнение) · frequent (частая ситуация)")
@@ -200,13 +184,10 @@ def prec_op(home, q):
         text = str(q.get("text") or "").strip()
         if not 10 <= len(text) <= 2000:
             raise ValueError("text прецедента — от 10 до 2000 знаков: обобщённое правило, без имён собеседников")
-        call = int(q["call"]) if str(q.get("call") or "").isdigit() else None
         with LOCK:
-            pid = c.execute("INSERT INTO precedents (at, upd, text, priority, scope, status, by, call) VALUES (?,?,?,?,?,?,?,?)",
-                            (time.time(), time.time(), text, pr, scope, "active", by, call)).lastrowid
-            if call:
-                c.execute("UPDATE admin_calls SET status='precedent', precedent=? WHERE id=?", (pid, call))
-        prec_log(home, {"ev": "add", "id": pid, "priority": pr, "scope": scope, "by": by, "call": call, "text": text})
+            pid = c.execute("INSERT INTO precedents (at, upd, text, priority, scope, status, by) VALUES (?,?,?,?,?,?,?)",
+                            (time.time(), time.time(), text, pr, scope, "active", by)).lastrowid
+        prec_log(home, {"ev": "add", "id": pid, "priority": pr, "scope": scope, "by": by, "text": text})
         return {"ok": True, "id": pid, "note": "блок прецедентов поменялся: каждый чат увидит его со следующего хода, и ему скажут об этом строкой"}
     if op == "set":
         pid = int(q.get("id") or 0)
@@ -271,8 +252,7 @@ def cfg(home, aid):
     v["window"] = max(MIN_WINDOW, int(v.get("window") or DEF_WINDOW))
     v.setdefault("autocompact", True)
     v["parts"] = v.get("parts") if isinstance(v.get("parts"), list) and v["parts"] else [dict(x) for x in DEF_PARTS]
-    esc = v.get("escalate") if isinstance(v.get("escalate"), dict) else {}
-    v["escalate"] = {"on": bool(esc.get("on", v.get("admin_tool", True))), "to": str(esc.get("to") or "admin")}
+    v.pop("escalate", None); v.pop("admin_tool", None)      # заявки сняты
     return v
 
 
@@ -398,16 +378,6 @@ def cfg_save(home, aid, upd):
         v["autocompact"] = bool(upd["autocompact"])
     if upd.get("parts") is not None:
         v["parts"] = parts_clean(upd["parts"])
-    esc = upd.get("escalate") if isinstance(upd.get("escalate"), dict) else {}
-    if upd.get("admin_tool") is not None:      # прежнее имя выключателя
-        esc = {**esc, "on": bool(upd["admin_tool"])}
-    if esc:     # тулза «позвать ответственного»: включена ли и кого зовёт
-        cur = cfg(home, aid)["escalate"] if cfg_path(home, aid).exists() else {"on": True, "to": "admin"}
-        to = str(esc.get("to") or cur["to"]).strip()
-        if to not in ESC_TO and not to.startswith("@") and not to.startswith("an-"):
-            raise ValueError("escalate.to — admin (администратор аккаунта, нет его — владелец) · owner · адрес агента @ник/агент")
-        v["escalate"] = {"on": bool(esc.get("on", cur["on"])), "to": to}
-        v.pop("admin_tool", None)
     v.pop("summarizer", None)       # пересказ при сжатии — всегда модель ассистента, настройки нет
     f = cfg_path(home, aid)
     f.write_text(json.dumps(v, ensure_ascii=False, indent=1))
@@ -420,7 +390,7 @@ def public_cfg(v):
     if m.pop("key", None):
         m["key_set"] = True
     return {"prompt": v["prompt"], "model": m, "window": v["window"], "autocompact": v["autocompact"],
-            "parts": v.get("parts") or DEF_PARTS, "escalate": v.get("escalate") or {"on": True, "to": "admin"}}
+            "parts": v.get("parts") or DEF_PARTS}
 
 
 CAP_RE = re.compile(r'"caption"\s*:\s*"((?:[^"\\]|\\.)*)')
@@ -570,7 +540,7 @@ class Host:
                     w, args = "asst=? AND (chat=? OR chat LIKE ?)", (aid, client, client.replace("%", "") + "#%")
                 else:
                     w, args = "asst=? AND chat=?", (aid, self.chat_key(client, a.get("thread")))
-                for t in ("items", "compactions", "chats", "admin_calls"):
+                for t in ("items", "compactions", "chats"):
                     n += c.execute(f"DELETE FROM {t} WHERE {w}", args).rowcount
         kits = []
         for name, k in (self.kits_fn() or {}).items():
@@ -756,9 +726,6 @@ class Host:
         if system != cr.get("sys"):
             chat_set(c, aid, chat, sys=system)
         fns, route = a.get("tools") or [], a.get("route") or {}
-        if conf["escalate"]["on"] and not any((f.get("function") or {}).get("name") == ADMIN_FN for f in fns):
-            fns = fns + [ADMIN_TOOL]        # узловая тулза: заявка ответственному; выключить — "escalate": {"on": false}
-            route = {**route, ADMIN_FN: {"kind": "node", "title": "Зову ответственного", "emoji": "🧑‍💼"}}
         self.fns[aid] = fns
         blocks, files, usage, final, empty = [], [], {}, "", 0
         self.blk[call] = blocks      # сорвётся ход — сделанные шаги уйдут в ленту вместе с причиной
@@ -861,9 +828,8 @@ class Host:
         got = []
         if rt.get("strip") and isinstance(args, dict):     # подпись, которую добавила Сеть, тулзе владельца не нужна
             args = {k: v for k, v in args.items() if k not in rt["strip"]}
-        if fn in (ADMIN_FN, "node__admin"):      # node__admin — прежнее имя в старых историях
-            ok, res = self.admin_call(a, args)
-            return ok, res, got
+        if fn in ("node__escalate", "node__admin"):      # заявки сняты: вызов из старой истории
+            return False, "этой тулзы больше нет: позвать человека или агента — net__owner или net__call", got
         if rt.get("kind") == "own" and kits.get(rt.get("toolkit")):      # свой набор на этой машине — здесь же
             ok, res = self.run_tool(kits[rt["toolkit"]], rt.get("tool"), args, ctx)
             if ok:
@@ -885,37 +851,6 @@ class Host:
         except ValueError:
             pass
         return ok, res, got
-
-    def admin_call(self, a, args):
-        """Заявка ответственному: запись в admin_calls и письмо через Сеть адресату из настройки escalate.to —
-        admin (администратор аккаунта, нет его — владелец) · owner · агент по адресу. Ответы — в этот чат событием, пока у адресата
-        есть доступ к чату (сутки); записать прецедент — POST /precedent с номером заявки."""
-        args = args if isinstance(args, dict) else {}
-        q, draft = str(args.get("question") or "").strip()[:2000], str(args.get("precedent") or "").strip()[:2000]
-        if not q:
-            return False, "нужен question: что неясно и почему"
-        aid, chat = a["assistant"]["id"], self.chat_key(a["client"]["id"], a.get("thread"))
-        c = db(self.home)
-        with LOCK:
-            cid = c.execute("INSERT INTO admin_calls (at, asst, chat, question, draft, status) VALUES (?,?,?,?,?,?)",
-                            (time.time(), aid, chat, q, draft or None, "new")).lastrowid
-        to = cfg(self.home, aid)["escalate"]["to"]
-        text = (f"Заявка №{cid} от ассистента — нужна помощь.\nВопрос: {q}" + (f"\nПредлагает прецедент: {draft}" if draft else "")
-                + "\n\nОтветь на это письмо — ответ придёт ассистенту в тот чат, собеседник его не увидит. Если это общее правило — запиши "
-                f"прецедент: POST /precedent воркера машины ассистента {{\"text\": \"…\", \"priority\": \"specific|medium|frequent\", \"call\": {cid}}} "
-                f"или через Сеть POST /v1/assistant/precedent {{\"assistant\": \"{aid}\", \"text\": \"…\", \"call\": {cid}}} своим ключом.")
-        r = self.relay("/v1/node/sys", {**(self.cred() or {}), "assistant": aid, "tool": "net__escalate", "args": {"text": text, "to": to},
-                                        "client": a["client"]["id"], "thread": a.get("thread")}, 60)
-        ok = bool(r.get("ok"))
-        with LOCK:
-            c.execute("UPDATE admin_calls SET status=?, sent=? WHERE id=?", ("sent" if ok else "failed", str(r.get("result") or r.get("error") or "")[:500], cid))
-        prec_log(self.home, {"ev": "call", "id": cid, "asst": aid, "chat": chat, "to": to, "ok": ok, "question": q, "draft": draft or None,
-                             "net": str(r.get("result") or r.get("error") or "")[:300]})
-        self.log("host: заявка ответственному", cid, aid, to, "ушла" if ok else "не ушла")
-        if not ok:
-            return False, f"заявка №{cid} записана, но письмо не ушло: {str(r.get('error') or r.get('result'))[:200]}"
-        return True, json.dumps({"ok": True, "call": cid, "wait": "ответ придёт в этот чат событием; собеседнику скажи, что "
-                                 "уточняешь, ответа не выдумывай и не засыпай"}, ensure_ascii=False)
 
     def intro(self, a, ctx, cr):
         """Хук-подсказка владельца (тулза с "intro": true): в начале чата и после 6 ч простоя — сведения о собеседнике."""

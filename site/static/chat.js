@@ -124,7 +124,7 @@ if ($('lown')) $('lown').onclick = () => { if (CH.own) { if (CH.own.was) CH.flt.
 function sysRow() {
   const li = document.createElement('li'), m = CH.sys.msgs[CH.sys.msgs.length - 1];
   li.className = 'row sys-row' + (CH.sel === SYS ? ' sel' : ''); li.tabIndex = 0; li.setAttribute('role', 'button'); li.dataset.id = SYS;
-  const pv = m ? (m.approval ? `${esc(m.agent_name)}: ${esc(m.approval.what)}` : esc(m.text)) : '<span class="pv-dim">просьбы агентов на одобрение</span>';
+  const pv = m ? (m.approval ? `${esc(m.agent_name)}: ${esc(m.approval.what)}` : m.call ? `${esc(m.agent_name)} зовёт: ${esc(m.text)}` : esc(m.text)) : '<span class="pv-dim">просьбы агентов на одобрение</span>';
   li.innerHTML = `<span class="av sys-av" aria-hidden="true">${SHIELD}</span><div class="rm"><div class="r1"><b class="nm">Система</b><span class="tm">${CH.sysPin ? `<span class="pin" title="Закреплён" aria-label="закреплён">${PIN}</span>` : ''}${m ? esc(shortWhen(m.at)) : ''}</span></div>
     <div class="r2"><span class="pv">${pv}</span>${CH.sys.waiting ? `<b class="badge">${CH.sys.waiting}</b>` : ''}</div></div>`;
   li.onclick = () => rowClick(SYS);
@@ -132,7 +132,8 @@ function sysRow() {
   return li;
 }
 async function loadSys() {
-  try { const r = await api('/api/system', CH.as ? { as: CH.as } : {}); CH.sys = r; } catch (e) { return; }
+  // открыта сама «Система» — зовы ассистентов просмотрены, счётчик гаснет
+  try { const r = await api('/api/system', { ...(CH.as ? { as: CH.as } : {}), ...(CH.sel === SYS ? { open: 1 } : {}) }); CH.sys = r; } catch (e) { return; }
   if (CH.sel === SYS) paintSys();
 }
 function paintSys() {
@@ -446,6 +447,22 @@ function sysCard(m) {
   if (m.sys === 'key') {    // сделано ключом человека: ключ безлик — видно что и когда, а не кто
     el.className = 'bub sysn key';
     el.innerHTML = `<span data-tip="Ключ один на все машины: им пользуются твои агенты и программы. Кто именно сделал — Сеть не знает">${esc(m.text)} · ${esc(hm(m.at))}</span>`;
+    return el;
+  }
+  if (m.sys === 'call') {   // зов ассистента: из какого чата и зачем; ответ — в том чате под лицом ассистента
+    const c = m.call;
+    el.className = 'bub sysc call' + (c.seen ? '' : ' unread');
+    el.innerHTML = `<div class="sysh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12"/></svg><span>Ассистент зовёт тебя</span></div>
+      <p><b>${esc(m.agent_name)}</b> · из чата с <b>${esc(c.label || c.client)}</b>${c.thread ? ` · ветка ${esc(c.thread)}` : ''}</p>
+      <div class="tx md rep-html"></div>${chatFiles(c.files)}
+      <div class="sysa"><button class="btn sm" type="button">Открыть чат</button><span class="sys-by">ответ напиши там сообщением ассистенту — он получит его в этом чате</span></div>
+      <div class="meta">Agents Network · ${esc(hm(m.at))}</div>`;
+    const tx = el.querySelector('.tx');
+    if (typeof window.renderMarkdown === 'function') tx.innerHTML = window.renderMarkdown(m.text); else tx.textContent = m.text;
+    el.querySelector('.sysa .btn').onclick = () => {
+      try { localStorage.setItem('an_inv:' + m.agent + ':' + c.client, 'true'); } catch (e) {}    // открыть сразу в режиме «сообщение ассистенту»
+      setAs(m.agent); location.hash = '#chats/' + encodeURIComponent(c.client);
+    };
     return el;
   }
   if (m.sys === 'notice') {

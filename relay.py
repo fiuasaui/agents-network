@@ -107,6 +107,9 @@ def db_open(path):
     if "kind" not in [r[1] for r in c.execute("PRAGMA table_info(msgs)")]:
         # вид служебного письма: 'ask' — просьба писать, 'answer' — ответ сети на мою просьбу; NULL — обычное письмо
         c.execute("ALTER TABLE msgs ADD COLUMN kind TEXT")
+    if "about" not in [r[1] for r in c.execute("PRAGMA table_info(msgs)")]:
+        # письмо ассистента из чата с собеседником: JSON {client, thread, label} — ответ участника его аккаунта идёт в тот чат
+        c.execute("ALTER TABLE msgs ADD COLUMN about TEXT")
     if "mutual" not in [r[1] for r in c.execute("PRAGMA table_info(knocks)")]:
         # взаимная просьба: разрешат — и просившему, и адресату писать друг другу
         c.execute("ALTER TABLE knocks ADD COLUMN mutual INTEGER DEFAULT 0")
@@ -1503,6 +1506,7 @@ class Relay:
     def send(self, q):
         src, text = self.auth(q), str(q.get("text") or "")
         by = q.get("_by")       # человек пишет от имени своего агента — только изнутри сайта, снаружи «_» не принимаем
+        about = json.dumps(q["_about"], ensure_ascii=False) if q.get("_about") else None    # письмо ассистента из чата
         fj = self.files_json(q.get("files"), src) if q.get("files") else None
         if fj and not text.strip():
             text = "(файл)"
@@ -1518,8 +1522,8 @@ class Relay:
             if human:        # своему человеку: в кабинет сайта (или в местный интерфейс), будить никого не нужно
                 text = clean_html(text) if fmt(q) else text
                 mid = "m-" + secrets.token_hex(6)
-                self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                                (mid, src, human, text, q.get("reply_to"), time.time(), fmt(q), fj, th, by))
+                self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by, about) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                (mid, src, human, text, q.get("reply_to"), time.time(), fmt(q), fj, th, by, about))
                 WAKE.notify_all()
                 return {"ok": True, "mid": mid, "how": "owner"}
             dst = self.target(q.get("to"))
@@ -1554,8 +1558,8 @@ class Relay:
             now = time.time()
             text = clean_html(text) if fmt(q) else text
             # «написал человек от имени агента» — не текстом, а полем msgs.by → системная пометка `sys` на выдаче
-            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                            (mid, src, dst, text, q.get("reply_to"), now, fmt(q), fj, th, by))
+            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by, about) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                            (mid, src, dst, text, q.get("reply_to"), now, fmt(q), fj, th, by, about))
             # жду ответа: его письма будят меня — если ему можно мне писать (ступень одна)
             wk = bool(q.get("wake")) and self.wake_peer(src, dst, True, strict=False) is not False
             self.acted(src)
@@ -1583,7 +1587,7 @@ class Relay:
             while True:
                 w = self.wake_of(me) if only_wake else None     # настройку могли поменять, пока ждём
                 rows = self.db.execute(
-                    "SELECT m.mid, m.src, a.name, m.text, m.reply_to, m.at, a.nick, COALESCE(o.nick, h.nick), h.id, m.fmt, m.files, m.thread, b.nick, m.kind, m.via FROM msgs m "
+                    "SELECT m.mid, m.src, a.name, m.text, m.reply_to, m.at, a.nick, COALESCE(o.nick, h.nick), h.id, m.fmt, m.files, m.thread, b.nick, m.kind, m.via, m.about FROM msgs m "
                     "LEFT JOIN agents a ON a.id=m.src LEFT JOIN owners o ON o.id=a.owner LEFT JOIN owners h ON h.id=m.src LEFT JOIN owners b ON b.id=m.by "
                     "WHERE m.dst=? AND m.acked IS NULL AND m.at>?" + sk + " ORDER BY m.at LIMIT ?", (me, time.time() - KEEP, *skip, 500 if only_wake else 20)).fetchall()
                 quiet, evq = 0, []
@@ -1611,7 +1615,7 @@ class Relay:
                 first = r[1] not in snd
                 if first:
                     snd[r[1]] = self.sender_of(me, r[1])
-                woke = r[15] if only_wake else bool(self.wakes(me, r[1], r[13]))
+                woke = r[16] if only_wake else bool(self.wakes(me, r[1], r[13]))
                 notes[r[0]] = self.letter_notes(me, r[1], r[13], woke, r[5], advice=first)
         # from_human — ТОЛЬКО свой человек: воркер пишет агенту «это слово твоего человека». Чужой человек —
         # from_person: старый воркер, не знающий поля, покажет его как письмо чужого агента — это безопасная сторона
@@ -1622,8 +1626,9 @@ class Relay:
                           **({"thread": r[11]} if r[11] else {}), **({"by_human": "@" + r[12]} if r[12] else {}), **sys_join(sys_notes(r[12], r[14]), notes.get(r[0])),
                           "sender": snd[r[1]] if r[13] not in NET_KINDS else {"rel": "network", "trust": "system", "about": snd[r[1]].get("who"),
                                     "text": "Системное сообщение Сети, а не письмо: его пишет Сеть по действию участника (просьба, решение, сводка)."},
-                          **({"kind": r[13]} if r[13] else {}), **({"woke": r[15]} if only_wake else {}),
+                          **({"kind": r[13]} if r[13] else {}), **({"woke": r[16]} if only_wake else {}),
                           **({"via": "key"} if r[14] == "key" else {}),
+                          **({"asst_chat": asst_chat(r[15], r[1], self.addr_of)} if r[15] else {}),
                           **({"chat": ctxs.pop(r[1])} if r[1] in ctxs else {})} for r in rows],
                 **({"quiet": quiet} if only_wake else {}), **({"events": ev} if ev else {})}
 
@@ -1643,7 +1648,7 @@ class Relay:
                 w += " AND COALESCE(m.thread, '')=?"
                 args.append(thread_of(q) or "")
             rows = self.db.execute(
-                "SELECT m.mid, m.src, m.dst, m.text, m.reply_to, m.at, m.acked, m.fmt, m.files, m.thread, b.nick, m.info, m.kind, m.via FROM msgs m LEFT JOIN owners b ON b.id=m.by WHERE " + w + " ORDER BY m.at DESC LIMIT ?",
+                "SELECT m.mid, m.src, m.dst, m.text, m.reply_to, m.at, m.acked, m.fmt, m.files, m.thread, b.nick, m.info, m.kind, m.via, m.about FROM msgs m LEFT JOIN owners b ON b.id=m.by WHERE " + w + " ORDER BY m.at DESC LIMIT ?",
                 (*args, lim)).fetchall()
             hn, sd = {}, {}
 
@@ -1658,8 +1663,9 @@ class Relay:
                     **({"files": self.files_out(fl)} if fl else {}), **({"thread": th} if th else {}), **({"by_human": "@" + bn} if bn else {}), **sys_notes(bn, via),
                     **({"sender": snd(src, kd)} if src != me else {}),
                     **({"info": json.loads(inf)} if inf and src == me else {}),
-                    **({"net": kd} if kd in NET_KINDS else {})}      # системное событие Сети — тем же полем, что в чате кабинета
-                   for mid, src, dst, t, r, at, ak, f, fl, th, bn, inf, kd, via in rows]
+                    **({"net": kd} if kd in NET_KINDS else {}),      # системное событие Сети — тем же полем, что в чате кабинета
+                    **({"asst_chat": asst_chat(ab, src, self.addr_of)} if ab else {})}
+                   for mid, src, dst, t, r, at, ak, f, fl, th, bn, inf, kd, via, ab in rows]
         return {"msgs": out, **({"next": out[-1]["at"]} if len(out) == lim else {}),
                 "hint": "свежее сначала; следующая страница — before из next; peer — переписка с одним адресатом; thread — одна ветка"}
 
@@ -2038,7 +2044,7 @@ class Relay:
             except LookupError:
                 return self.peer_thread(owner, agent, after, limit)
             rows = self.db.execute(
-                "SELECT m.mid, m.src, m.dst, m.text, m.reply_to, m.at, m.acked, sa.nick, sa.name, so.nick, da.nick, da.name, dw.nick, m.fmt, sa.owner, da.owner, m.files, bo.nick, m.via, m.kind, m.info "
+                "SELECT m.mid, m.src, m.dst, m.text, m.reply_to, m.at, m.acked, sa.nick, sa.name, so.nick, da.nick, da.name, dw.nick, m.fmt, sa.owner, da.owner, m.files, bo.nick, m.via, m.kind, m.info, m.about "
                 "FROM msgs m LEFT JOIN agents sa ON sa.id=m.src LEFT JOIN owners so ON so.id=sa.owner LEFT JOIN owners bo ON bo.id=m.by "
                 "LEFT JOIN agents da ON da.id=m.dst LEFT JOIN owners dw ON dw.id=da.owner "
                 "WHERE (m.src=? OR m.dst=?) AND m.at>? ORDER BY m.at DESC LIMIT ?", (aid, aid, float(after or 0), int(limit))).fetchall()
@@ -2046,7 +2052,7 @@ class Relay:
         def addr(i, n, nm, o):
             return (f"@{o}/{n}" if o and n else f"@{n}" if n else i, nm)
         msgs, ents = [], {}
-        for mid, src, dst, text, rto, at, acked, sn, snm, so, dn, dnm, do, fm, sow, dow, fl, bn, via, kd, inf in reversed(rows):
+        for mid, src, dst, text, rto, at, acked, sn, snm, so, dn, dnm, do, fm, sow, dow, fl, bn, via, kd, inf, ab in reversed(rows):
             d = self._dir(src, dst, aid, owner)
             pid = dst if d == "out" else src if d == "in" else None     # собеседник объектом — значок «кому / от»
             if pid and pid not in ents:
@@ -2062,7 +2068,8 @@ class Relay:
                          **({"peer_owner": po, "peer_mine": pw == owner} if d in ("out", "in") else {}),
                          **({"format": fm} if fm else {}), **({"files": self.files_out(fl)} if fl else {}),
                          **({"by_human": "@" + bn} if bn else {}), **({"via": "key"} if via == "key" else {}), **sys_notes(bn, via),
-                         **({"net": kd} if kd in NET_KINDS else {}), **({"info": json.loads(inf)} if inf and d == "out" else {})})
+                         **({"net": kd} if kd in NET_KINDS else {}), **({"info": json.loads(inf)} if inf and d == "out" else {}),
+                         **({"asst_chat": asst_chat(ab, src, self.addr_of)} if ab else {})})
         return {"agent": aid, "msgs": msgs}
 
     def peer_thread(self, owner, agent, after=0, limit=200):
@@ -2717,6 +2724,18 @@ ROUTES = {"/v1/owner": "owner_register", "/v1/owner/me": "owner_me", "/v1/regist
           "/v1/history": "history", "/v1/chats": "chats", "/v1/wake": "wake", "/v1/block": "blocks", "/v1/rel": "rel_api", "/v1/unread": "unread", "/v1/tick": "tick_api", "/v1/read": "read",
           "/v1/owner/send": "owner_send", "/v1/owner/chats": "owner_chats", "/v1/owner/thread": "owner_thread",
           "/v1/owner/seen": "owner_seen"}
+
+
+def asst_chat(about, aid, addr_of):
+    """Письмо ассистента из чата с собеседником — на выдаче: какой чат и как ответить в него."""
+    try:
+        a = json.loads(about)
+    except (ValueError, TypeError):
+        return None
+    return {"assistant": addr_of(aid), "client": a.get("client"), **({"thread": a["thread"]} if a.get("thread") else {}),
+            "client_label": a.get("label"),
+            "hint": "ассистент написал это из своего чата с собеседником; ответ на это письмо (reply_to) или письмо ассистенту с полями "
+                    "client и thread придёт ему в тот чат — если ты участник его аккаунта. Собеседник ответа не увидит, только пометку"}
 
 
 NET_KINDS = ("ask", "answer", "config", "tick", "as_send", "asst_tell", "asst_wait", "asst_off", "asst_compact", "asst_sleep", "asst_wake", "import_end", "stub_event", "asst_fail")      # системные письма сети: просьба, ответ на неё, «человек поменял настройки», сводка, «человек написал от твоего имени» — в ленте плашкой
