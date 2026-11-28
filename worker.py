@@ -1509,7 +1509,7 @@ def handler():
                             raise RuntimeError("узел ещё не запущен")
                         chat = H.chat_key(q.get("client"), q.get("thread"))
                         return self._out(H.compact(aid, chat, hs.chat_row(hs.db(HOME), aid, chat).get("sys") or "", auto=False))
-                    upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "admin_tool", "summarizer", "parts", "escalate") if k in q}
+                    upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "admin_tool", "parts", "escalate") if k in q}
                     return self._out({"assistant": aid, **(hs.cfg_save(HOME, aid, upd) if upd else hs.public_cfg(hs.cfg(HOME, aid)))})
                 if p in ("/precedent", "/precedents"):
                     # прецеденты ассистентов этой машины: пишет администратор или человек; блок — после промпта всем ассистентам

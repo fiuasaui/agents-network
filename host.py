@@ -30,7 +30,6 @@ import json, re, sqlite3, threading, time, unicodedata, urllib.request, urllib.e
 from pathlib import Path
 
 DEF_WINDOW, MIN_WINDOW = 200_000, 40_000
-SUMMARIZER = "gpt-6-luna"     # дешёвая модель Сети для сводки при сжатии
 TOOL_MAX = 50_000         # потолок ответа тулзы в истории; больше — с пометкой модели
 KEEP_STEPS = 10         # сжатие: столько последних шагов ассистента (обращение к модели + его тулзы) остаётся дословно
 DIGEST_MSGS = 10        # …и столько последних сообщений (собеседник, ассистент, письма агентам и от них) — целиком в сводке
@@ -409,8 +408,7 @@ def cfg_save(home, aid, upd):
             raise ValueError("escalate.to — admin (администратор аккаунта, нет его — владелец) · owner · адрес агента @ник/агент")
         v["escalate"] = {"on": bool(esc.get("on", cur["on"])), "to": to}
         v.pop("admin_tool", None)
-    if upd.get("summarizer") in ("cheap", "same"):      # кто пишет сводку при сжатии: дешёвая модель Сети или модель ассистента
-        v["summarizer"] = upd["summarizer"]
+    v.pop("summarizer", None)       # пересказ при сжатии — всегда модель ассистента, настройки нет
     f = cfg_path(home, aid)
     f.write_text(json.dumps(v, ensure_ascii=False, indent=1))
     f.chmod(0o600)
@@ -421,7 +419,7 @@ def public_cfg(v):
     m = dict(v["model"])
     if m.pop("key", None):
         m["key_set"] = True
-    return {"prompt": v["prompt"], "model": m, "window": v["window"], "autocompact": v["autocompact"], "summarizer": v.get("summarizer") or "cheap",
+    return {"prompt": v["prompt"], "model": m, "window": v["window"], "autocompact": v["autocompact"],
             "parts": v.get("parts") or DEF_PARTS, "escalate": v.get("escalate") or {"on": True, "to": "admin"}}
 
 
@@ -946,20 +944,19 @@ class Host:
         s0 = mi[-min(need, len(mi))] if need and mi else len(head)
         win = head[s0:]
         # пересказ — всегда запросом к модели, по образцу сжатия Claude Code: всё новое с прошлого пересказа, включая
-        # последние сообщения и шаги (они останутся и дословно), поверх прошлого пересказа. "summarizer": "same" — та же модель
+        # последние сообщения и шаги (они останутся и дословно), поверх прошлого пересказа. Модель — та же, что у ассистента
         pst, pto = (prev[3] or "", prev[4] or 0) if prev and prev[4] else ("", 0)
         new = [r for r in rows if r[0] >= pto]
         while new and new[0][2] == "tool":      # пересказ начинается не с середины шага
             new.pop(0)
-        # модели — расшифровка одним текстом, инструкция — системной ролью: репликами дешёвая модель продолжает разговор вместо пересказа
+        # модели — расшифровка одним текстом, инструкция — системной ролью: репликами модель (прецедент — дешёвая) продолжает разговор вместо пересказа
         msgs = [{"role": "system", "content": COMPACT_PROMPT},
                 {"role": "user", "content": "=== Системный промпт ассистента ===\n" + system[:12000]
                  + ("\n\n=== Пересказ более раннего разговора (прошлое сжатие) ===\n" + pst if pst else "")
                  + "\n\n=== Расшифровка разговора" + (" после прошлого пересказа" if pst else "") + " ===\n" + self.transcript(new)
                  + "\n\n=== Конец расшифровки. Теперь <analysis>, затем <summary> по разделам. ==="}]
-        sconf = conf if conf.get("summarizer") == "same" else {**conf, "model": {"provider": "network", "model": SUMMARIZER}}
         try:
-            out, _, _, su = self.model_call(a or {"assistant": {"id": aid}}, sconf, msgs, [], lambda *_: None, 8000)
+            out, _, _, su = self.model_call(a or {"assistant": {"id": aid}}, conf, msgs, [], lambda *_: None, 8000)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "why": f"модель не сделала пересказ ({str(e)[:160]}) — история не тронута"}
         m = re.search(r"<summary>(.*?)(?:</summary>|$)", out or "", re.S)
