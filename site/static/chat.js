@@ -347,6 +347,11 @@ function paintHead() {
   // разрешить писать, будят ли письма, чёрный список, права агента — в карточке справа, шестерёнкой
 }
 
+// ветка чата ассистента, открытого из зова в «Системе» (только под лицом этого ассистента и с этим собеседником)
+// null — ветка не выбрана; '' — основная ветка
+const thrOf = (id) => CH.thr && CH.as === CH.thr.as && id === CH.thr.to ? CH.thr.thread : null;
+const thrArg = (id) => thrOf(id) === null ? {} : { thread: thrOf(id) };
+
 async function openChat(id) {
   if (CH.acc && id) { setAs(null); hint('Писать — от своего имени: лицо в шапке переключено на тебя'); }     // у аккаунта чатов нет
   if (id !== SYS && !CH.list.some((c) => c.id === id)) {
@@ -357,7 +362,9 @@ async function openChat(id) {
   if (FLT) { const c0 = CH.list.find((c) => c.id === id);      // открыл скрытый чат — включается его род, чужой — гасит «Только свои»
     if (c0) { if (CH.own && !mineOf(c0)) { if (CH.own.was) CH.flt.add('human'); CH.own = null; } CH.flt.add(kindOf(c0)); saveFlt(); } }
   else { const c0 = CH.list.find((c) => c.id === id); const sg = id === SYS || !c0 ? 'mine' : segOf(c0); if ((c0 || id === SYS) && CH.seg !== 'all') { CH.seg = sg; } }
-  if (CH.sel !== id) { seenFlush(); lpReset(); CH.sel = id; CH.last = 0; CH.msgs = []; $('msgs').innerHTML = ''; if (SEEN.io) SEEN.io.disconnect(); SEEN.io = null; }
+  if (CH.thr && CH.thr.to !== id) CH.thr = null;
+  const selKey = id + '|' + (thrOf(id) === null ? '*' : thrOf(id));      // другая ветка того же собеседника — другая лента
+  if (CH.sel !== id || CH.selKey !== selKey) { CH.selKey = selKey; seenFlush(); lpReset(); CH.sel = id; CH.last = 0; CH.msgs = []; $('msgs').innerHTML = ''; if (SEEN.io) SEEN.io.disconnect(); SEEN.io = null; }
   draftSwap();
   document.body.classList.add('in-chat');
   if (window.cardFollow) window.cardFollow(id);      // открытая карточка справа идёт за чатом
@@ -461,7 +468,12 @@ function sysCard(m) {
     if (typeof window.renderMarkdown === 'function') tx.innerHTML = window.renderMarkdown(m.text); else tx.textContent = m.text;
     el.querySelector('.sysa .btn').onclick = () => {
       try { localStorage.setItem('an_inv:' + m.agent + ':' + c.client, 'true'); } catch (e) {}    // открыть сразу в режиме «сообщение ассистенту»
-      setAs(m.agent); location.hash = '#chats/' + encodeURIComponent(c.client);
+      // ветка зова, и основная тоже (аудит, круги 2–3): чтение, кэш, ответ и пауза — только в ней
+      CH.thr = { as: m.agent, to: c.client, thread: c.thread || '' };
+      setAs(m.agent);
+      const h = '#chats/' + encodeURIComponent(c.client);
+      if (location.hash === h) openChat(c.client); else location.hash = h;     // тот же собеседник — hashchange не придёт
+      if (c.thread) hint('Чат открыт в ветке «' + c.thread + '»: ответ ассистенту уйдёт в неё');
     };
     return el;
   }
@@ -648,7 +660,7 @@ const TC = { MAX: 200, CHATS: 40, t: {} };
 // Отпечаток кода ставит сервер в <meta name="an-tv">; панель воркера без него — ручная версия
 const TC_V = ((document.querySelector('meta[name="an-tv"]') || {}).content) || '3';
 try { if (localStorage.getItem('an_th_v') !== TC_V) { for (const k of Object.keys(localStorage)) if (k.startsWith('an_th')) localStorage.removeItem(k); localStorage.setItem('an_th_v', TC_V); } } catch (e) {}
-function tcKey(id) { return 'an_th:' + ((typeof ME !== 'undefined' && ME && ME.owner) || '') + ':' + (CH.as || 'me') + ':' + id; }
+function tcKey(id) { return 'an_th:' + ((typeof ME !== 'undefined' && ME && ME.owner) || '') + ':' + (CH.as || 'me') + ':' + id + (thrOf(id) === null ? '' : '~' + thrOf(id)); }
 function tcGet(id) { try { const v = JSON.parse(localStorage.getItem(tcKey(id)) || 'null'); return v && v.v === 1 && Array.isArray(v.msgs) && v.msgs.length ? v : null; } catch (e) { return null; } }
 function tcPut(id) {
   if (!id || id === SYS || CH.sel !== id) return;
@@ -682,7 +694,7 @@ async function pullThread(first, wait) {
   let r;
   const cached = first && tcShow(id);
   if (CH.as) {      // глазами агента: последние 100 писем его переписки (после кэша — только новые); прочитанным ничего не отмечаем — почта его
-    try { r = await api('/api/as-thread', { as: CH.as, peer: id, ...(CH.last ? { after: CH.last } : {}) }); } catch (e) { if (e.status === 403) return load(); return; }
+    try { r = await api('/api/as-thread', { as: CH.as, peer: id, ...thrArg(id), ...(CH.last ? { after: CH.last } : {}) }); } catch (e) { if (e.status === 403) return load(); return; }
     if (CH.sel !== id) return;
     if (r.assistant && CH.asPause !== !!r.paused) { CH.asPause = !!r.paused; pausePaint(); }
     r.msgs = r.msgs.map((m) => ({ ...m, delivered: m.dir === 'to_me' ? true : !!m.read })).filter((m) => m.at > CH.last);
@@ -796,7 +808,7 @@ async function sendChat(e) {
   if ((!text && !CH.files.length) || CH.sending || !CH.sel) return;
   // снимок письма (аудит К-02): «Повторить» шлёт именно его тому же адресату, текущий черновик не трогает
   const snap = { to: CH.sel, as: CH.as, text, files: CH.files.slice(), asst: !CH.as && !!(window.SVF && window.SVF.active()),
-    tell: asAsst() && CH.inv };
+    tell: asAsst() && CH.inv, thr: thrArg(CH.sel) };
   const d = draft(CH.dk !== null ? CH.dk : draftKey()); d.text = ''; d.files = [];
   ta.value = ''; CH.files = d.files; paintAtt(); grow(); slot();
   await deliver(snap);
@@ -812,8 +824,8 @@ async function deliver(snap) {
   const here = () => CH.sel === snap.to && (CH.as || null) === (snap.as || null);
   try {
     if (snap.as && files.length) throw new Error('файлы от имени агента пока не отправляются');
-    const r = snap.asst ? await window.SVF.send(text, files.map((f) => f.id)) : snap.tell ? await api('/api/asst-tell', { as: snap.as, to: snap.to, text })
-      : snap.as ? await api('/api/as-send', { as: snap.as, to: snap.to, text })
+    const r = snap.asst ? await window.SVF.send(text, files.map((f) => f.id)) : snap.tell ? await api('/api/asst-tell', { as: snap.as, to: snap.to, text, ...snap.thr })
+      : snap.as ? await api('/api/as-send', { as: snap.as, to: snap.to, text, ...snap.thr })
       : await api('/api/chat-send', { agent: snap.to, text, files: files.map((f) => f.id) });
     if (snap.tell) {     // сообщение ассистенту — одна плашка с текстом от сервера, черновик-пузырь убираем
       if (here()) await pullThread(false); el.remove();
@@ -1042,7 +1054,7 @@ document.addEventListener('click', (e) => { const t = e.target.closest && e.targ
 // тумблер паузы ассистента и «Инвертировать» — только под лицом своего ассистента
 if ($('c-pause')) $('c-pause').onclick = async () => {
   const on = !CH.asPause;
-  try { await api('/api/asst-pause', { as: CH.as, peer: CH.sel, on }); CH.asPause = on; pausePaint(); } catch (e) { hint('Не вышло: ' + e.message); }
+  try { await api('/api/asst-pause', { as: CH.as, peer: CH.sel, on, ...thrArg(CH.sel) }); CH.asPause = on; pausePaint(); } catch (e) { hint('Не вышло: ' + e.message); }
 };
 function invKey() { return 'an_inv:' + CH.as + ':' + CH.sel; }     // объявление поднимается: open() зовёт до этой строки
 if ($('c-inv')) $('c-inv').onclick = () => { CH.inv = !CH.inv; try { if (CH.inv) localStorage.setItem(invKey(), 'true'); else localStorage.removeItem(invKey()); } catch (e) {} pausePaint(); $('ctext').focus(); };

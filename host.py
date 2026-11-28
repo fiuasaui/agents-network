@@ -18,9 +18,9 @@
 чат, где блок поменялся, узнаёт об этом строкой на следующем ходе. Системный промпт — один объект из частей: в настройке
 "parts" — источники по порядку: text (свой текст, по умолчанию — "prompt") · precedents · file (файл на этой машине) · url (адрес в
 сети, перечитывается раз в ttl минут, отказ — последняя удачная копия и строка в журнал); по умолчанию [text, precedents].
-Блоки от Сети: network — роль, правила Сети и формат ответа, обязателен (нет в parts — встаёт первым); kit — блок набора
+Блоки от Сети: network — роль, правила Сети и формат ответа, рекомендован (нет в parts — встаёт первым); kit — блок набора
 тулз или сетевых тулз ("kit": "kit:имя"), нет в parts — встаёт сразу после network и уже стоящих блоков наборов. У любой части "on":
-false — галочка владельца снята, часть пропускается (network выключить нельзя).
+false — галочка владельца снята, часть пропускается (network тоже: блок Сети — рекомендация, без него — на риск владельца).
 Заявок нет: позвать человека или агента ассистент может сетевыми тулзами net__owner и net__call — это обычное
 письмо из этого чата, ответ на него приходит в тот же чат событием.
 Журнал записей — precedents.jsonl (потолок 20 МБ × 2). Только stdlib.
@@ -266,8 +266,6 @@ def parts_clean(parts):
         k = x.get("kind")
         if k not in PART_KINDS:
             raise ValueError("часть промпта: kind — network (блок Сети) · kit (блок набора, kit) · text (свой текст) · precedents · file (path) · url (url, ttl минут)")
-        if k == "network" and x.get("on") is False:
-            raise ValueError("блок Сети выключить нельзя: роль, правила Сети и формат ответа — требование Сети ко всем ассистентам")
         if k == "kit" and not re.match(r"^kit:[\w-]{1,40}$", str(x.get("kit") or "")):
             raise ValueError("часть kit: kit — id блока от Сети, «kit:имя набора» или «kit:net»")
         if k == "file" and not str(x.get("path") or "").startswith("/"):
@@ -412,6 +410,28 @@ def gen_item(tc, route):
     elif rt.get("caption"):
         item["param"] = rt["caption"]
     return item
+
+
+def to_objects(blocks, usage=None):
+    """Лента хода → объекты языка узла: think · text · tool · usage. Узел внутри держит свои блоки, Сети
+    отдаёт объекты — тот же язык, что у любого чужого узла."""
+    out = []
+    for b in blocks or []:
+        te = {"te": b["te"]} if b.get("te") else {}
+        if b.get("t") in ("think", "say"):
+            out.append({"type": "think" if b["t"] == "think" else "text", "text": b.get("text") or "", **te})
+        elif b.get("t") == "tools":
+            for x in b.get("items") or []:
+                out.append({"type": "tool", "name": x.get("fn") or "", **({"title": x["title"]} if x.get("title") and x.get("title") != x.get("fn") else {}),
+                            **({"emoji": x["emoji"]} if x.get("emoji") else {}), **({"caption": x["param"]} if x.get("param") else {}),
+                            "status": "run" if x.get("run") else ("ok" if x.get("ok", True) else "error"),
+                            **{k: x[k] for k in ("files", "ts", "te", "gen") if x.get(k)}})
+    u = usage or {}
+    if u.get("prompt_tokens") or u.get("completion_tokens"):
+        out.append({"type": "usage", "input": int(u.get("prompt_tokens") or 0), "output": int(u.get("completion_tokens") or 0),
+                    **({"cached": int(u["prompt_tokens_details"]["cached_tokens"])} if isinstance(u.get("prompt_tokens_details"), dict)
+                       and isinstance(u["prompt_tokens_details"].get("cached_tokens"), int) else {})})
+    return out
 
 
 def render(tpl, vals):
@@ -581,6 +601,7 @@ class Host:
                         self.pushers.pop(call, None)
                         return
             threading.Thread(target=run, daemon=True).start()
+        st = {**{k: v for k, v in st.items() if k != "blocks"}, "objects": to_objects(st.get("blocks"))}
         p["st"] = {**json.loads(json.dumps(st, ensure_ascii=False)), **self.cx.get(call, {})}
         p["ev"].set()
 
@@ -594,7 +615,7 @@ class Host:
     def reply(self, call, a, text, blocks, usage, files=None, error=False, skip=False, model=None, ack=None):
         self.push_end(call)
         body = {**(self.cred() or {}), "call": call, **({"ack": ack} if ack else {}), "assistant": a["assistant"]["id"], "client": a["client"]["id"],
-                "thread": a.get("thread"), "text": text, "blocks": blocks, "files": files or [],
+                "thread": a.get("thread"), "text": text, "objects": to_objects(blocks, usage), "files": files or [],
                 "ctx": (usage or {}).get("prompt_tokens"), "tokens": (usage or {}).get("total_tokens"), "error": error,
                 "window": cfg(self.home, a["assistant"]["id"]).get("window"),       # потолок окна к ctx — собеседнику «N из M»
                 "skip": skip, "seeded": bool(a.get("seed")) and not error, **({"model": model} if model else {})}
@@ -691,8 +712,11 @@ class Host:
         turn = int(time.time() * 1000)
         cr = chat_row(c, aid, chat)
         # два шага (аудит Н-01): Сеть выдаёт пакет и ждёт подтверждения ack=upto — со следующим запросом или со сдачей хода
-        first = self.relay("/v1/node/pending", {**(self.cred() or {}), "call": call, "assistant": aid, "client": client, "thread": a.get("thread"),
-                                                "first": True, "two": 1}, 30)
+        if isinstance(a.get("inputs"), list):      # Сеть кладёт входы в сам ход; старая Сеть — забираем запросом
+            first = {"inputs": a["inputs"], **({"upto": a["upto"]} if a.get("upto") else {})}
+        else:
+            first = self.relay("/v1/node/pending", {**(self.cred() or {}), "call": call, "assistant": aid, "client": client, "thread": a.get("thread"),
+                                                    "first": True, "two": 1}, 30)
         if first.get("error"):
             raise RuntimeError("Сеть не отдала письма хода: " + str(first["error"])[:200])
         ack = first.get("upto")
