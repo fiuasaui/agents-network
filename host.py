@@ -27,6 +27,7 @@ false — галочка владельца снята, часть пропус�
 """
 import json, re, sqlite3, threading, time, unicodedata, urllib.request, urllib.error
 from pathlib import Path
+import node_proto as NP     # язык узла: разбор хода, объекты, показ — тот же код, что у Сети
 
 DEF_WINDOW, MIN_WINDOW = 200_000, 40_000
 TOOL_MAX = 50_000         # потолок ответа тулзы в истории; больше — с пометкой модели
@@ -412,26 +413,10 @@ def gen_item(tc, route):
     return item
 
 
-def to_objects(blocks, usage=None):
-    """Лента хода → объекты языка узла: think · text · tool · usage. Узел внутри держит свои блоки, Сети
-    отдаёт объекты — тот же язык, что у любого чужого узла."""
-    out = []
-    for b in blocks or []:
-        te = {"te": b["te"]} if b.get("te") else {}
-        if b.get("t") in ("think", "say"):
-            out.append({"type": "think" if b["t"] == "think" else "text", "text": b.get("text") or "", **te})
-        elif b.get("t") == "tools":
-            for x in b.get("items") or []:
-                out.append({"type": "tool", "name": x.get("fn") or "", **({"title": x["title"]} if x.get("title") and x.get("title") != x.get("fn") else {}),
-                            **({"emoji": x["emoji"]} if x.get("emoji") else {}), **({"caption": x["param"]} if x.get("param") else {}),
-                            "status": "run" if x.get("run") else ("ok" if x.get("ok", True) else "error"),
-                            **{k: x[k] for k in ("files", "ts", "te", "gen") if x.get(k)}})
-    u = usage or {}
-    if u.get("prompt_tokens") or u.get("completion_tokens"):
-        out.append({"type": "usage", "input": int(u.get("prompt_tokens") or 0), "output": int(u.get("completion_tokens") or 0),
-                    **({"cached": int(u["prompt_tokens_details"]["cached_tokens"])} if isinstance(u.get("prompt_tokens_details"), dict)
-                       and isinstance(u["prompt_tokens_details"].get("cached_tokens"), int) else {})})
-    return out
+def to_objects(blocks, usage=None, show=None):
+    """Лента хода → объекты языка узла — тем же разборщиком node_proto, что у Сети. show — что владелец
+    разрешил показывать собеседнику: скрытое узел не шлёт вовсе."""
+    return NP.hide_objects(NP.to_objects(blocks, usage), show)
 
 
 def render(tpl, vals):
@@ -601,7 +586,7 @@ class Host:
                         self.pushers.pop(call, None)
                         return
             threading.Thread(target=run, daemon=True).start()
-        st = {**{k: v for k, v in st.items() if k != "blocks"}, "objects": to_objects(st.get("blocks"))}
+        st = {**{k: v for k, v in st.items() if k != "blocks"}, "objects": to_objects(st.get("blocks"), show=a.get("show"))}
         p["st"] = {**json.loads(json.dumps(st, ensure_ascii=False)), **self.cx.get(call, {})}
         p["ev"].set()
 
@@ -615,7 +600,7 @@ class Host:
     def reply(self, call, a, text, blocks, usage, files=None, error=False, skip=False, model=None, ack=None):
         self.push_end(call)
         body = {**(self.cred() or {}), "call": call, **({"ack": ack} if ack else {}), "assistant": a["assistant"]["id"], "client": a["client"]["id"],
-                "thread": a.get("thread"), "text": text, "objects": to_objects(blocks, usage), "files": files or [],
+                "thread": a.get("thread"), "text": text, "objects": to_objects(blocks, usage, a.get("show")), "files": files or [],
                 "ctx": (usage or {}).get("prompt_tokens"), "tokens": (usage or {}).get("total_tokens"), "error": error,
                 "window": cfg(self.home, a["assistant"]["id"]).get("window"),       # потолок окна к ctx — собеседнику «N из M»
                 "skip": skip, "seeded": bool(a.get("seed")) and not error, **({"model": model} if model else {})}
