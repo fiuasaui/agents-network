@@ -492,7 +492,8 @@ a.me-chip { text-decoration: none; cursor: pointer; transition: background 150ms
 .asstf fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .asstf legend { color: var(--muted); font-size: 14px; padding: 0 4px; }
 .asstf label.ck { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); }
-.asstf label.ck input { width: 18px; height: 18px; }
+.asstf label.ck input { width: 18px; height: 18px; flex: none; }     /* длинная подпись не сжимает галочку в точку на телефоне */
+@media (max-width: 600px) { .asstf label.ck { display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; } .asstf label.ck > .meta { grid-column: 2; } }     /* подпись рядом с галочкой, пояснение под ней */
 .asstsig pre, .asstf pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--bg); border-radius: 10px; padding: 10px; }
 .asstsig summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .tkr { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
