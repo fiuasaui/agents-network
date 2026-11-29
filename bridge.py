@@ -17,14 +17,15 @@
    "files": [{name, url}], "by_human": true — писал человек от имени ассистента, "system": "asst_sleep" — плашка сна, "at", "mid"}
 Вебхук не ответил 2xx — повтор через 10 с, до часа. Письмо ассистента пользователю источника, у которого нет своего моста,
 соседнему мосту не уходит: ждёт в очереди, пока мост этого источника появится. Не доставленное за час — в списке
-«не доставлено» (bridges/.failed, видно в GET /bridge), оттуда POST /bridge/retry. Ключ владельца
+«не доставлено» (bridges/.failed, видно в GET /bridge), оттуда POST /bridge/retry; список держит последние 500, вытесненные —
+строкой в bridges/.dropped и счётчиком dropped. Повтор сразу пишется на диск (bridges/.retry) и переживает перезапуск. Ключ владельца
 сервису не нужен: его держит воркер. Только stdlib.
 """
 import json, os, re, threading, time, urllib.request
 from pathlib import Path
 
 ST = {"after": None, "sent": 0, "failed": 0, "last_error": None, "running": False}
-RETRY, LOCK = [], threading.Lock()      # повтор недоставленных: POST /bridge/retry кладёт сюда, цикл забирает в очередь
+LOCK = threading.Lock()     # повтор недоставленных: POST /bridge/retry пишет bridges/.retry на диск, цикл переносит его в .pending
 FAILED_MAX = 500
 NAME_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
 
@@ -83,7 +84,21 @@ def _failed(home: Path) -> list:
 
 def _fail(home: Path, it: dict, why: str):
     fl = _failed(home) + [{**it, "why": why[:200], "failed_at": time.time()}]
-    _save(bdir(home) / ".failed", json.dumps(fl[-FAILED_MAX:], ensure_ascii=False))
+    _keep_failed(home, fl)
+
+
+def _keep_failed(home: Path, fl: list):
+    """Список недоставленных держит последние FAILED_MAX; вытесненные — не молча (аудит К3): строкой в bridges/.dropped
+    (JSON на строку: mid, user, why) и счётчиком `dropped` в GET /bridge."""
+    if len(fl) > FAILED_MAX:
+        out = fl[:-FAILED_MAX]
+        with open(bdir(home) / ".dropped", "a") as f:
+            for it in out:
+                f.write(json.dumps({"mid": it["payload"].get("mid"), "user": it["payload"].get("user"), "bridge": it.get("bridge"),
+                                    "route": it.get("route"), "why": it.get("why"), "dropped_at": time.time()}, ensure_ascii=False) + "\n")
+        ST["dropped"] = ST.get("dropped", 0) + len(out)
+        fl = fl[-FAILED_MAX:]
+    _save(bdir(home) / ".failed", json.dumps(fl, ensure_ascii=False))
 
 
 def retry(home: Path, name=None):
@@ -95,10 +110,30 @@ def retry(home: Path, name=None):
         (back if mine else keep).append(it)
     for it in back:
         it.pop("why", None); it.pop("failed_at", None); it["first"] = time.time()
-    with LOCK:
-        RETRY.extend(back)
+    with LOCK:      # сначала на диск в .retry, потом из .failed: обрыв между ними даст повтор (получатель различает по mid), а не потерю (аудит К3)
+        _save(bdir(home) / ".retry", json.dumps(_retry_read(home) + back, ensure_ascii=False))
         _save(bdir(home) / ".failed", json.dumps(keep, ensure_ascii=False))
     return {"ok": True, "queued": len(back), "undelivered": len(keep)}
+
+
+def _retry_read(home: Path) -> list:
+    try:
+        return json.loads((bdir(home) / ".retry").read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def _take_retry(home: Path, q: list, pend: Path) -> list:
+    """.retry → очередь: дописать в .pending и только потом стереть .retry; уже стоящие в очереди mid не дублируем."""
+    with LOCK:
+        back = _retry_read(home)
+        if not back:
+            return q
+        have = {it["payload"].get("mid") for it in q}
+        q = q + [it for it in back if it["payload"].get("mid") not in have]
+        _save(pend, json.dumps(q, ensure_ascii=False))
+        (bdir(home) / ".retry").unlink(missing_ok=True)
+    return q
 
 
 def inbound(home: Path, name, kind, q, relay, owner_cred):
@@ -152,10 +187,11 @@ def _flush(q: list, home: Path, log) -> list:
     routes = _routes(home)
     stuck, rest, unrouted = set(), [], 0
     for it in q:
-        if not it.get("bridge") and it.get("route"):        # мост источника появился — письмо его
-            b = routes.get(tuple(it["route"]))
-            if b:
-                it["bridge"] = b["name"]; it["payload"]["bridge"] = b["name"]
+        if it.get("route"):         # письмо принадлежит паре «ассистент, источник», а не имени моста (аудит К4): мост переименовали,
+            b = routes.get(tuple(it["route"]))      # удалили или сменили ему источник — ждёт мост своей пары; адрес приёмника берём текущий
+            nm = b["name"] if b else None
+            if nm != it.get("bridge"):
+                it["bridge"] = nm; it["payload"]["bridge"] = nm
         b = by.get(it.get("bridge"))
         if not b:
             why = f"нет моста для источника «{(it.get('route') or [None, '?'])[1]}»" if it.get("route") else f"мост {it.get('bridge')} удалён"
@@ -195,12 +231,11 @@ def loop(home: Path, relay, owner_cred, log):
         q = json.loads(pend.read_text())
     except (OSError, ValueError):
         q = []
+    q = _take_retry(home, q, pend)      # повтор, заказанный до остановки воркера, переживает её (аудит К3)
     ST["running"] = True
     while True:
         try:
-            with LOCK:
-                if RETRY:
-                    q += RETRY; RETRY.clear()
+            q = _take_retry(home, q, pend)
             if q:
                 n = len(q); q = _flush(q, home, log)
                 if len(q) != n:
