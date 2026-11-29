@@ -1101,3 +1101,8 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .kitd { font-style: normal; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
 .kiti { margin: 6px 4px 0; } .kiti summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 .kitim { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--panel2); font-size: 13px; }
+/* кабинет: строка виджета у сайта (wsites.js) */
+.wscode { display: flex; align-items: center; gap: 8px; margin-top: 6px; min-width: 0; }
+.wscode code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 6px 8px; border-radius: 8px; background: var(--field); font-size: 12px; }
+.wsr > .agm { flex: 1; min-width: 0; }
+@media (max-width: 760px) { .agl .wsr { flex-wrap: wrap; } .agl .wsr .agm { flex-basis: 100%; } .agl .wsr > .agb { margin-left: 0; } }

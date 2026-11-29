@@ -8,18 +8,24 @@
    "token": "секрет для заголовка Authorization: Bearer"}
 Сервис → воркер (только с этого компьютера):
   POST /bridge/<имя>/message {user: {id, nick, avatar?, fields?}, text, thread?}  — сообщение пользователя: будит ассистента
-  POST /bridge/<имя>/event   {user, event: {type, text, data?}}                  — событие сервиса: в контекст, хода не запускает
-  POST /bridge/<имя>/import  {user, msgs: [{role: user|assistant|admin, text, at, tools?}]} — прошлый диалог в пустой чат
+  POST /bridge/<имя>/event   {user, event: {type, text, data?, id?}, wake?, thread?} — событие сервиса: в контекст, хода не
+                             запускает; wake: true — запускает; event.id — повтор того же события второй раз не пишется
+  POST /bridge/<имя>/import  {user, msgs: [{role: user|assistant|admin, text, at, tools?}], thread?} — прошлый диалог в пустой чат
+  POST /bridge/retry         {name?} — снова отправить недоставленные за час письма (всех мостов или одного)
 Воркер → сервис: POST на webhook — каждое письмо ассистента (и владельца от его имени) отдельным JSON по мере готовности:
   {"type": "reply", "bridge", "assistant", "user": ID в сервисе, "text", "blocks": [ход: мышление, тулзы с подписями],
    "files": [{name, url}], "by_human": true — писал человек от имени ассистента, "system": "asst_sleep" — плашка сна, "at", "mid"}
-Вебхук не ответил 2xx — повтор через 10 с, до часа; потом письмо пропускается с записью в журнал. Ключ владельца
+Вебхук не ответил 2xx — повтор через 10 с, до часа. Письмо ассистента пользователю источника, у которого нет своего моста,
+соседнему мосту не уходит: ждёт в очереди, пока мост этого источника появится. Не доставленное за час — в списке
+«не доставлено» (bridges/.failed, видно в GET /bridge), оттуда POST /bridge/retry. Ключ владельца
 сервису не нужен: его держит воркер. Только stdlib.
 """
 import json, os, re, threading, time, urllib.request
 from pathlib import Path
 
 ST = {"after": None, "sent": 0, "failed": 0, "last_error": None, "running": False}
+RETRY, LOCK = [], threading.Lock()      # повтор недоставленных: POST /bridge/retry кладёт сюда, цикл забирает в очередь
+FAILED_MAX = 500
 NAME_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
 
 
@@ -61,7 +67,38 @@ def save(home: Path, q, resolve):
 
 
 def public(home: Path):
-    return {"bridges": [{k: (bool(v) if k == "token" else v) for k, v in b.items()} for b in load(home).values()], **{k: v for k, v in ST.items() if k != "after"}}
+    fl = _failed(home)
+    return {"bridges": [{k: (bool(v) if k == "token" else v) for k, v in b.items()} for b in load(home).values()],
+            **{k: v for k, v in ST.items() if k != "after"}, "undelivered": len(fl),
+            "undelivered_last": [{"bridge": it.get("bridge"), "route": it.get("route"), "mid": it["payload"].get("mid"), "user": it["payload"].get("user"),
+                                  "why": it.get("why"), "at": it.get("failed_at")} for it in fl[-5:]]}
+
+
+def _failed(home: Path) -> list:
+    try:
+        return json.loads((bdir(home) / ".failed").read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def _fail(home: Path, it: dict, why: str):
+    fl = _failed(home) + [{**it, "why": why[:200], "failed_at": time.time()}]
+    _save(bdir(home) / ".failed", json.dumps(fl[-FAILED_MAX:], ensure_ascii=False))
+
+
+def retry(home: Path, name=None):
+    """Недоставленные (все или одного моста) — снова в очередь; час на доставку отсчитывается заново."""
+    fl, back, keep = _failed(home), [], []
+    nb = load(home, name) if name else None
+    for it in fl:
+        mine = not name or it.get("bridge") == name or (nb and it.get("route") == [nb.get("assistant"), nb.get("source")])
+        (back if mine else keep).append(it)
+    for it in back:
+        it.pop("why", None); it.pop("failed_at", None); it["first"] = time.time()
+    with LOCK:
+        RETRY.extend(back)
+        _save(bdir(home) / ".failed", json.dumps(keep, ensure_ascii=False))
+    return {"ok": True, "queued": len(back), "undelivered": len(keep)}
 
 
 def inbound(home: Path, name, kind, q, relay, owner_cred):
@@ -76,11 +113,15 @@ def inbound(home: Path, name, kind, q, relay, owner_cred):
     if kind == "message":
         body.update(text=q.get("text"), **({"thread": q["thread"]} if q.get("thread") else {}))
     elif kind == "event":
-        body.update(event=q.get("event") or {"text": q.get("text")})
+        body.update(event=q.get("event") or {"text": q.get("text")}, **({"wake": True} if q.get("wake") else {}))
     elif kind == "import":
         body.update(msgs=q.get("msgs"))
     else:
         raise LookupError("путь моста: message, event или import")
+    if q.get("thread"):
+        body["thread"] = q["thread"]
+    if q.get("id") and kind == "message":
+        body["id"] = q["id"]
     return relay(f"/v1/stub/{'send' if kind == 'message' else kind}", body, 120 if kind == "import" else 60)
 
 
@@ -99,23 +140,33 @@ def _save(path: Path, text: str):
 
 
 def _routes(home: Path):
-    live = [b for b in load(home).values() if b.get("webhook")]
-    # у одного ассистента бывает несколько мостов (веб-чат, бот, тест) — письмо уходит мосту своего источника
-    bridges = {(b["assistant"], b.get("source")): b for b in live}
-    bridges.update({(b["assistant"], None): b for b in live if (b["assistant"], None) not in bridges})
-    return bridges
+    # у одного ассистента бывает несколько мостов (веб-чат, бот, тест) — письмо уходит только мосту своего источника (Л3):
+    # соседний мост письмо чужого сервиса не получает — оно ждёт в очереди мост своего источника
+    return {(b["assistant"], b.get("source")): b for b in load(home).values() if b.get("webhook")}
 
 
 def _flush(q: list, home: Path, log) -> list:
     """Доставить очередь: по каждому мосту — по порядку до первого отказа; лёгший мост не задерживает соседей (аудит В-02).
     Письмо, не доставленное за час, пропускаем с записью в журнал. Возвращает остаток очереди."""
     by = {b["name"]: b for b in load(home).values() if b.get("webhook")}
-    stuck, rest = set(), []
+    routes = _routes(home)
+    stuck, rest, unrouted = set(), [], 0
     for it in q:
-        b = by.get(it["bridge"])
-        if not b or it["bridge"] in stuck:
+        if not it.get("bridge") and it.get("route"):        # мост источника появился — письмо его
+            b = routes.get(tuple(it["route"]))
             if b:
-                rest.append(it)
+                it["bridge"] = b["name"]; it["payload"]["bridge"] = b["name"]
+        b = by.get(it.get("bridge"))
+        if not b:
+            why = f"нет моста для источника «{(it.get('route') or [None, '?'])[1]}»" if it.get("route") else f"мост {it.get('bridge')} удалён"
+            if time.time() - it["first"] > 3600:
+                ST["failed"] += 1; _fail(home, it, why)
+                log("мост: письмо", it["payload"].get("mid"), "не доставлено за час —", why)
+            else:
+                unrouted += 1; rest.append(it); ST["last_error"] = why
+            continue
+        if it["bridge"] in stuck:
+            rest.append(it)
             continue
         try:
             post(b["webhook"], b.get("token"), it["payload"])
@@ -123,10 +174,11 @@ def _flush(q: list, home: Path, log) -> list:
         except Exception as e:      # noqa: BLE001 — сервис лёг: ждём его, письма не теряем, пока не прошёл час
             ST["last_error"] = f"{b['name']}: {str(e)[:160]}"
             if time.time() - it["first"] > 3600:
-                ST["failed"] += 1
-                log("мост", b["name"], "письмо", it["payload"].get("mid"), "не доставлено за час — пропускаю:", e)
+                ST["failed"] += 1; _fail(home, it, f"вебхук: {str(e)[:160]}")
+                log("мост", b["name"], "письмо", it["payload"].get("mid"), "не доставлено за час — в список недоставленных:", e)
             else:
                 stuck.add(it["bridge"]); rest.append(it)
+    ST["unrouted"] = unrouted
     return rest
 
 
@@ -136,9 +188,9 @@ def loop(home: Path, relay, owner_cred, log):
     различает повторы по `mid`: после падения воркера письмо может прийти второй раз."""
     cur, pend = bdir(home) / ".cursor", bdir(home) / ".pending"
     try:
-        ST["after"] = float(cur.read_text())
-    except (OSError, ValueError):
-        ST["after"] = time.time()
+        ST["after"] = cur.read_text().strip() or None     # «r123» — порядок записи (Л3); прежнее время сервер переведёт сам
+    except OSError:
+        ST["after"] = None
     try:
         q = json.loads(pend.read_text())
     except (OSError, ValueError):
@@ -146,6 +198,9 @@ def loop(home: Path, relay, owner_cred, log):
     ST["running"] = True
     while True:
         try:
+            with LOCK:
+                if RETRY:
+                    q += RETRY; RETRY.clear()
             if q:
                 n = len(q); q = _flush(q, home, log)
                 if len(q) != n:
@@ -153,29 +208,28 @@ def loop(home: Path, relay, owner_cred, log):
             o = owner_cred()
             if not _routes(home) or not o:
                 time.sleep(15); continue
-            r = relay("/v1/stub/out", {**o, "after": ST["after"], "wait": 10 if q else 25}, 40)
+            r = relay("/v1/stub/out", {**o, "cursor": "rowid", **({"after": ST["after"]} if ST["after"] else {}), "wait": 10 if q else 25}, 40)
             if r.get("error"):
                 ST["last_error"] = str(r["error"])[:200]
                 time.sleep(10); continue
             # мосты — заново после опроса: мост, заведённый или поправленный за эти 25 с, иначе терял свои первые ответы (симуляция 22.11)
             bridges = _routes(home)
             msgs = r.get("msgs") or []
+            quiet = {(x["assistant"], x.get("source")) for x in load(home).values() if not x.get("webhook")}
             for m in msgs:
                 b = bridges.get((m.get("assistant_id"), m.get("source")))
-                if not b and not any(x.get("assistant") == m.get("assistant_id") and x.get("source") == m.get("source") for x in load(home).values()):
-                    b = bridges.get((m.get("assistant_id"), None))     # источник без своего моста (переименовали) — первому мосту ассистента
-                if b:
-                    q.append({"bridge": b["name"], "first": time.time(), "payload": {
-                        "type": "reply", "bridge": b["name"], "assistant": m["assistant"], "user": m["user"],
-                        **{k: m[k] for k in ("text", "blocks", "files", "by_human", "system", "thread", "at", "mid") if k in m}}})
-            if msgs:
+                if not b and (m.get("assistant_id"), m.get("source")) in quiet:
+                    continue        # мост источника заведён без webhook: ответы сервис забирает сам (/v1/stub/out) — не копим
+                q.append({"bridge": b["name"] if b else None, "route": [m.get("assistant_id"), m.get("source")], "first": time.time(), "payload": {
+                    "type": "reply", "bridge": b["name"] if b else None, "assistant": m["assistant"], "user": m["user"],
+                    **{k: m[k] for k in ("text", "blocks", "files", "by_human", "system", "thread", "at", "mid") if k in m}}})
+            if r.get("after") is not None and str(r["after"]) != str(ST["after"]):
                 _save(pend, json.dumps(q, ensure_ascii=False))          # сначала очередь на диске, потом курсор
-                ST["after"] = msgs[-1]["at"]
-                _save(cur, str(ST["after"]))
+                ST["after"] = str(r["after"])
+                _save(cur, ST["after"])
+            if msgs:
                 q = _flush(q, home, log)
                 _save(pend, json.dumps(q, ensure_ascii=False))
-            else:
-                ST["after"] = max(ST["after"], float(r.get("after") or 0))
             ST["queued"] = len(q)
         except Exception as e:      # noqa: BLE001 — сбой диска или разбора не останавливает мост до перезапуска (В-03)
             ST["last_error"] = f"цикл моста: {repr(e)[:160]}"

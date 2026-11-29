@@ -1560,6 +1560,8 @@ def handler():
                     return self._out(send_logs(q))
                 if p == "/bridge" or p.startswith("/bridge/"):     # мост стороннего сервиса к ассистенту: bridge.py
                     import bridge as br
+                    if p == "/bridge/retry":      # недоставленные за час — снова в очередь (Л3)
+                        return self._out(br.retry(HOME, q.get("name")))
                     if p == "/bridge":
                         if not q.get("name"):
                             return self._out(br.public(HOME))
