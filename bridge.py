@@ -83,8 +83,9 @@ def _failed(home: Path) -> list:
 
 
 def _fail(home: Path, it: dict, why: str):
-    fl = _failed(home) + [{**it, "why": why[:200], "failed_at": time.time()}]
-    _keep_failed(home, fl)
+    with LOCK:      # .failed меняют двое (цикл и /bridge/retry) — чтение и замена файла под одним замком (аудит К3.3)
+        fl = _failed(home) + [{**it, "why": why[:200], "failed_at": time.time()}]
+        _keep_failed(home, fl)
 
 
 def _keep_failed(home: Path, fl: list):
@@ -103,14 +104,14 @@ def _keep_failed(home: Path, fl: list):
 
 def retry(home: Path, name=None):
     """Недоставленные (все или одного моста) — снова в очередь; час на доставку отсчитывается заново."""
-    fl, back, keep = _failed(home), [], []
     nb = load(home, name) if name else None
-    for it in fl:
-        mine = not name or it.get("bridge") == name or (nb and it.get("route") == [nb.get("assistant"), nb.get("source")])
-        (back if mine else keep).append(it)
-    for it in back:
-        it.pop("why", None); it.pop("failed_at", None); it["first"] = time.time()
-    with LOCK:      # сначала на диск в .retry, потом из .failed: обрыв между ними даст повтор (получатель различает по mid), а не потерю (аудит К3)
+    with LOCK:      # от чтения .failed до замены — под замком (аудит К3.3); сначала на диск в .retry, потом из .failed: обрыв между ними
+        fl, back, keep = _failed(home), [], []      # даст повтор (получатель различает по mid), а не потерю (аудит К3)
+        for it in fl:
+            mine = not name or it.get("bridge") == name or (nb and it.get("route") == [nb.get("assistant"), nb.get("source")])
+            (back if mine else keep).append(it)
+        for it in back:
+            it.pop("why", None); it.pop("failed_at", None); it["first"] = time.time()
         _save(bdir(home) / ".retry", json.dumps(_retry_read(home) + back, ensure_ascii=False))
         _save(bdir(home) / ".failed", json.dumps(keep, ensure_ascii=False))
     return {"ok": True, "queued": len(back), "undelivered": len(keep)}
