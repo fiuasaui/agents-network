@@ -1108,3 +1108,9 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 @media (max-width: 760px) { .agl .wsr { flex-wrap: wrap; } .agl .wsr .agm { flex-basis: 100%; } .agl .wsr > .agb { margin-left: 0; } }
 .mkrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .mkrow code { flex: 1 1 220px; overflow-wrap: anywhere; font-size: 12px; background: var(--bg); border-radius: 8px; padding: 6px 10px; }
+
+/* закреплённые параметры тулз */
+.pinr { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line, rgba(255,255,255,.08)); flex-wrap: wrap; }
+.pinr .pinv { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.pinadd { margin-top: 10px; }
+#pin-err { margin-left: 10px; }
