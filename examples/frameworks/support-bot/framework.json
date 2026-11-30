@@ -10,6 +10,7 @@
   "faq": {"about": "путь к базе ответов на этой машине (Markdown, раздел на вопрос — заголовок ##)", "default": "{dir}/faq.md"}
  },
  "kits": ["kits/support.json"],
+ "setup": {"run": ["{python}", "{dir}/setup.py"], "about": "заводит базу обращений SQLite в папке данных установки"},
  "assistant": {
   "nick": "support",
   "name": "Поддержка",

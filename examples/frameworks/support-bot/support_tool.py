@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """support_tool.py — тулзы фреймворка «Чат-бот поддержки» Agents Network: узел зовёт файл командой, на stdin JSON
 {"tool", "args", "ctx"}, ответ — stdout. faq_search — разделы базы ответов (Markdown, раздел — заголовок ##) по словам;
-ticket_create — строка в tickets.jsonl рядом с базой. Только stdlib."""
+ticket_create — строка в базе обращений SQLite (--db; её заводит setup.py в папке данных установки). Только stdlib."""
 import json
 import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -18,12 +19,14 @@ if q.get("tool") == "faq_search":
     found = [p.strip() for n, p in hits if n][:3]
     print("\n\n".join("## " + p for p in found) if found else "в базе ответов ничего не нашлось")
 elif q.get("tool") == "ticket_create":
-    f = faq.with_name("tickets.jsonl")
-    n = sum(1 for _ in f.open()) + 1 if f.exists() else 1
-    with f.open("a") as w:
-        w.write(json.dumps({"n": n, "at": int(time.time()), "client": (q.get("ctx") or {}).get("client"),
-                            "subject": args.get("subject"), "text": args.get("text")}, ensure_ascii=False) + "\n")
-    print(f"обращение №{n} заведено")
+    ctx = q.get("ctx") or {}
+    c = sqlite3.connect(sys.argv[sys.argv.index("--db") + 1])
+    cl = ctx.get("client")
+    cur = c.execute("INSERT INTO tickets (at, client, chat, subject, text) VALUES (?, ?, ?, ?, ?)",
+                    (int(time.time()), json.dumps(cl, ensure_ascii=False) if isinstance(cl, dict) else cl,
+                     ctx.get("chat") or ctx.get("thread"), str(args.get("subject") or "без темы"), str(args.get("text") or "")))
+    c.commit()
+    print(f"обращение №{cur.lastrowid} заведено")
 else:
     print("нет такой тулзы")
     sys.exit(1)

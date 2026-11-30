@@ -1529,9 +1529,12 @@ def handler():
                     if not o:
                         raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
                     d = Path(q["dir"]).expanduser() if q.get("dir") else fw.fetch(HOME, q.get("src"), q.get("ref"))
-                    pl = fw.plan(d, q.get("vars") or {}, q.get("nick"))
+                    pl = fw.plan(d, q.get("vars") or {}, q.get("nick"), HOME)
                     if q.get("dry_run"):
                         return self._out({"ok": True, "dry_run": True, "dir": str(d), **pl})
+                    dep = fw.deploy(pl, d) if pl.get("python") or pl.get("setup") else {}
+                    if dep and not dep["ok"]:
+                        return self._out({"ok": False, "error": dep["error"], "log": dep["log"]}, 400)
                     for k in pl["kits"]:
                         nd.save(HOME, k)
                     dec = nd.declare(HOME, relay, owner_cred) if pl["kits"] else {}
@@ -1550,7 +1553,7 @@ def handler():
                         return self._out({"ok": False, "error": "Сеть не завела ассистента", "answer": r}, 400)
                     import host as hs
                     hs.cfg_save(HOME, r["id"], pl["config"]) if pl["config"] else None
-                    return self._out({"ok": True, "framework": pl["name"], "dir": str(d), "assistant": r.get("id"),
+                    return self._out({"ok": True, "framework": pl["name"], "dir": str(d), "data": pl["data"], "assistant": r.get("id"),
                                       "address": r.get("address") or r.get("nick"), "kits": [k["name"] for k in pl["kits"]],
                                       "note": "дальше настройка — твоя: /assistant/config, /toolkit, кабинет"})
                 if p in ("/assistant/config", "/assistant/compact"):
