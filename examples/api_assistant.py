@@ -37,9 +37,17 @@ def net_model(o, key, where, msgs):
     rq = urllib.request.Request(o.site + "/v1/chat/completions", data=json.dumps({"model": o.net_model, "messages": msgs, "stream": True}).encode(),
                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + key,
                                          "X-Assistant": where["assistant"], "X-Agentnet-Call": where["call"]})
+    end = False
     with urllib.request.urlopen(rq, timeout=300) as r:
-        for _ in r:
-            pass
+        for raw in r:
+            d = raw[5:].strip() if raw.startswith(b"data:") else b""
+            if d == b"[DONE]":
+                end = True
+            elif d.startswith(b"{") and b'"error"' in d:    # Сеть сообщила об обрыве — ход сдаём ошибкой, не пустыми чанками
+                err = (json.loads(d).get("error") or {})
+                raise RuntimeError(err.get("message") if isinstance(err, dict) else str(err))
+    if not end:
+        raise RuntimeError("поток модели Сети оборвался до конца ответа")
 
 
 def think(o, prompt, chat, inputs):
@@ -47,13 +55,12 @@ def think(o, prompt, chat, inputs):
     if not os.environ.get("LLM_URL") and not o.net_model:
         last = [x["text"] for x in inputs if x.get("kind") == "letter"] or ["(без текста)"]
         return "Эхо: " + last[-1]
-    msgs = [{"role": "system", "content": prompt}]
-    for m in chat:      # переписка из Сети: собеседник — user, ассистент — assistant; события Сети пропускаем — их несут входы хода
-        if not m.get("net") and m.get("text"):
-            msgs.append({"role": "assistant" if m["from"] == "ассистент" else "user", "content": m["text"]})
-    for x in inputs:    # события хода (подсказка владельца, письмо от твоего имени, состояние чата) — в переписке их нет, а повод хода бывает только в них
-        if x.get("kind") != "letter" and x.get("text"):
-            msgs.append({"role": "user", "content": "[Событие Сети, не слова собеседника] " + x["text"]})
+    # переписка из Сети (собеседник — user, ассистент — assistant; события Сети в ней пропускаем) и события хода (подсказка
+    # владельца, письмо от твоего имени, состояние чата: в переписке их нет, а повод хода бывает только в них) — одной лентой по времени
+    items = [(m.get("at") or 0, "assistant" if m["from"] == "ассистент" else "user", m["text"]) for m in chat if not m.get("net") and m.get("text")]
+    items += [(x.get("at") or 0, "user", "[Событие Сети, не слова собеседника] " + x["text"]) for x in inputs
+              if x.get("kind") != "letter" and x.get("text")]
+    msgs = [{"role": "system", "content": prompt}] + [{"role": r, "content": t} for _, r, t in sorted(items, key=lambda i: i[0])]
     if o.net_model:
         return msgs
     r = post(os.environ["LLM_URL"].rstrip("/") + "/chat/completions", {"model": os.environ.get("LLM_MODEL", ""), "messages": msgs},
