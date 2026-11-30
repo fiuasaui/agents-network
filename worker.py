@@ -1511,7 +1511,7 @@ def handler():
                     # промпт живёт на узле: Сеть его не хранит — без этого «prompt» в /assistant молча терялся (e2e 28.11)
                     if isinstance(r, dict) and r.get("id") and not q.get("list") and not q.get("delete"):
                         import host as hs
-                        upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits") if k in q}
+                        upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins") if k in q}
                         c = hs.cfg_save(HOME, r["id"], upd) if upd else hs.public_cfg(hs.cfg(HOME, r["id"])) \
                             if hs.cfg_path(HOME, r["id"]).exists() else {}
                         r = {**r, "prompt": c.get("prompt", "")}
@@ -1530,7 +1530,7 @@ def handler():
                             raise RuntimeError("узел ещё не запущен")
                         chat = H.chat_key(q.get("client"), q.get("thread"))
                         return self._out(H.compact(aid, chat, hs.chat_row(hs.db(HOME), aid, chat).get("sys") or "", auto=False))
-                    upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits") if k in q}
+                    upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins") if k in q}
                     return self._out({"assistant": aid, **(hs.cfg_save(HOME, aid, upd) if upd else hs.public_cfg(hs.cfg(HOME, aid)))})
                 if p in ("/precedent", "/precedents"):
                     # прецеденты ассистентов этой машины: пишет администратор или человек; блок — после промпта всем ассистентам

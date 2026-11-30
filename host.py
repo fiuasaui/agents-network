@@ -382,6 +382,12 @@ def cfg_save(home, aid, upd):
         if not isinstance(ks, list) or len(ks) > 50 or not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}(/[A-Za-z0-9_-]{1,40})?", x) for x in ks):
             raise ValueError("kits — список имён своих наборов этой машины («набор» или «набор/тулза»), до 50")
         v["kits"] = list(dict.fromkeys(ks))
+    if upd.get("pins") is not None:     # закрепления своих тулз: частично, null у тулзы — снять
+        ps = upd["pins"]
+        if not isinstance(ps, dict) or not all(isinstance(k, str) and (x is None or isinstance(x, dict) and isinstance(x.get("args") or {}, dict))
+                                                for k, x in ps.items()):
+            raise ValueError('pins — {"набор__тулза": {"args": {параметр: значение}, "description": "…"}}; null у тулзы — снять')
+        v["pins"] = {k: x for k, x in {**(v.get("pins") or {}), **ps}.items() if x is not None}
     v.pop("summarizer", None)       # пересказ при сжатии — всегда модель ассистента, настройки нет
     f = cfg_path(home, aid)
     f.write_text(json.dumps(v, ensure_ascii=False, indent=1))
@@ -394,7 +400,7 @@ def public_cfg(v):
     if m.pop("key", None):
         m["key_set"] = True
     return {"prompt": v["prompt"], "model": m, "window": v["window"], "autocompact": v["autocompact"],
-            "parts": v.get("parts") or DEF_PARTS, "kits": v.get("kits") or []}
+            "parts": v.get("parts") or DEF_PARTS, "kits": v.get("kits") or [], "pins": v.get("pins") or {}}
 
 
 CAPTION_DESC = ("Подпись шага для собеседника — он видит её вместо аргументов. Пиши этот аргумент первым: по-русски, 2–6 слов, до 50 "
@@ -419,10 +425,28 @@ def canon_tool(t):
     return p, ut or "{caption}", strip
 
 
-def local_tools(kits, names):
+def pin_local(fn, pin):
+    """Закрепление параметров своей тулзы — та же структура, что у Сети: модель не видит закреплённых параметров,
+    описание — владельца, если дал; значения подставит исполнение из маршрута."""
+    if not pin:
+        return fn
+    f = json.loads(json.dumps(fn))
+    p = f["function"].setdefault("parameters", {"type": "object", "properties": {}})
+    for k in pin.get("args") or {}:
+        (p.get("properties") or {}).pop(k, None)
+        if isinstance(p.get("required"), list):
+            p["required"] = [x for x in p["required"] if x != k]
+    if pin.get("description"):
+        f["function"]["description"] = pin["description"]
+    return f
+
+
+def local_tools(kits, names, pins=None):
     """Свои тулзы владельца, которых Сеть не знает: набор с "local": true, подключённый ассистенту на узле (настройка
-    kits) → (схемы для модели, маршрут, блоки промпта). Исполняет узел; Сеть видит только объект вызова с подписью."""
+    kits) → (схемы для модели, маршрут, блоки промпта). Исполняет узел; Сеть видит только объект вызова с подписью. pins —
+    закрепления этого ассистента на узле ({"набор__тулза": {"args": {…}, "description": "…"}}, настройка pins)."""
     fns, route, blocks = [], {}, []
+    pins = pins or {}
     for ref in names or []:
         kn, _, one = str(ref).partition("/")
         k = kits.get(kn)
@@ -436,7 +460,10 @@ def local_tools(kits, names):
             route[fn] = {"kind": "own", "toolkit": kn, "tool": t["name"], "local": True, "title": t.get("title") or "",
                          "emoji": t.get("emoji") or "", "show": t.get("show") or "", **({"caption": t["caption"]} if t.get("caption") else {}),
                          **({"user_text": ut} if ut else {}), **({"strip": strip} if strip else {})}
-            fns.append({"type": "function", "function": {"name": fn, "description": t.get("description") or "", "parameters": params}})
+            pin = pins.get(fn) or {}
+            if pin.get("args"):
+                route[fn]["pin"] = pin["args"]
+            fns.append(pin_local({"type": "function", "function": {"name": fn, "description": t.get("description") or "", "parameters": params}}, pin))
         if k.get("prompt") and not any(b["id"] == "kit:" + kn for b in blocks):
             blocks.append({"id": "kit:" + kn, "title": f"Набор {kn}", "text": str(k["prompt"])})
     return fns, route, blocks
@@ -771,7 +798,7 @@ class Host:
             chat_set(c, aid, chat, profile=a["profile"])
         sect, pmax = prec_section(c, aid)
         blocks = a.get("blocks") or [{"id": "net", "title": "Сеть", "text": a.get("foundation") or ""}]     # прежняя Сеть — только фундамент
-        lfns, lroute, lblocks = local_tools(self.kits_fn() or {}, conf.get("kits"))     # свои наборы «только мой»
+        lfns, lroute, lblocks = local_tools(self.kits_fn() or {}, conf.get("kits"), conf.get("pins"))     # свои наборы «только мой»
         blocks = blocks + [b for b in lblocks if b["id"] not in {x["id"] for x in blocks}]
         system, has_prec = build_prompt(self.home, conf, sect, blocks)
         pmax = pmax if has_prec else 0
