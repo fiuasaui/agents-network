@@ -2014,7 +2014,8 @@ def hook_ack(q):
 # агенты, ассистенты, правила. Кода сервера в открытом репозитории нет: воркер скачивает пакет с сайта Сети (`/dl/localnet`),
 # сверяет отпечаток и обновляет раз в 6 ч. Сеть может закрыть выдачу — тогда работает уже скачанная версия, без обновлений.
 # Пакет под лицензией PolyForm Noncommercial (файл LICENSE в нём): личное использование свободно, организациям — лицензия.
-LNET = {"proc": None, "port": 0, "url": "", "src": "", "ver": "", "srv": None}
+LNET = {"proc": None, "port": 0, "url": "", "src": "", "srv": None}
+LNET_MAX = (60 << 20, 400 << 20, 5000)      # архив · распакованное · файлов: чужой сайт Сети не завалит диск (аудит 30.11 п. 6)
 
 
 def localnet_fetch(quiet=False):
@@ -2041,12 +2042,17 @@ def localnet_fetch(quiet=False):
     ver = str(man.get("version") or "")
     if ver and re.fullmatch(r"[0-9a-f]{8,64}", ver) and ver != cur:
         try:
-            b = urllib.request.urlopen(LNET["src"].rstrip("/") + "/dl/localnet.tar.gz", timeout=120).read()
+            b = urllib.request.urlopen(LNET["src"].rstrip("/") + "/dl/localnet.tar.gz", timeout=120).read(LNET_MAX[0] + 1)
+            if len(b) > LNET_MAX[0]:
+                raise ValueError(f"пакет больше {LNET_MAX[0] >> 20} МБ")
             if hashlib.sha256(b).hexdigest() != man.get("sha256"):
                 raise ValueError("отпечаток пакета не совпал")
             tmp = d / (ver + ".part")
             shutil.rmtree(tmp, ignore_errors=True)
             with tarfile.open(fileobj=io.BytesIO(b), mode="r:gz") as t:
+                ms = t.getmembers()
+                if len(ms) > LNET_MAX[2] or sum(m.size for m in ms) > LNET_MAX[1]:
+                    raise ValueError(f"в пакете {len(ms)} файлов, {sum(m.size for m in ms) >> 20} МБ — больше предела")
                 t.extractall(tmp, filter="data")
             shutil.rmtree(d / ver, ignore_errors=True)
             tmp.rename(d / ver)
@@ -2066,16 +2072,21 @@ def localnet_start(port, src):
     """Сервер локальной сети дочерним процессом; упал — поднимаем снова, новый пакет — перезапуск на нём (поток-сторож)."""
     d = HOME / "localnet"
     d.mkdir(parents=True, exist_ok=True)
+    host = urlparse(src).hostname or ""
+    if not src.startswith("https://") and host not in ("127.0.0.1", "localhost", "::1"):
+        sys.exit("локальная сеть: код сервера качаем только по https (http — лишь со своей машины, для стенда)")
     LNET.update(port=port, url=f"http://127.0.0.1:{port}", src=src)
     LNET["srv"] = localnet_fetch()
     if not LNET["srv"]:
         sys.exit("локальная сеть: кода сервера нет на машине, а сайт Сети его не отдал — нужна связь с " + src)
 
     def run():
-        out = open(d / "server.log", "ab")
+        lg = d / "server.log"
+        if lg.exists() and lg.stat().st_size > 20 << 20:      # журнал сервера: 2 × 20 МБ (аудит 30.11 п. 8)
+            os.replace(lg, d / "server.log.1")
+        out = open(lg, "ab")
         cmd = [sys.executable, "-u", str(LNET["srv"]), "--local", "--port", str(port), "--db", str(d / "site.db")]
         LNET["proc"] = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
-        LNET["ver"] = LNET["srv"].parent.parent.name
         return LNET["proc"]
 
     def alive():
