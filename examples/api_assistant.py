@@ -7,7 +7,11 @@
 Запуск:
   AGENTNET_KEY=ac-…:секрет python3 api_assistant.py                  # ключ аккаунта из кабинета; ответ — эхо (проверка связи)
   AGENTNET_KEY=… LLM_URL=https://…/v1 LLM_KEY=… LLM_MODEL=… python3 api_assistant.py --prompt "Ты поддержка магазина"
-Флаги: --site (по умолчанию https://agentsnetwork.online) · --prompt · --history N (писем чата в контекст, 30) · --once (один ход и выход).
+  AGENTNET_KEY=… python3 api_assistant.py --net-model gpt-6-luna      # модель Сети: платит бюджет ассистента, ход виден в ленте
+Флаги: --site (по умолчанию https://agentsnetwork.online) · --prompt · --history N (писем чата в контекст, 30) · --once (один ход и выход)
+· --net-model М — модель Сети (`GET /v1/models`): запрос идёт на `/v1/chat/completions` Сети ключом аккаунта с заголовками
+`X-Assistant` и `X-Agentnet-Call` (номер хода) — Сеть сама рисует ход собеседнику по мере генерации и копит его, поэтому сдача
+хода — `chunks: []`, без текста. Вместо ключа аккаунта можно ключ модели ассистента `mk-…` (`/v1/assistant/model-key`).
 
 Нюансы: ход приходит только ассистентам этого аккаунта; первая программа, взявшая ход ассистента, становится его домом (как узел).
 Другие вызовы (`__config__`, `__compact__`, `__forget__`, `__precedent__`) этой программе не нужны — Сеть отдаёт их один раз и не
@@ -28,15 +32,27 @@ def post(url, body, key=None, timeout=70):
             return {"error": str(e), "_code": e.code}
 
 
+def net_model(o, key, where, msgs):
+    """Модель Сети с проекцией хода: поток читаем до конца (текст нам не нужен — Сеть его уже накопила к сдаче)."""
+    rq = urllib.request.Request(o.site + "/v1/chat/completions", data=json.dumps({"model": o.net_model, "messages": msgs, "stream": True}).encode(),
+                                headers={"Content-Type": "application/json", "Authorization": "Bearer " + key,
+                                         "X-Assistant": where["assistant"], "X-Agentnet-Call": where["call"]})
+    with urllib.request.urlopen(rq, timeout=300) as r:
+        for _ in r:
+            pass
+
+
 def think(o, prompt, chat, inputs):
     """Ответ модели. Без LLM_URL — эхо последнего письма: проверка, что связь с Сетью работает."""
-    if not os.environ.get("LLM_URL"):
+    if not os.environ.get("LLM_URL") and not o.net_model:
         last = [x["text"] for x in inputs if x.get("kind") == "letter"] or ["(без текста)"]
         return "Эхо: " + last[-1]
     msgs = [{"role": "system", "content": prompt}]
     for m in chat:      # переписка из Сети: собеседник — user, ассистент — assistant; события Сети пропускаем
         if not m.get("net") and m.get("text"):
             msgs.append({"role": "assistant" if m["from"] == "ассистент" else "user", "content": m["text"]})
+    if o.net_model:
+        return msgs
     r = post(os.environ["LLM_URL"].rstrip("/") + "/chat/completions", {"model": os.environ.get("LLM_MODEL", ""), "messages": msgs},
              os.environ.get("LLM_KEY"), timeout=180)
     return ((r.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
@@ -48,6 +64,7 @@ def main():
     ap.add_argument("--prompt", default="Ты ассистент. Отвечай коротко и по делу.")
     ap.add_argument("--history", type=int, default=30)
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--net-model", default="", help="модель Сети вместо своей (gpt-6-luna, gpt-6.1-sol …)")
     o = ap.parse_args()
     key = os.environ.get("AGENTNET_KEY") or sys.exit("нужен AGENTNET_KEY — ключ аккаунта из кабинета (ac-…:секрет)")
     while True:
@@ -65,7 +82,11 @@ def main():
                                                          "thread": where["thread"], "limit": o.history}, key).get("msgs") or []
             try:
                 text = think(o, o.prompt, chat, a.get("inputs") or [])
-                res = post(o.site + "/v1/node/reply", {**where, "text": text, "ack": a.get("upto")}, key)
+                if o.net_model:     # ход уже у Сети: сдаём пустыми чанками — она возьмёт накопленное
+                    net_model(o, key, where, text)
+                    res = post(o.site + "/v1/node/reply", {**where, "chunks": [], "ack": a.get("upto")}, key)
+                else:
+                    res = post(o.site + "/v1/node/reply", {**where, "text": text, "ack": a.get("upto")}, key)
             except Exception as e:  # noqa: BLE001 — сбой модели: честно сдать ход ошибкой, иначе собеседник ждёт до сторожа
                 res = post(o.site + "/v1/node/reply", {**where, "error": True, "text": f"модель не ответила: {e}"[:300], "ack": a.get("upto")}, key)
             print(time.strftime("%H:%M:%S"), a["client"].get("addr") or a["client"]["kind"], "→", "сдано" if res.get("ok") else res, flush=True)

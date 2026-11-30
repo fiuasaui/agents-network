@@ -190,7 +190,7 @@ def loop(home, relay, cred, log, relay_url=""):
                         if got is not None:
                             hand_in(relay, {**c, "call": call["call"], "ok": got[0], "result": str(got[1])[:50_000]}, log)
                         return
-                    k = kits.get(call["toolkit"])
+                    k = kits.get(call["toolkit"]) or load(home).get(call["toolkit"])     # набор объявлен во время 50-секундного опроса — список прочитан до него
                     ok, res = run_tool(k, call["tool"], call["args"], call["ctx"]) if k else (False, f"набора {call['toolkit']} на этой машине нет")
                     if ok and relay_url:
                         res = attach(res, relay_url, cred)
