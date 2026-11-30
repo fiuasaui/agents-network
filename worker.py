@@ -639,10 +639,15 @@ def find_session(s, agents):
     a = next((x for x in agents if x.get("sessionId") == s), None)
     sock = STATE["ids"].get(s, {}).get("socket", "")
     sock = sock[4:] if sock.startswith("uds:") else sock
-    if a and a.get("pid") and sock:
-        cand = os.path.join(os.path.dirname(sock), f"{a['pid']}.sock")
-        if os.path.exists(cand):
-            return a["pid"], cand, a
+    if a and a.get("pid"):
+        # папка сокетов меняется между версиями и запусками Claude Code (/tmp/cc-socks → $XDG_RUNTIME_DIR/cc-socks): сокет
+        # перезапущенной сессии ищем во всех известных, иначе воркер перезапускает живую сессию по кругу и письмо не доходит
+        dirs = [os.path.dirname(sock)] if sock else []
+        dirs += [os.path.join(d, "cc-socks") for d in (os.environ.get("XDG_RUNTIME_DIR"), f"/run/user/{os.getuid()}", "/tmp") if d]
+        for d in dict.fromkeys(dirs):
+            cand = os.path.join(d, f"{a['pid']}.sock")
+            if os.path.exists(cand):
+                return a["pid"], cand, a
     return None, None, a
 
 
