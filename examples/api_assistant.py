@@ -48,13 +48,18 @@ def think(o, prompt, chat, inputs):
         last = [x["text"] for x in inputs if x.get("kind") == "letter"] or ["(без текста)"]
         return "Эхо: " + last[-1]
     msgs = [{"role": "system", "content": prompt}]
-    for m in chat:      # переписка из Сети: собеседник — user, ассистент — assistant; события Сети пропускаем
+    for m in chat:      # переписка из Сети: собеседник — user, ассистент — assistant; события Сети пропускаем — их несут входы хода
         if not m.get("net") and m.get("text"):
             msgs.append({"role": "assistant" if m["from"] == "ассистент" else "user", "content": m["text"]})
+    for x in inputs:    # события хода (подсказка владельца, письмо от твоего имени, состояние чата) — в переписке их нет, а повод хода бывает только в них
+        if x.get("kind") != "letter" and x.get("text"):
+            msgs.append({"role": "user", "content": "[Событие Сети, не слова собеседника] " + x["text"]})
     if o.net_model:
         return msgs
     r = post(os.environ["LLM_URL"].rstrip("/") + "/chat/completions", {"model": os.environ.get("LLM_MODEL", ""), "messages": msgs},
              os.environ.get("LLM_KEY"), timeout=180)
+    if r.get("_code") or r.get("error"):    # 4xx/5xx модели — сбой хода, а не пустой ответ: собеседник увидит причину
+        raise RuntimeError(f"{r.get('_code', '')} {r.get('error')}".strip())
     return ((r.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
 
 
@@ -81,9 +86,12 @@ def main():
                 continue
             a = c["args"]
             where = {"call": c["call"], "assistant": a["assistant"]["id"], "client": a["client"]["id"], "thread": a.get("thread")}
-            chat = post(o.site + "/v1/assistant/chat", {"assistant": where["assistant"], "client": where["client"],
-                                                         "thread": where["thread"], "limit": o.history}, key).get("msgs") or []
             try:
+                ch = post(o.site + "/v1/assistant/chat", {"assistant": where["assistant"], "client": where["client"],
+                                                          "thread": where["thread"], "limit": o.history}, key)
+                if ch.get("error"):
+                    raise RuntimeError("переписка не прочиталась: " + str(ch["error"]))
+                chat = ch.get("msgs") or []
                 text = think(o, o.prompt, chat, a.get("inputs") or [])
                 if o.net_model:     # ход уже у Сети: сдаём пустыми чанками — она возьмёт накопленное
                     net_model(o, key, where, text)
