@@ -1971,97 +1971,6 @@ def hook_ack(q):
     return out
 
 
-
-# ── Локальная сеть — та же Сеть на этой машине ─────────────────────────────────────────────────────────
-# Воркер поднимает рядом тот же сервер Сети (site/server.py --local) на своей базе и подключается к нему, как к общей: люди,
-# кабинет, агенты, ассистенты, правила — тот же код, обновления приходят вместе с узлом. Денег, моделей и голоса Сети нет.
-LNET = {"proc": None, "port": 0, "url": ""}
-
-
-def localnet_start(port):
-    """Сервер локальной сети дочерним процессом; упал — поднимаем снова (поток-сторож)."""
-    srv = Path(__file__).resolve().parent / "site" / "server.py"
-    if not srv.exists():
-        sys.exit("локальная сеть: рядом с воркером нет site/server.py — эта сборка узла без сервера Сети")
-    d = HOME / "localnet"
-    d.mkdir(parents=True, exist_ok=True)
-    LNET.update(port=port, url=f"http://127.0.0.1:{port}")
-    cmd = [sys.executable, "-u", str(srv), "--local", "--port", str(port), "--db", str(d / "site.db")]
-
-    def run():
-        out = open(d / "server.log", "ab")
-        LNET["proc"] = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
-        return LNET["proc"]
-
-    def alive():
-        try:
-            urllib.request.urlopen(LNET["url"] + "/v1/pow?for=signup", timeout=3).read()
-            return True
-        except (OSError, ValueError):
-            return False
-    if alive():      # сервер прежнего запуска воркера ещё жив — работаем с ним
-        LNET["proc"] = None
-    else:
-        run()
-        import atexit
-        atexit.register(lambda: LNET["proc"] and LNET["proc"].poll() is None and LNET["proc"].terminate())
-    for _ in range(100):      # готов, когда отвечает
-        try:
-            urllib.request.urlopen(LNET["url"] + "/v1/pow?for=signup", timeout=2).read()
-            break
-        except (OSError, ValueError):
-            time.sleep(0.2)
-    else:
-        sys.exit(f"локальная сеть: сервер не поднялся на {LNET['url']} — журнал {d / 'server.log'}")
-
-    def guard():
-        miss = 0
-        while True:
-            time.sleep(5)
-            dead = LNET["proc"].poll() is not None if LNET["proc"] else not alive()
-            miss = miss + 1 if dead else 0
-            if miss >= (1 if LNET["proc"] else 2):
-                log("локальная сеть: сервер не отвечает — поднимаю")
-                run(); miss = 0
-    threading.Thread(target=guard, daemon=True, name="localnet").start()
-    return LNET["url"]
-
-
-def localnet_owner():
-    """Первый запуск: заводим человека машины в локальной сети и подключаем к ней воркер его ключом. Логин и пароль кабинета —
-    в ~/.agentnet/localnet/login.txt (600). Уже заведён — ничего не делаем."""
-    if (HOME / "owner.json").exists():
-        return None
-    url, d = LNET["url"], HOME / "localnet"
-    hdr = {"Content-Type": "application/json", "Origin": url}
-
-    def post(path, body):
-        rq = urllib.request.Request(url + path, data=json.dumps(body).encode(), headers=hdr)
-        try:
-            with urllib.request.urlopen(rq, timeout=30) as r:
-                return json.loads(r.read() or b"{}")
-        except urllib.error.HTTPError as e:
-            return json.loads(e.read() or b"{}")
-    ch = json.loads(urllib.request.urlopen(url + "/v1/pow?for=signup", timeout=10).read())
-    n = 0
-    while True:      # в локальной сети задачка лёгкая (сервер --local)
-        h = hashlib.sha256(f"{ch['challenge']}:{n}".encode()).digest()
-        if int.from_bytes(h, "big") >> (256 - ch["bits"]) == 0:
-            break
-        n += 1
-    nick = re.sub(r"[^a-z0-9_]", "", getpass.getuser().lower())[:20] or "me"
-    nick = nick if len(nick) >= 3 else nick + "me"
-    pw = secrets.token_urlsafe(12)
-    r = post("/api/signup", {"nick": nick, "password": pw, "challenge": ch["challenge"], "nonce": str(n)})
-    key = ((r.get("worker_key") or {}).get("key") or "")
-    if not key:
-        sys.exit(f"локальная сеть: не завёл человека: {r.get('error') or r}")
-    (d / "login.txt").write_text(f"кабинет: {url}/me\nлогин: {nick}\nпароль: {pw}\n"); os.chmod(d / "login.txt", 0o600)
-    o, sec = key.split(":", 1)
-    res = panel_connect({"owner": o, "owner_secret": sec})
-    log("локальная сеть: человек", nick, "заведён, воркер подключён", res.get("ok"))
-    return nick
-
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="воркер сети агентов")
     try:      # порт из установки (install.py пишет ~/.agentnet/config.json) — `worker.py link` без --port попадает в свой воркер
@@ -2079,21 +1988,9 @@ if __name__ == "__main__":
         conf_upd = True
     ap.add_argument("--no-update", action="store_true", default=os.environ.get("AGENTNET_NO_UPDATE") == "1" or conf_upd is False,
                     help="не обновляться самому из открытого репозитория (по умолчанию — раз в 6 ч и по подсказке Сети)")
-    try:
-        conf_ln = json.loads((HOME / "config.json").read_text()).get("localnet")
-    except (OSError, ValueError):
-        conf_ln = None
-    ap.add_argument("--localnet", type=int, nargs="?", const=8790, default=conf_ln or (int(os.environ["AGENTNET_LOCALNET"]) if os.environ.get("AGENTNET_LOCALNET") else None),
-                    metavar="ПОРТ", help="локальная сеть: тот же сервер Сети на этой машине (порт кабинета, по умолчанию 8790) вместо общей")
     ap.add_argument("cmd", nargs="?", choices=["link"], help="link — напечатать ссылку на панель и выйти; проверка установки — python3 check.py")
     a = ap.parse_args()
     lock_home()
-    if a.localnet and a.cmd != "link":
-        mark = HOME / "localnet" / "on"
-        if (HOME / "owner.json").exists() and not mark.exists():
-            sys.exit("эта машина уже подключена к общей Сети: локальную сеть поднимай в отдельном доме — AGENTNET_HOME=~/.agentnet-local")
-        a.relay = localnet_start(a.localnet)
-        mark.write_text("1")
     lock = a.panel_key or (HOME / "panel.lock").exists()     # опцию запоминаем: `link` без флага знает, что панель с ключом
     if a.panel_key:
         (HOME / "panel.lock").write_text("1")
@@ -2108,10 +2005,6 @@ if __name__ == "__main__":
         ensure_local(s)
         if NET["connected"] and STATE["ids"][s].get("id"):
             start_poller(s, "public")
-    if a.localnet and a.cmd != "link":
-        who = localnet_owner()
-        if who:
-            print(f"локальная сеть: заведён человек {who} — логин и пароль кабинета в {HOME / 'localnet' / 'login.txt'}", flush=True)
     UPD["on"] = not a.no_update
     version_init()
     if UPD["on"]:
@@ -2124,6 +2017,5 @@ if __name__ == "__main__":
     log("старт", a.port, a.relay, "агентов", len(STATE["ids"]), "версия", UPD["wv"][:10] or "без git", "автообновление", "вкл" if UPD["on"] else "выкл")
     print(f"agentnet worker: панель " + (f"с ключом — ссылка: python3 {Path(__file__).resolve()} link --port {a.port}" if lock
           else f"http://127.0.0.1:{a.port}/") + f" · общая сеть {a.relay} — "
-          + ("подключена" if NET["connected"] else "не подключена (только эта машина)")
-          + (f" · это локальная сеть, кабинет {CFG['relay']}/me" if a.localnet else ""), flush=True)
+          + ("подключена" if NET["connected"] else "не подключена (только эта машина)"), flush=True)
     ThreadingHTTPServer(("127.0.0.1", a.port), handler()).serve_forever()
