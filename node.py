@@ -53,6 +53,7 @@ def public_view(k):
             **({"install": k["install"]} if k.get("install") else {}),  # шаблон: как поднять такой набор у себя
             **({"forget": True} if k.get("forget") else {}),             # набор убирает за собой файлы удалённого чата
             **({"timeout": k["timeout"]} if k.get("timeout") else {}),
+            **({"local": True} if k.get("local") else {}),     # только мой: в Сеть не объявляется, узел подмешивает сам
             "tools": [{x: t[x] for x in ("name", "description", "parameters", "mutates", "danger", "intro", "public_note", "title", "emoji", "show", "caption", "user_text", "timeout") if x in t} for t in k.get("tools", [])]}
 
 
@@ -79,8 +80,9 @@ def delete(home: Path, name):
     f = kits_dir(home) / (str(name) + ".json")
     if not f.exists():
         raise LookupError("нет такого набора на этой машине")
+    local = bool(json.loads(f.read_text()).get("local")) if f.exists() else False
     f.unlink()
-    return {"ok": True, "note": "локально удалён; в Сети набор останется без исполнителя — удали его и в кабинете"}
+    return {"ok": True, "note": "удалён" if local else "локально удалён; в Сети набор останется без исполнителя — удали его и в кабинете"}
 
 
 def declare(home, relay, cred):
@@ -90,6 +92,10 @@ def declare(home, relay, cred):
         return {"error": "машина не подключена к сети: нужен ключ человека из кабинета (/owner)"}
     res = {}
     for name, k in load(home).items():
+        if k.get("local"):      # свои тулзы владельца Сети не открыты: узел подключает их ассистенту сам
+            ST["declared"].pop(name, None)
+            res[name] = "local"
+            continue
         r = relay("/v1/node/toolkit", {**c, **public_view(k)})
         res[name] = r.get("id") or r.get("error")
         if r.get("id"):

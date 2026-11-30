@@ -377,6 +377,11 @@ def cfg_save(home, aid, upd):
         v["autocompact"] = bool(upd["autocompact"])
     if upd.get("parts") is not None:
         v["parts"] = parts_clean(upd["parts"])
+    if upd.get("kits") is not None:     # свои наборы «только мой» на этой машине: «набор» целиком или «набор/тулза»
+        ks = upd["kits"]
+        if not isinstance(ks, list) or len(ks) > 50 or not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}(/[A-Za-z0-9_-]{1,40})?", x) for x in ks):
+            raise ValueError("kits — список имён своих наборов этой машины («набор» или «набор/тулза»), до 50")
+        v["kits"] = list(dict.fromkeys(ks))
     v.pop("summarizer", None)       # пересказ при сжатии — всегда модель ассистента, настройки нет
     f = cfg_path(home, aid)
     f.write_text(json.dumps(v, ensure_ascii=False, indent=1))
@@ -389,7 +394,52 @@ def public_cfg(v):
     if m.pop("key", None):
         m["key_set"] = True
     return {"prompt": v["prompt"], "model": m, "window": v["window"], "autocompact": v["autocompact"],
-            "parts": v.get("parts") or DEF_PARTS}
+            "parts": v.get("parts") or DEF_PARTS, "kits": v.get("kits") or []}
+
+
+CAPTION_DESC = ("Подпись шага для собеседника — он видит её вместо аргументов. Пиши этот аргумент первым: по-русски, 2–6 слов, до 50 "
+                "знаков, что делаешь сейчас («Ищу свежий курс доллара», «Строю график продаж»). Без технических подробностей.")
+
+
+def canon_tool(t):
+    """→ (parameters для модели, user_text, strip): аргумент caption первым в схеме — как у Сети, чтобы подпись была видна,
+    пока модель дописывает остальное."""
+    p = json.loads(json.dumps(t.get("parameters") or {"type": "object", "properties": {}}))
+    props = p.get("properties") if isinstance(p.get("properties"), dict) else {}
+    ut = t.get("user_text") or ""
+    if ut and "{caption}" not in ut or t.get("caption") and not ut or t.get("show") and not ut and "caption" not in props:
+        return p, ut, []
+    strip = [] if "caption" in props else ["caption"]
+    cp = dict(props.get("caption") or {})
+    cp.update(type="string", description=cp.get("description") or CAPTION_DESC)
+    cp.setdefault("maxLength", 60)
+    p["type"] = "object"
+    p["properties"] = {"caption": cp, **{k: v for k, v in props.items() if k != "caption"}}
+    p["required"] = ["caption"] + [r for r in (p.get("required") or []) if r != "caption"]
+    return p, ut or "{caption}", strip
+
+
+def local_tools(kits, names):
+    """Свои тулзы владельца, которых Сеть не знает: набор с "local": true, подключённый ассистенту на узле (настройка
+    kits) → (схемы для модели, маршрут, блоки промпта). Исполняет узел; Сеть видит только объект вызова с подписью."""
+    fns, route, blocks = [], {}, []
+    for ref in names or []:
+        kn, _, one = str(ref).partition("/")
+        k = kits.get(kn)
+        if not k or not k.get("local"):
+            continue
+        for t in k.get("tools") or []:
+            if one and t.get("name") != one or not t.get("name"):
+                continue
+            fn = f"{kn}__{t['name']}"[:64]
+            params, ut, strip = canon_tool(t)
+            route[fn] = {"kind": "own", "toolkit": kn, "tool": t["name"], "local": True, "title": t.get("title") or "",
+                         "emoji": t.get("emoji") or "", "show": t.get("show") or "", **({"caption": t["caption"]} if t.get("caption") else {}),
+                         **({"user_text": ut} if ut else {}), **({"strip": strip} if strip else {})}
+            fns.append({"type": "function", "function": {"name": fn, "description": t.get("description") or "", "parameters": params}})
+        if k.get("prompt") and not any(b["id"] == "kit:" + kn for b in blocks):
+            blocks.append({"id": "kit:" + kn, "title": f"Набор {kn}", "text": str(k["prompt"])})
+    return fns, route, blocks
 
 
 CAP_RE = re.compile(r'"caption"\s*:\s*"((?:[^"\\]|\\.)*)')
@@ -721,6 +771,8 @@ class Host:
             chat_set(c, aid, chat, profile=a["profile"])
         sect, pmax = prec_section(c, aid)
         blocks = a.get("blocks") or [{"id": "net", "title": "Сеть", "text": a.get("foundation") or ""}]     # прежняя Сеть — только фундамент
+        lfns, lroute, lblocks = local_tools(self.kits_fn() or {}, conf.get("kits"))     # свои наборы «только мой»
+        blocks = blocks + [b for b in lblocks if b["id"] not in {x["id"] for x in blocks}]
         system, has_prec = build_prompt(self.home, conf, sect, blocks)
         pmax = pmax if has_prec else 0
         if pmax and pmax > (cr.get("prec") or 0) and cr.get("last_at") and inputs:     # блок поменялся посреди жизни чата — сказать
@@ -735,6 +787,8 @@ class Host:
         if system != cr.get("sys"):
             chat_set(c, aid, chat, sys=system)
         fns, route = a.get("tools") or [], a.get("route") or {}
+        fns = fns + [f for f in lfns if f["function"]["name"] not in route]
+        route = {**lroute, **route}
         self.fns[aid] = fns
         blocks, files, usage, final, empty = [], [], {}, "", 0
         self.blk[call] = blocks      # сорвётся ход — сделанные шаги уйдут в ленту вместе с причиной
