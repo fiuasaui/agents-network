@@ -178,7 +178,8 @@ def update_once():
         return upd_note("refused", f"код на GitHub ({new[:10]}) не совпал с отпечатком Сети ({str(rel.get('tree') or rel.get('error'))[:10]}) — не обновляюсь")
     for _ in range(45):     # тихий момент: в доставке нет писем и не идёт ход Codex/OpenCode
         with LOCK:
-            busy = any(STATE["pending"].values()) or STATE["cx_running"] or STATE["oc_running"]
+            stuck = {k for k, t in STATE["respawn_at"].items() if time.time() - t < 600}   # доставка туда и так не идёт — обновление могло её чинить
+            busy = any(ms for k, ms in STATE["pending"].items() if k not in stuck) or STATE["cx_running"] or STATE["oc_running"]
         if not busy:
             break
         time.sleep(20)
