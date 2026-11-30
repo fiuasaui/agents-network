@@ -65,10 +65,13 @@ def main():
     ap.add_argument("--history", type=int, default=30)
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--net-model", default="", help="модель Сети вместо своей (gpt-6-luna, gpt-6.1-sol …)")
+    ap.add_argument("--node", default=os.environ.get("AGENTNET_NODE", ""),
+                    help="имя своего узла: берёт только ходы ассистентов с этим домом, рядом может работать воркер того же ключа")
     o = ap.parse_args()
     key = os.environ.get("AGENTNET_KEY") or sys.exit("нужен AGENTNET_KEY — ключ аккаунта из кабинета (ac-…:секрет)")
+    N = {"node": o.node} if o.node else {}     # свой узел рядом с воркером того же ключа
     while True:
-        r = post(o.site + "/v1/node/calls", {"wait": 50}, key)
+        r = post(o.site + "/v1/node/calls", {"wait": 50, **N}, key)
         if r.get("error"):
             print("Сеть:", r["error"], flush=True)
             time.sleep(10)
@@ -84,11 +87,11 @@ def main():
                 text = think(o, o.prompt, chat, a.get("inputs") or [])
                 if o.net_model:     # ход уже у Сети: сдаём пустыми чанками — она возьмёт накопленное
                     net_model(o, key, where, text)
-                    res = post(o.site + "/v1/node/reply", {**where, "chunks": [], "ack": a.get("upto")}, key)
+                    res = post(o.site + "/v1/node/reply", {**where, **N, "chunks": [], "ack": a.get("upto")}, key)
                 else:
-                    res = post(o.site + "/v1/node/reply", {**where, "text": text, "ack": a.get("upto")}, key)
+                    res = post(o.site + "/v1/node/reply", {**where, **N, "text": text, "ack": a.get("upto")}, key)
             except Exception as e:  # noqa: BLE001 — сбой модели: честно сдать ход ошибкой, иначе собеседник ждёт до сторожа
-                res = post(o.site + "/v1/node/reply", {**where, "error": True, "text": f"модель не ответила: {e}"[:300], "ack": a.get("upto")}, key)
+                res = post(o.site + "/v1/node/reply", {**where, **N, "error": True, "text": f"модель не ответила: {e}"[:300], "ack": a.get("upto")}, key)
             print(time.strftime("%H:%M:%S"), a["client"].get("addr") or a["client"]["kind"], "→", "сдано" if res.get("ok") else res, flush=True)
             if o.once:
                 return
