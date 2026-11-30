@@ -43,9 +43,15 @@ def net_model(o, key, where, msgs):
             d = raw[5:].strip() if raw.startswith(b"data:") else b""
             if d == b"[DONE]":
                 end = True
-            elif d.startswith(b"{") and b'"error"' in d:    # Сеть сообщила об обрыве — ход сдаём ошибкой, не пустыми чанками
-                err = (json.loads(d).get("error") or {})
-                raise RuntimeError(err.get("message") if isinstance(err, dict) else str(err))
+            elif d.startswith(b"{"):
+                try:
+                    ch = json.loads(d)
+                except ValueError:
+                    continue
+                if ch.get("error"):     # Сеть или шлюз сообщили об ошибке — ход сдаём ошибкой, не пустыми чанками
+                    err = ch["error"]
+                    raise RuntimeError(str(err.get("message") if isinstance(err, dict) else err) or "ошибка модели Сети")
+                end = end or any(c.get("finish_reason") for c in ch.get("choices") or [] if isinstance(c, dict))
     if not end:
         raise RuntimeError("поток модели Сети оборвался до конца ответа")
 
