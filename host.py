@@ -458,6 +458,7 @@ def local_tools(kits, names, pins=None):
             fn = f"{kn}__{t['name']}"[:64]
             params, ut, strip = canon_tool(t)
             route[fn] = {"kind": "own", "toolkit": kn, "tool": t["name"], "local": True, "title": t.get("title") or "",
+                         **({"net": str(t["net"])} if t.get("net") else {}),
                          "emoji": t.get("emoji") or "", "show": t.get("show") or "", **({"caption": t["caption"]} if t.get("caption") else {}),
                          **({"user_text": ut} if ut else {}), **({"strip": strip} if strip else {})}
             pin = pins.get(fn) or {}
@@ -922,7 +923,12 @@ class Host:
             args = {k: v for k, v in args.items() if k not in rt["strip"]}
         if fn in ("node__escalate", "node__admin"):      # заявки сняты: вызов из старой истории
             return False, "этой тулзы больше нет: позвать человека или агента — net__owner или net__call", got
-        if rt.get("kind") == "own" and kits.get(rt.get("toolkit")):      # свой набор на этой машине — здесь же
+        if rt.get("net"):       # обёртка над сетевой тулзой: модель видит тулзу узла, узел сам зовёт Сеть с закреплением владельца
+            r = self.relay("/v1/node/sys", {**(self.cred() or {}), "assistant": a["assistant"]["id"], "tool": rt["net"], "args": args,
+                                            "wrap": True, "client": a["client"]["id"], "thread": a.get("thread")}, 90)
+            ok, res = bool(r.get("ok")), str(r.get("result") if r.get("result") is not None else r.get("error") or "")
+            got += [x if isinstance(x, dict) else {"id": str(x)} for x in (r.get("sent") or r.get("attach") or [])]
+        elif rt.get("kind") == "own" and kits.get(rt.get("toolkit")):      # свой набор на этой машине — здесь же
             ok, res = self.run_tool(kits[rt["toolkit"]], rt.get("tool"), args, ctx)
             if ok:
                 res = self.attach(res, self.relay_url, self.cred)

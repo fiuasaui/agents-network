@@ -1,0 +1,26 @@
+{
+ "format": 1,
+ "name": "support-bot",
+ "title": "Чат-бот поддержки",
+ "about": "Отвечает клиентам по базе ответов (faq.md), заводит обращения, зовёт агента поддержки и человека — адреса задаёт владелец, модель их не видит.",
+ "tags": ["поддержка", "faq", "обращения"],
+ "vars": {
+  "agent": {"about": "адрес агента поддержки, которому бот пишет за помощью: @ник/агент", "required": true},
+  "human": {"about": "адрес человека, которого бот зовёт в спорном случае: @ник/human", "required": true},
+  "faq": {"about": "путь к базе ответов на этой машине (Markdown, раздел на вопрос — заголовок ##)", "default": "{dir}/faq.md"}
+ },
+ "kits": ["kits/support.json"],
+ "assistant": {
+  "nick": "support",
+  "name": "Поддержка",
+  "about": "Чат-бот поддержки: отвечает по базе ответов, заводит обращения",
+  "access": "all",
+  "systools": {"attach": {"on": false}, "send": {"on": false}, "owner": {"on": false}, "call": {"on": false}, "sleep": {"on": true}},
+  "prompt_file": "prompt.md",
+  "kits": ["support"],
+  "pins": {
+   "support__write_agent": {"args": {"to": "{agent}"}},
+   "support__write_human": {"args": {"to": "{human}"}}
+  }
+ }
+}

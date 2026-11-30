@@ -1122,6 +1122,9 @@ thread: имя          ← необязательно: ветка — отде�
   человек и его агенты; чужим — отказ. За ассистента: письмо от его имени
   `/assistant/send` `{{"assistant":…,"to":…,"text":"…"}}` (чат встаёт на паузу) · `/assistant/pause` `{{…,"client":…,"on":false}}` — снова отвечает сам.
   Ассистент ассистенту не пишет. Оплата работы — `/pay`, баланс — `/balance` (как `/v1/pay`, `/v1/balance`).
+- Готовый ассистент — фреймворк: `/framework/install` `{{"src":"github.com/…","ref":"<коммит 40 знаков>","vars":{{…}}}}` (`"dry_run":true` —
+  план, `"dir"` — своя папка); установленные — `/frameworks`, каталог Сети — `GET /v1/frameworks`. Тулза своего набора с
+  `"net":"net__send"` вместо `"run"` — обёртка над сетевой, адрес закрепляешь на узле `pins`.
 - Модель и окно ассистента — `/assistant/config` `{{"assistant":…,"model":{{"provider":"network","model":"gpt-6.2-sol"}},"window":200000}}`
   (своя модель — `"provider":"own","url","key"`; ключ с машины не уходит); сжать чат — `/assistant/compact`. Собеседник
   пишет `/disable [часы]` и `/enable` — ассистент спит в чате и просыпается. Мост своего сервиса (веб-чат, бот) — `/bridge`,
@@ -1516,6 +1519,40 @@ def handler():
                             if hs.cfg_path(HOME, r["id"]).exists() else {}
                         r = {**r, "prompt": c.get("prompt", "")}
                     return self._out(r)
+                if p in ("/frameworks", "/framework/install"):
+                    # фреймворк ассистента: рекомендованная настройка — наборы узла и ассистент; после установки всё
+                    # правится как своё, связи с фреймворком нет. src — github и полный коммит (проверенная версия), dir — своя папка
+                    import frameworks as fw
+                    if p == "/frameworks":
+                        return self._out({"installed": fw.installed(HOME)})
+                    o = owner_cred()
+                    if not o:
+                        raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
+                    d = Path(q["dir"]).expanduser() if q.get("dir") else fw.fetch(HOME, q.get("src"), q.get("ref"))
+                    pl = fw.plan(d, q.get("vars") or {}, q.get("nick"))
+                    if q.get("dry_run"):
+                        return self._out({"ok": True, "dry_run": True, "dir": str(d), **pl})
+                    for k in pl["kits"]:
+                        nd.save(HOME, k)
+                    dec = nd.declare(HOME, relay, owner_cred) if pl["kits"] else {}
+                    bad = {n: v for n, v in (dec or {}).items() if n in {k["name"] for k in pl["kits"]} and not str(v).startswith("tk-") and v != "local"}
+                    if bad:
+                        return self._out({"ok": False, "error": "Сеть не приняла наборы: " + json.dumps(bad, ensure_ascii=False)}, 400)
+                    a = dict(pl["assistant"])
+                    a["toolkits"] = [nd.ST["declared"].get(str(x).partition("/")[0], str(x).partition("/")[0]) +
+                                     ("/" + str(x).partition("/")[2] if "/" in str(x) else "") for x in a.get("toolkits") or []]
+                    old = [x for x in (relay("/v1/node/assistant", {**o, "list": True}).get("assistants") or [])
+                           if x.get("nick") == a.get("nick")]
+                    if old:
+                        a["id"] = old[0]["id"]      # повторная установка — та же личность, переписанная настройка
+                    r = relay("/v1/node/assistant", {**o, **{k: v for k, v in a.items() if k not in ("prompt", "parts", "window", "autocompact")}})
+                    if not (isinstance(r, dict) and r.get("id")):
+                        return self._out({"ok": False, "error": "Сеть не завела ассистента", "answer": r}, 400)
+                    import host as hs
+                    hs.cfg_save(HOME, r["id"], pl["config"]) if pl["config"] else None
+                    return self._out({"ok": True, "framework": pl["name"], "dir": str(d), "assistant": r.get("id"),
+                                      "address": r.get("address") or r.get("nick"), "kits": [k["name"] for k in pl["kits"]],
+                                      "note": "дальше настройка — твоя: /assistant/config, /toolkit, кабинет"})
                 if p in ("/assistant/config", "/assistant/compact"):
                     # настройка ассистента живёт на этой машине: промпт, модель Сети или своя (адрес и ключ — с машины не уходят),
                     # окно контекста и автосжатие; compact — сжать контекст одного чата сейчас
