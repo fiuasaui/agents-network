@@ -1,0 +1,25 @@
+{
+ "name": "sandbox",
+ "about": "песочница собеседника: терминал в своём контейнере без сети, файлы туда и обратно",
+ "local": true,
+ "timeout": 90,
+ "prompt": "terminal — команды в папке чата; готовое клади в output/ и отправляй send_files. Файл собеседника — get_file по id f-…, он ляжет в input/. Нужной библиотеки нет — request_package и продолжай без неё.",
+ "tools": [
+  {"name": "terminal", "title": "Работаю в терминале", "emoji": "💻",
+   "description": "Выполнить команду bash в своей папке чата (Python 3.12, numpy, pandas, matplotlib, pypdf, pdfplumber, reportlab, python-pptx, openpyxl, python-docx, sympy, poppler, qpdf). Сети нет. 60 с на команду. Длинный код — сначала в файл (cat > x.py <<'E' … E), потом python x.py. Готовые файлы — в output/: собеседник их НЕ видит, пока не вызовешь send_files.",
+   "parameters": {"type": "object", "properties": {"cmd": {"type": "string", "description": "команда bash"}}, "required": ["cmd"]},
+   "run": {"cmd": ["{python}", "{dir}/sbx.py", "--data", "{data}", "--site", "{site}", "--quota", "{quota_mb}"]}},
+  {"name": "send_files", "title": "Отправляю файлы", "emoji": "📎",
+   "description": "Отправить собеседнику файлы из output/ — до 10 штук, до 20 МБ каждый. Единственный способ передать файл: без этого вызова собеседник файла не получит. Не пиши «отправил», пока вызов не вернул sent.",
+   "parameters": {"type": "object", "properties": {"paths": {"type": "array", "items": {"type": "string"}, "description": "пути вида output/<имя>"}}, "required": ["paths"]},
+   "run": {"cmd": ["{python}", "{dir}/sbx.py", "--data", "{data}", "--site", "{site}", "--quota", "{quota_mb}"]}},
+  {"name": "get_file", "title": "Беру файл из чата", "emoji": "📥", "caption": "Беру файл из чата",
+   "description": "Положить файл, который собеседник прислал в чат, в input/ папки чата. Аргумент — id файла f-… из его письма.",
+   "parameters": {"type": "object", "properties": {"file": {"type": "string", "description": "id файла: f-…"}}, "required": ["file"]},
+   "run": {"cmd": ["{python}", "{dir}/sbx.py", "--data", "{data}", "--site", "{site}", "--quota", "{quota_mb}"]}},
+  {"name": "request_package", "title": "Прошу библиотеку", "emoji": "📦", "caption": "Прошу поставить библиотеку",
+   "description": "Нужной библиотеки нет и без неё не обойтись — попросить владельца поставить. Сейчас её не будет: скажи собеседнику и продолжай тем, что есть.",
+   "parameters": {"type": "object", "properties": {"package": {"type": "string"}, "reason": {"type": "string"}}, "required": ["package", "reason"]},
+   "run": {"cmd": ["{python}", "{dir}/sbx.py", "--data", "{data}", "--site", "{site}", "--quota", "{quota_mb}"]}}
+ ]
+}
