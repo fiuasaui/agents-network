@@ -81,10 +81,11 @@ def tool_item(route, name, title="", emoji="", param="", caption="", status="run
     return it
 
 
-def _push_text(blocks, t, text, te=None):
+def _push_text(blocks, t, text, te=None, ts=None):
+    """ts — начало запроса к модели (у мышления: «думал N с» = te − ts), te — конец блока."""
     tx = visible(text, think=t == "think")
     if len(tx.strip()) >= (3 if t == "think" else 1):
-        blocks.append({"t": t, "text": tx[:8000], **({"te": round(float(te), 2)} if isinstance(te, (int, float)) else {})})
+        blocks.append({"t": t, "text": tx[:8000], **{k: round(float(v), 2) for k, v in (("ts", ts), ("te", te)) if isinstance(v, (int, float))}})
 
 
 def _usage(u):
@@ -119,7 +120,7 @@ def from_objects(objs, route):
         if t not in TYPES:
             raise ProtoError(f"objects[{i}]: неизвестный type «{str(t)[:40]}» — допустимы {', '.join(TYPES)}")
         if t in ("think", "text"):
-            _push_text(blocks, "think" if t == "think" else "say", o.get("text"), o.get("te"))
+            _push_text(blocks, "think" if t == "think" else "say", o.get("text"), o.get("te"), o.get("ts"))
         elif t == "tool":
             st = o.get("status") or "run"
             if st not in ("run", "ok", "error"):
@@ -147,7 +148,7 @@ def from_blocks(blocks_in, route):
         if not isinstance(b, dict):
             continue
         if b.get("t") in ("think", "say"):
-            _push_text(blocks, b["t"], b.get("text"), b.get("te"))
+            _push_text(blocks, b["t"], b.get("text"), b.get("te"), b.get("ts"))
         elif b.get("t") == "tools":
             items = []
             for x in (b.get("items") or [])[:50]:
@@ -347,7 +348,7 @@ def to_objects(blocks, usage=None):
     объектами — так же, как наш host.py. usage — в форме OpenAI (prompt_tokens…) или уже наша (input…)."""
     out = []
     for b in blocks or []:
-        te = {"te": b["te"]} if b.get("te") else {}
+        te = {k: b[k] for k in ("ts", "te") if b.get(k)}
         if b.get("t") in ("think", "say"):
             out.append({"type": "think" if b["t"] == "think" else "text", "text": b.get("text") or "", **te})
         elif b.get("t") == "tools":

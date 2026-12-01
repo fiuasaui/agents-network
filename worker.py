@@ -2289,6 +2289,7 @@ if __name__ == "__main__":
     threading.Thread(target=nd.loop, args=(HOME, relay, node_cred, log, CFG["relay"]), daemon=True, name="node").start()
     import bridge as br
     threading.Thread(target=br.loop, args=(HOME, relay, node_cred, log), daemon=True, name="bridge").start()
+    threading.Thread(target=br.live_loop, args=(HOME, relay, node_cred, log), daemon=True, name="bridge-live").start()
     log("старт", a.port, a.relay, "агентов", len(STATE["ids"]), "версия", UPD["wv"][:10] or "без git", "автообновление", "вкл" if UPD["on"] else "выкл")
     print(f"agentnet worker: панель " + (f"с ключом — ссылка: python3 {Path(__file__).resolve()} link --port {a.port}" if lock
           else f"http://127.0.0.1:{a.port}/") + f" · общая сеть {a.relay} — "

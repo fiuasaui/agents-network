@@ -1037,10 +1037,10 @@ class Host:
         kits = self.kits_fn()
         for rnd in range(ROUNDS):
             msgs = context(c, aid, chat, system, think=conf["model"].get("provider") != "own")
-            base = len(blocks)
-            def on_delta(text, think, partial=(), base=base):
+            base, t0 = len(blocks), round(time.time(), 2)     # t0 — начало запроса к модели: «думал N с» = te − ts
+            def on_delta(text, think, partial=(), base=base, t0=t0):
                 th = shown_think(think)
-                live = blocks[:base] + ([{"t": "think", "text": th[:4000]}] if th else [])
+                live = blocks[:base] + ([{"t": "think", "text": th[:4000], "ts": t0}] if th else [])
                 if partial:     # модель пишет вызов тулзы: текст до него — фраза шага, а не ответ; вызов — строкой с подписью, как только она есть
                     if (text or "").strip():
                         live.append({"t": "say", "text": text[:4000]})
@@ -1052,7 +1052,7 @@ class Host:
                 chat_set(c, aid, chat, last_prompt=int(usage["prompt_tokens"]), last_at=time.time())
                 self.cx[call] = {"ctx": int(usage["prompt_tokens"]), "window": conf["window"]}
             if shown_think(think):
-                blocks.append({"t": "think", "text": shown_think(think)[:8000], "te": round(time.time(), 2)})   # te — время в ленте
+                blocks.append({"t": "think", "text": shown_think(think)[:8000], "ts": t0, "te": round(time.time(), 2)})   # te — время в ленте
             if not calls and not (text or "").strip() and not files and empty < EMPTY_RETRY and rnd < ROUNDS - 1:
                 empty += 1      # молчания нет: ход кончается текстом собеседнику — повтор, модель знает, почему
                 self.log("host: пустой ответ модели", aid, chat, f"повтор {empty}")

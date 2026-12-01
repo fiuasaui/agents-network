@@ -14,7 +14,10 @@
   POST /bridge/retry         {name?} — снова отправить недоставленные за час письма (всех мостов или одного)
 Воркер → сервис: POST на webhook — каждое письмо ассистента (и владельца от его имени) отдельным JSON по мере готовности:
   {"type": "reply", "bridge", "assistant", "user": ID в сервисе, "text", "blocks": [ход: мышление, тулзы с подписями],
-   "files": [{name, url}], "by_human": true — писал человек от имени ассистента, "at", "mid"}
+   "files": [{name, url}], "by_human": true — писал человек от имени ассистента, "at", "mid", "turn" — номер хода, "model"}
+  поток идущего хода — {"type": "live", "user", "thread"?, "turn", "seq", "busy", "blocks", "text", "model", "mid"?}:
+   кадр целиком заменяет прошлый, одному чату не чаще раза в 1 с, без очереди и повторов (live_loop опрашивает /v1/stub/live);
+   последний кадр хода — busy: false с mid готового письма; у мышления ts/te — «думал N с»; "live": false в мосте — без кадров
   служебное письмо Сети — {"type": "event", "system": "asst_fail" (ассистент не смог ответить: лимит, сбой модели) |
    "asst_sleep" | "asst_wake", "text" — для владельца, клиенту не пересылать, …} — тем же путём и с теми же повторами
 Вебхук не ответил 2xx — повтор через 10 с, до часа. Письмо ассистента пользователю источника, у которого нет своего моста,
@@ -26,7 +29,8 @@
 import json, os, re, threading, time, urllib.request
 from pathlib import Path
 
-ST = {"after": None, "sent": 0, "failed": 0, "last_error": None, "running": False}
+ST = {"after": None, "sent": 0, "failed": 0, "last_error": None, "running": False, "live_sent": 0, "live_dropped": 0, "live_error": None}
+LIVE_EVERY = 1.0        # кадр хода одному чату — не чаще раза в секунду; последний кадр хода (busy: false) — сразу
 LOCK = threading.Lock()     # повтор недоставленных: POST /bridge/retry пишет bridges/.retry на диск, цикл переносит его в .pending
 FAILED_MAX = 500
 NAME_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
@@ -63,7 +67,7 @@ def save(home: Path, q, resolve):
     if hook and not hook.startswith(("http://", "https://")):
         raise ValueError("webhook — адрес http(s)://, куда воркер шлёт ответы ассистента")
     b = {"assistant": resolve(str(q.get("assistant") or "")), "source": " ".join(str(q.get("source") or name).split())[:40],
-         "webhook": hook, "token": str(q.get("token") or "")[:200]}
+         "webhook": hook, "token": str(q.get("token") or "")[:200], "live": q.get("live") not in (False, 0, "0", "false")}
     twin = next((n for n, x in load(home).items() if n != name and (x["assistant"], x.get("source")) == (b["assistant"], b["source"])), None)
     if twin:        # ответ уходит мосту пары «ассистент, источник» — два моста одной пары делили ответы молча (marketplaces 01.12)
         raise ValueError(f"у ассистента уже есть мост «{twin}» с источником «{b['source']}»: ответы шли бы одному из двух. "
@@ -167,10 +171,10 @@ def inbound(home: Path, name, kind, q, relay, owner_cred):
     return relay(f"/v1/stub/{'send' if kind == 'message' else kind}", body, 120 if kind == "import" else 60)
 
 
-def post(url, token, payload):
+def post(url, token, payload, timeout=20):
     h = {"Content-Type": "application/json", **({"Authorization": "Bearer " + token} if token else {})}
     req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode(), headers=h)
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         if not 200 <= r.status < 300:
             raise RuntimeError(f"вебхук ответил {r.status}")
 
@@ -185,7 +189,7 @@ def payload(m: dict, b) -> dict:
     """Письмо Сети → JSON вебхука. Служебное письмо Сети (asst_fail — ассистент не смог ответить, asst_sleep/asst_wake — сон) —
     type "event": с type "reply" коннектор переслал бы клиенту внутренний текст про лимит как ответ (llm-api 01.12)."""
     return {"type": "event" if m.get("system") else "reply", "bridge": b["name"] if b else None, "assistant": m["assistant"],
-            "user": m["user"], **{k: m[k] for k in ("text", "blocks", "files", "by_human", "system", "thread", "at", "mid") if k in m}}
+            "user": m["user"], **{k: m[k] for k in ("text", "blocks", "files", "by_human", "system", "thread", "at", "mid", "turn", "model") if k in m}}
 
 
 def _routes(home: Path):
@@ -285,4 +289,55 @@ def loop(home: Path, relay, owner_cred, log):
         except Exception as e:      # noqa: BLE001 — сбой диска или разбора не останавливает мост до перезапуска (В-03)
             ST["last_error"] = f"цикл моста: {repr(e)[:160]}"
             log("мост: сбой цикла", repr(e)[:200])
+            time.sleep(10)
+
+
+def live_payload(f: dict, b) -> dict:
+    """Кадр хода → JSON вебхука: полная картина на сейчас — мышление, фразы, вызовы тулз с подписями (blocks) и текст
+    ответа, написанный к этому моменту. Последний кадр хода — busy: false и mid готового письма (само письмо придёт type "reply")."""
+    return {"type": "live", "bridge": b["name"], "assistant": f["assistant"], "user": f["user"],
+            **{k: f[k] for k in ("thread", "turn", "seq", "busy", "blocks", "text", "model", "mid", "ctx", "win") if k in f}}
+
+
+def live_loop(home: Path, relay, owner_cred, log):
+    """Сеть → сервис, поток хода: длинный опрос /v1/stub/live, кадры — на webhook моста своей пары «ассистент, источник».
+    Без очереди и повторов: кадр не принят — пропал, следующий всё равно полный; на чат держим только последний кадр и шлём
+    не чаще LIVE_EVERY. Мост с "live": false кадров не получает. Курсор — в памяти: после перезапуска шлём только новое."""
+    after, latest, sent_at = 0, {}, {}
+    while True:
+        try:
+            o = owner_cred()
+            routes = {k: b for k, b in _routes(home).items() if b.get("live", True)}
+            if not routes or not o:
+                latest.clear(); time.sleep(15); continue
+            r = relay("/v1/stub/live", {**o, "after": after, "wait": 1 if latest else 25}, 40)
+            if r.get("error"):
+                ST["live_error"] = str(r["error"])[:200]
+                time.sleep(10); continue
+            after = int(r.get("after") or after)
+            mine = {x["assistant"] for x in load(home).values()}
+            for f in r.get("live") or []:
+                b = routes.get((f.get("assistant_id"), f.get("source")))
+                if b and f.get("assistant_id") in mine:      # ассистент моста другого узла того же ключа — не наш (--node)
+                    k = (f["assistant_id"], f.get("stub"), f.get("thread"))
+                    if k in latest:
+                        ST["live_dropped"] += 1         # промежуточный кадр перекрыт свежим — так и задумано
+                    latest[k] = (f, b)
+            now = time.time()
+            for k, (f, b) in list(latest.items()):
+                if f.get("busy") and now - sent_at.get(k, 0) < LIVE_EVERY:
+                    continue
+                latest.pop(k)
+                sent_at[k] = now
+                try:
+                    post(b["webhook"], b.get("token"), live_payload(f, b), timeout=5)
+                    ST["live_sent"] += 1
+                except Exception as e:      # noqa: BLE001 — кадр не повторяем: следующий полный
+                    ST["live_dropped"] += 1; ST["live_error"] = f"{b['name']}: {str(e)[:160]}"
+            if len(sent_at) > 2000:
+                for k in [k for k, t in sent_at.items() if now - t > 600]:
+                    sent_at.pop(k, None)
+        except Exception as e:      # noqa: BLE001
+            ST["live_error"] = f"поток хода: {repr(e)[:160]}"
+            log("мост: сбой потока хода", repr(e)[:200])
             time.sleep(10)
