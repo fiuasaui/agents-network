@@ -79,6 +79,7 @@ TRANSFER_NOTE = ("[Сеть: история выше перенесена из �
                  "на тулзы, которые есть у тебя сейчас, и не повторяй вызовы из этой истории вслепую.]")
 _URLC = {}
 DEF_MODEL = {"provider": "network", "model": "gpt-6.2-sol"}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")    # усилие мышления → reasoning_effort в запросе модели; нет поля — решает шлюз
 BASIC = "basic"
 _WAIT = (" Письмо уходит из этого чата; ответ придёт сюда же «сообщением от …» — собеседник его не видит. Скажи собеседнику, что "
          "уточняешь, и не выдумывай ответ, пока его нет. Сначала попробуй решить сама и уточни у собеседника; зови, когда без этого правда "
@@ -497,10 +498,18 @@ def cfg_save(home, aid, upd):
             u = str(m["url"]).rstrip("/")
             m["url"] = u + "/chat/completions" if u.endswith("/v1") else u
         if m["provider"] == "network":
-            m = {"provider": "network", "model": m.get("model") or DEF_MODEL["model"]}
+            m = {"provider": "network", "model": m.get("model") or DEF_MODEL["model"], **({"effort": m["effort"]} if m.get("effort") else {})}
         v["model"] = m
     elif isinstance(upd.get("model"), str) and upd["model"]:
-        v["model"] = {"provider": "network", "model": upd["model"]} if v["model"].get("provider") != "own" else {**v["model"], "model": upd["model"]}
+        v["model"] = ({"provider": "network", "model": upd["model"], **({"effort": v["model"]["effort"]} if v["model"].get("effort") else {})}
+                      if v["model"].get("provider") != "own" else {**v["model"], "model": upd["model"]})
+    if "effort" in upd:         # усилие мышления отдельным полем (кабинет); "" или null — по умолчанию шлюза
+        v["model"] = {**v["model"], "effort": upd["effort"]}
+    e = v["model"].get("effort")
+    if e in ("", None):
+        v["model"].pop("effort", None)
+    elif e not in EFFORTS:
+        raise ValueError("model.effort — усилие мышления: " + ", ".join(EFFORTS) + "; пусто — по умолчанию шлюза")
     if upd.get("window") is not None:
         w = int(upd["window"])
         if w < MIN_WINDOW:
@@ -870,7 +879,7 @@ class Host:
     def model_call1(self, a, conf, msgs, fns, on_delta, max_out=MAX_OUT):
         m = conf["model"]
         body = {"model": m.get("model"), "messages": msgs, "stream": True, "stream_options": {"include_usage": True}, "max_tokens": max_out,
-                **({"tools": fns} if fns else {})}
+                **({"tools": fns} if fns else {}), **({"reasoning_effort": m["effort"]} if m.get("effort") else {})}
         if m.get("provider") == "own":
             return llm_stream(m["url"], {"Authorization": "Bearer " + str(m.get("key") or "")}, body, on_delta)
         c = self.cred() or {}
