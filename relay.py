@@ -1971,6 +1971,22 @@ class Relay:
         x = str(x or "")
         return x[:3] in ("an-", "as-", "hu-") and not self.db.execute("SELECT 1 FROM agents WHERE id=? UNION ALL SELECT 1 FROM owners WHERE id=?", (x, x)).fetchone()
 
+    def agent_drop(self, aid):
+        """Удалить агента или ассистента из Сети целиком: строка агента (ник свободен), правила про него и его, просьбы.
+        Переписка с его человеком и с его посетителями (заглушки мостов, гости) стирается — это данные владельца; с чужими
+        остаётся: собеседник видит «Удалённый пользователь» (gone). Секрет больше не принимается. Под LOCK."""
+        r = self.db.execute("SELECT owner FROM agents WHERE id=?", (aid,)).fetchone()
+        own = [r[0]] if r and r[0] else []
+        own += [v for v, in self.db.execute("SELECT id FROM visitors WHERE agent=?", (aid,))]
+        for x in own:
+            self.db.execute("DELETE FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?)", (aid, x, x, aid))
+        self.db.execute("DELETE FROM visitors WHERE agent=?", (aid,))
+        self.db.execute("DELETE FROM agents WHERE id=?", (aid,))
+        self.db.execute("DELETE FROM rules WHERE subj=? OR obj=?", (aid, aid))
+        self.db.execute("DELETE FROM knocks WHERE src=? OR dst=?", (aid, aid))
+        self.db.execute("DELETE FROM rel_asks WHERE src=? OR dst=?", (aid, aid))
+        self.db.execute("UPDATE approvals SET status='gone', decided=? WHERE agent=? AND status='wait'", (time.time(), aid))
+
     def resolve_peer(self, agent):
         """Собеседник чата человека: агент, человек или исчезнувший (по ID, если переписка с ним осталась). Под LOCK."""
         a = str(agent or "")
