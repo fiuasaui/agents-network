@@ -3,7 +3,7 @@
 
 Узел зовёт файл как cmd-тулзу: на stdin JSON {"tool", "args", "ctx"}, ответ — JSON в stdout. Аргументы командной строки
 ставит набор kits/sandbox.json: --data {data} --site {site} --quota {quota_mb}.
-    terminal(caption, cmd)                 — bash в папке чата (/work/<чат>), 60 с, вывод обрезан
+    terminal(caption, cmd)                 — bash в папке чата (/work), 60 с, вывод обрезан; контейнер на чат — ветки не видят друг друга
     send_files(caption, paths)             — отправить собеседнику файлы из output/ (только так: автоприкрепления нет)
     get_file(caption, file)                — файл собеседника из переписки (f-…) → input/
     request_package(caption, package, reason) — просьба владельцу поставить библиотеку: строка в {data}/requests.jsonl
@@ -49,9 +49,9 @@ class Box:
     def name(self, user):
         return "ansbx-" + hashlib.sha256(f"{self.data}:{user}".encode()).hexdigest()[:12]
 
-    def up(self, user, home):
-        """Контейнер собеседника запущен и на нынешнем образе; нет — завести."""
-        n = self.name(user)
+    def up(self, key, cdir):
+        """Контейнер чата (собеседник/ветка) запущен и на нынешнем образе; нет — завести. Видит только папку своего чата (аудит 01.12 №12)."""
+        n = self.name(key)
         r = docker("inspect", "-f", "{{.State.Running}} {{.Config.Image}}", n)
         if r.returncode == 0:
             run, img = r.stdout.split()
@@ -61,7 +61,7 @@ class Box:
         uid = RUN_AS if os.getuid() == 0 else f"{os.getuid()}:{os.getgid()}"
         r = docker("run", "-d", "--name", n, "--label", "agentnet-fw-sandbox=1", "--label", f"agentnet-fw-sandbox.set={self.tag}",
                    "--runtime", self.conf.get("runtime") or "runc", "--user", uid, *LIMITS,
-                   "-v", f"{home}:/work", "-w", "/work", self.conf["image"], "sleep", "infinity", timeout=60)
+                   "-v", f"{cdir}:/work", "-w", "/work", self.conf["image"], "sleep", "infinity", timeout=60)
         if r.returncode and "already in use" not in r.stderr:      # два вызова разом: второй найдёт контейнер первого
             raise RuntimeError("контейнер не поднялся: " + r.stderr.strip()[-400:])
         return n
@@ -75,7 +75,8 @@ class Box:
         for u in users.iterdir() if users.exists() else []:
             last = (u / ".last").stat().st_mtime if (u / ".last").exists() else 0
             if now - last > IDLE_STOP:
-                docker("rm", "-f", self.name(u.name))
+                for c in [p for p in u.iterdir() if p.is_dir()] + [u]:      # контейнер на чат; [u] — прежний общий контейнер собеседника
+                    docker("rm", "-f", self.name(f"{u.name}/{c.name}" if c != u else u.name))
             if (u / ".guest").exists() and now - last > GUEST_TTL:
                 shutil.rmtree(u, ignore_errors=True)
 
@@ -119,8 +120,8 @@ def main(a, q):
             return {"error": "пустая команда"}
         if used_mb(home) > a.quota and not cmd.lstrip().startswith(("rm ", "ls", "du ")):
             return {"error": f"место собеседника занято: {used_mb(home)} МБ из {a.quota} — сначала освободи: rm …, ls, du"}
-        n, before = box.up(user, home), files(cdir / "output")
-        r = docker("exec", "-w", f"/work/{chat}", n, "timeout", "-k", "5", str(EXEC_S), "bash", "-c", cmd, timeout=EXEC_S + 20)
+        n, before = box.up(f"{user}/{chat}", cdir), files(cdir / "output")
+        r = docker("exec", "-w", "/work", n, "timeout", "-k", "5", str(EXEC_S), "bash", "-c", cmd, timeout=EXEC_S + 20)
         out = {"code": r.returncode, "stdout": r.stdout[-8000:], "stderr": r.stderr[-3000:]}
         if r.returncode in (124, 137) or r.returncode == 128 and "sandbox" in r.stderr:
             out["stderr"] = out["stderr"] if r.returncode != 128 else ""

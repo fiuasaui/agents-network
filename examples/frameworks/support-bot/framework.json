@@ -37,12 +37,11 @@
     "on": false
    },
    "sleep": {
-    "on": true
+    "on": false
    }
   },
   "prompt_file": "prompt.md",
   "kits": [
-   "support",
    "basic/call_owner"
   ]
  }

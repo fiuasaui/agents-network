@@ -1548,17 +1548,32 @@ def handler():
                                      ("/" + str(x).partition("/")[2] if "/" in str(x) else "") for x in a.get("toolkits") or []]
                     old = [x for x in (relay("/v1/node/assistant", {**o, "list": True}).get("assistants") or [])
                            if x.get("nick") == a.get("nick")]
-                    keep = bool(old) and not q.get("reset")
+                    mark = Path(pl["data"]) / ".assistant"      # какой ассистент поставлен этой установкой (аудит 01.12 №11)
+                    mine = bool(old) and mark.is_file() and mark.read_text().strip() == old[0]["id"]
+                    if old and not mine and not q.get("reset"):
+                        return self._out({"ok": False, "error": f"ник {a.get('nick')} занят твоим ассистентом {old[0]['id']}, его ставил не этот "
+                                          "фреймворк: поставь с другим nick или reset: true — настройка фреймворка заменит его настройку"}, 409)
+                    keep = mine and not q.get("reset")
                     if old:
                         a["id"] = old[0]["id"]      # повторная установка — та же личность
                     if keep:        # обновление версии: настройку владельца после установки не трогаем — reset: true ставит заново
                         a = {k: a[k] for k in ("id", "nick") if k in a}
+                    else:           # установка и reset — полная настройка фреймворка: чего в шаблоне нет, то выключено, как у нового
+                        a.setdefault("images", False)
+                        a.setdefault("accept_files", False)
+                        a.setdefault("pins", {})
+                        a["pins_reset"] = True      # прежние закрепления владельца не остаются
+                        a["systools"] = {**{k: {"on": False} for k in ("attach", "find", "peers", "sleep")}, "send": {"on": False, "to": "", "note": ""},
+                                         **(a.get("systools") or {})}
                     r = relay("/v1/node/assistant", {**o, **{k: v for k, v in a.items() if k not in ("prompt", "parts", "window", "autocompact")}})
                     if not (isinstance(r, dict) and r.get("id")):
                         return self._out({"ok": False, "error": "Сеть не завела ассистента", "answer": r}, 400)
                     import host as hs
-                    if pl["config"] and not keep:
-                        hs.cfg_save(HOME, r["id"], pl["config"])
+                    if not keep:
+                        hs.cfg_path(HOME, r["id"]).unlink(missing_ok=True)      # reset — с чистой настройки узла, как новая установка
+                        hs.cfg_save(HOME, r["id"], {"kits": [], **pl["config"]})
+                        mark.parent.mkdir(parents=True, exist_ok=True)
+                        mark.write_text(r["id"])
                     return self._out({"ok": True, "framework": pl["name"], "dir": str(d), "data": pl["data"], "assistant": r.get("id"),
                                       "address": r.get("address") or r.get("nick"), "kits": [k["name"] for k in pl["kits"]], "kept": keep,
                                       "note": ("обновил код и наборы; твоя настройка ассистента осталась как была — поставить настройку фреймворка "

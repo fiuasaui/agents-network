@@ -145,6 +145,20 @@ def plan(d: Path, vars_=None, nick=None, home=None):
     if a.get("prompt_file"):
         a["prompt"] = (d / a.pop("prompt_file")).read_text()
     a = subst(a, vals)
+    if nick and str(nick) != a["nick"]:
+        # вторая установка под другим ником: наборы с её папкой данных — свои экземпляры, иначе пути второй установки затрут
+        # первую в общем наборе узла (аудит 01.12 №12); имя набора — `<набор>_<ник>`, ссылки ассистента переписываются
+        ren = {k["name"]: f"{k['name']}_{nick}".lower()[:40] for k in kits}
+        for k in kits:
+            k["name"] = ren[k["name"]]
+        rk = lambda x: ren.get(str(x).partition("/")[0], str(x).partition("/")[0]) + ("/" + str(x).partition("/")[2] if "/" in str(x) else "")
+        a["kits"] = [rk(x) for x in a.get("kits") or []]
+        if a.get("pins"):
+            a["pins"] = {ren.get(k.partition("__")[0], k.partition("__")[0]) + "__" + k.partition("__")[2] if "__" in k else k: v
+                         for k, v in a["pins"].items()}
+        a["parts"] = [{**p, "kit": ren.get(p.get("kit"), p.get("kit"))} if isinstance(p, dict) and p.get("kit") else p for p in a.get("parts") or []] or None
+        if a["parts"] is None:
+            a.pop("parts")
     if nick:
         a["nick"] = str(nick)
     local = {k["name"] for k in kits if k.get("local")} | {"basic"}     # basic — готовые тулзы узла (host.py BUILTIN_KITS)
