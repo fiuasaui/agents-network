@@ -19,7 +19,7 @@ const lsGet = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'
 let FLT0 = KINDS; { const v = lsGet('an_flt'); if (Array.isArray(v)) FLT0 = v.filter((k) => KINDS.includes(k)); }
 const OWN0 = lsGet('an_own') || null;     // {was: включены ли были «Люди»} — тумблер включён; null — выключен
 const saveFlt = () => { try { localStorage.setItem('an_flt', JSON.stringify([...CH.flt])); localStorage.setItem('an_own', JSON.stringify(CH.own)); } catch (e) {} };
-const CH = { as: null, acc: false, seg: FLT ? 'all' : SEG0, flt: new Set(FLT0), own: OWN0, sub: SUB0, hasSys: false, sys: { msgs: [], waiting: 0 }, list: [], now: 0, sel: null, folder: 'all', q: '', last: 0, msgs: [], sending: false, timer: null, ltimer: null };
+const CH = { as: null, acc: false, attach: null, seg: FLT ? 'all' : SEG0, flt: new Set(FLT0), own: OWN0, sub: SUB0, hasSys: false, sys: { msgs: [], waiting: 0 }, list: [], now: 0, sel: null, folder: 'all', q: '', last: 0, msgs: [], sending: false, timer: null, ltimer: null };
 const PIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 4 4v2h-5v6l-1 1-1-1v-6H6v-2l4-4z"/></svg>';
 const DIRS = { me: 'Я', to_me: '', out: '→', in: '←' };
 
@@ -789,22 +789,23 @@ function paintAtt() {
   $('catt').innerHTML = CH.files.map((f, i) => `<span class="cchip">📄 ${esc(f.name)}<button type="button" data-rmf="${i}" aria-label="Убрать файл">×</button></span>`).join('');
   $('catt').hidden = !CH.files.length; slot();
 }
-// что можно приложить в чате с ассистентом: тумблеры владельца — картинки и файлы; null — не ассистент, можно всё
+// что можно приложить в чате с ассистентом: тумблеры владельца — картинки и файлы; null — не ассистент, можно всё.
+// Своё поле CH.attach: CH.acc — лицо «Весь аккаунт» в шапке (аудит 01.12 №1). Контракт один с сервером (files_check):
+// картинка — только при включённых картинках и до 5 МБ, прочий файл — только при включённых файлах.
 const IMG_RE = /^image\/(png|jpeg|webp|gif)$/;
 window.asvAccepts = (a) => {
-  CH.acc = a || null; const inp = $('cfile'); if (!inp) return;
+  CH.attach = a || null; const inp = $('cfile'); if (!inp) return;
   const l = inp.closest('label'), only = a && !a.files;
   l.hidden = !!a && !a.images && !a.files;
   inp.accept = only ? 'image/png,image/jpeg,image/webp,image/gif' : '';
-  l.title = only ? 'Приложить картинку — до 5 МБ' : 'Приложить файл — до 20 МБ, живёт час';
+  l.title = only ? 'Приложить картинку — до 5 МБ' : a && !a.images ? 'Приложить файл — до 20 МБ, живёт час; картинки этот ассистент не принимает' : 'Приложить файл — до 20 МБ, живёт час';
 };
 function attachWhy(f) {
-  const a = CH.acc, img = IMG_RE.test(f.type || '');
+  const a = CH.attach, img = IMG_RE.test(f.type || '');
   if (f.size > 20 * 2 ** 20) return 'В сеть можно отправить файл до 20 МБ.';
-  if (!a || a.files) return '';
-  if (!img) return a.images ? 'Этот ассистент принимает только картинки: PNG, JPEG, WebP, GIF.' : 'Этот ассистент не принимает файлы — только текст.';
-  if (!a.images) return 'Этот ассистент не принимает картинки — только текст.';
-  return f.size > 5 * 2 ** 20 ? 'Картинка ассистенту — до 5 МБ.' : '';
+  if (!a) return '';
+  if (img) return !a.images ? 'Этот ассистент не принимает картинки.' : f.size > 5 * 2 ** 20 ? 'Картинка ассистенту — до 5 МБ.' : '';
+  return a.files ? '' : a.images ? 'Этот ассистент принимает только картинки: PNG, JPEG, WebP, GIF.' : 'Этот ассистент не принимает файлы — только текст.';
 }
 async function upFile(f) {
   const why = attachWhy(f);

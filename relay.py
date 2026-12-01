@@ -1857,6 +1857,7 @@ class Relay:
         self.check_text(text)
         with LOCK:
             aid, _ = self.own_agent(owner, agent)
+            self.files_check(aid, fj)       # свой ассистент — те же тумблеры вложений, что у чужого (аудит 01.12 №5)
             mid = "m-" + secrets.token_hex(6)
             self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, kind) VALUES (?,?,?,?,?,?,?,?)", (mid, owner, aid, text, reply_to, time.time(), fj, kind))
             WAKE.notify_all()
