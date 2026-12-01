@@ -135,11 +135,14 @@ def plan(d: Path, vars_=None, nick=None, home=None):
     if py and py.get("requirements") and (".." in str(py["requirements"]).split("/") or not (d / py["requirements"]).is_file()):
         raise ValueError(f"framework.json: нет файла зависимостей {py['requirements']}")
     vals = {"dir": str(d), "data": str(data), "python": str(data / "venv" / "bin" / "python") if py else sys.executable}
+    miss = []                       # все недостающие разом, а не по одной на запрос (симуляция 01.12)
     for k, spec in (m.get("vars") or {}).items():
         v = (vars_ or {}).get(k, subst((spec or {}).get("default"), dict(vals)))
         if v in (None, "") and (spec or {}).get("required"):
-            raise ValueError(f"нужна переменная {k}: {(spec or {}).get('about') or ''}".strip())
+            miss.append(f"{k} — {(spec or {}).get('about') or 'без описания'}")
         vals[k] = "" if v is None else v
+    if miss:
+        raise ValueError("нужны переменные (поле vars): " + "; ".join(miss))
     kits = [subst(json.loads((d / k).read_text()), vals) for k in m.get("kits") or []]
     a = dict(m["assistant"])
     if a.get("prompt_file"):
