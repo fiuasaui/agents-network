@@ -15,7 +15,7 @@
   "name": "Песочница",
   "about": "Ассистент с компьютером: считает, делает PDF, таблицы и графики",
   "access": "all",
-  "systools": {"attach": {"on": false}, "send": {"on": false}, "owner": {"on": false}, "call": {"on": false}, "sleep": {"on": true}},
+  "systools": {"attach": {"on": false}, "send": {"on": false}, "sleep": {"on": true}},
   "prompt_file": "prompt.md",
   "kits": ["sandbox"]
  }

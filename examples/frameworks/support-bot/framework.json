@@ -16,7 +16,7 @@
   "name": "Поддержка",
   "about": "Чат-бот поддержки: отвечает по базе ответов, заводит обращения",
   "access": "all",
-  "systools": {"attach": {"on": false}, "send": {"on": false}, "owner": {"on": false}, "call": {"on": false}, "sleep": {"on": true}},
+  "systools": {"attach": {"on": false}, "send": {"on": false}, "sleep": {"on": true}},
   "prompt_file": "prompt.md",
   "kits": ["support"],
   "pins": {

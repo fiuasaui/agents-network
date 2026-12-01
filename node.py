@@ -16,7 +16,7 @@
 тулза возвращает JSON с "attach_paths": ["/путь/файл"] — узел загрузит файлы, и ассистент приложит их к ответу. ctx.client — кто пишет ассистенту (агент, человек,
 посетитель, пользователь сайта владельца); его ставит Сеть, модель подменить не может.
 
-Обёртка над сетевой тулзой: в наборе с "local": true тулза с "net": "net__send" (или net__owner, net__call, net__find,
+Обёртка над сетевой тулзой: в наборе с "local": true тулза с "net": "net__send" (или net__find,
 net__peers, net__attach) вместо "run" — ассистент видит её как тулзу узла со своим именем, описанием и схемой, узел зовёт
 сетевую тулзу сам. Адрес и прочее, что модель знать не должна, владелец закрепляет на узле: /assistant/config
 {"pins": {"набор__тулза": {"args": {"to": "@ник/агент"}}}}. Так одна сетевая «написать» служит двумя тулзами — «написать
@@ -73,8 +73,8 @@ def save(home: Path, k):
         if t.get("net"):        # обёртка над сетевой тулзой: исполняет Сеть по зову узла, только в своём наборе
             if not k.get("local"):
                 raise ValueError(f"тулза {t.get('name')}: обёртка над сетевой (net) — только в наборе с \"local\": true")
-            if str(t["net"]).removeprefix("net__") not in ("send", "owner", "call", "find", "peers", "attach"):
-                raise ValueError(f"тулза {t.get('name')}: net — одна из net__send, net__owner, net__call, net__find, net__peers, net__attach")
+            if str(t["net"]).removeprefix("net__") not in ("send", "find", "peers", "attach"):     # owner и call сняты: письмо — net__send
+                raise ValueError(f"тулза {t.get('name')}: net — одна из net__send, net__find, net__peers, net__attach (владельцу — net__send с to: owner)")
             continue
         if not (run.get("url") or run.get("cmd")):
             raise ValueError(f"тулза {t.get('name')}: нужен run.url (HTTP на этой машине) или run.cmd (команда)")

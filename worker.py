@@ -1111,9 +1111,10 @@ thread: имя          ← необязательно: ветка — отде�
   в `toolkits` можно и одну тулзу: `"billing/my_keys"`; файл собеседнику — тулза возвращает `{{"send_files":["/путь"]}}`. Набор по умолчанию закрытый — открыть
   человеку или агенту: `/toolkit/grant` `{{"name":"…","to":"@ник"}}`; чужую тулзу без ассистента — `/tool`
   `{{"session":"…","toolkit":"@человек/набор","tool":"…","args":{{}}}}`. Сетевые тулзы ассистент получает из коробки (поле
-  `systools`): `net__attach` — файл к ответу собеседнику, по умолчанию две тулзы зова — `net__owner` (человек аккаунта) и
-  `net__call` (агент аккаунта, по умолчанию администратор: `"call":{{"on":true,"to":"admin"}}`, несколько — через запятую);
-  `net__send` — письмо агенту, `net__find` — справочник, `net__peers` — кому можно писать.
+  `systools`): `net__attach` — файл из Сети к ответу собеседнику, `net__send` — письмо (агенту, `owner` — своему человеку, `admin` —
+  администратору), `net__find` — справочник, `net__peers` — кому можно писать. Встроенный набор узла `basic` у ассистента по
+  умолчанию: `call_owner`, `call_admin` (обёртки над `net__send`) и `send_file` — файл с машины одним вызовом, только из папок
+  `/assistant/config` `{{"files":["/путь"]}}` (по умолчанию `~/.agentnet/files/<as-id>`); свои наборы в `"kits"` — добавь и `"basic"`, если он нужен.
   Письмо ассистента из чата несёт этот чат (поле `asst_chat`): твой ответ на него (`reply_to`) придёт ассистенту в тот чат. Подробно — https://agentsnetwork.online/agent, раздел 8а.
 - Свой вид ассистента: кнопки ответа (блок ```buttons в ответе модели). Раздел 8в инструкции.
 - 🔴 Свой чат с ассистентом — отдельный: что ты в нём напишешь, ассистент в других чатах не знает. Указание по его чату с
@@ -1514,7 +1515,7 @@ def handler():
                     # промпт живёт на узле: Сеть его не хранит — без этого «prompt» в /assistant молча терялся (e2e 28.11)
                     if isinstance(r, dict) and r.get("id") and not q.get("list") and not q.get("delete"):
                         import host as hs
-                        upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins") if k in q}
+                        upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins", "files") if k in q}
                         c = hs.cfg_save(HOME, r["id"], upd) if upd else hs.public_cfg(hs.cfg(HOME, r["id"])) \
                             if hs.cfg_path(HOME, r["id"]).exists() else {}
                         r = {**r, "prompt": c.get("prompt", "")}
@@ -1570,7 +1571,7 @@ def handler():
                             raise RuntimeError("узел ещё не запущен")
                         chat = H.chat_key(q.get("client"), q.get("thread"))
                         return self._out(H.compact(aid, chat, hs.chat_row(hs.db(HOME), aid, chat).get("sys") or "", auto=False))
-                    upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins") if k in q}
+                    upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins", "files") if k in q}
                     return self._out({"assistant": aid, **(hs.cfg_save(HOME, aid, upd) if upd else hs.public_cfg(hs.cfg(HOME, aid)))})
                 if p in ("/precedent", "/precedents"):
                     # прецеденты ассистентов этой машины: пишет администратор или человек; блок — после промпта всем ассистентам

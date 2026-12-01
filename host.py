@@ -21,8 +21,10 @@
 Блоки от Сети: network — роль, правила Сети и формат ответа, рекомендован (нет в parts — встаёт первым); kit — блок набора
 тулз или сетевых тулз ("kit": "kit:имя"), нет в parts — встаёт сразу после network и уже стоящих блоков наборов. У любой части "on":
 false — галочка владельца снята, часть пропускается (network тоже: блок Сети — рекомендация, без него — на риск владельца).
-Заявок нет: позвать человека или агента ассистент может сетевыми тулзами net__owner и net__call — это обычное
-письмо из этого чата, ответ на него приходит в тот же чат событием.
+Встроенный набор узла basic — у каждого ассистента, пока владелец сам не задал "kits": позвать владельца
+и администратора (обёртки над единственной сетевой тулзой письма net__send с закреплённым адресом owner и admin — письмо из
+этого чата, ответ на него приходит в тот же чат событием) и отправить собеседнику файл с машины одним вызовом (путь и подпись) —
+только из папок настройки "files", по умолчанию ~/.agentnet/files/<as-id>. Свой набор с именем basic заменяет встроенный.
 Журнал записей — precedents.jsonl (потолок 20 МБ × 2). Только stdlib.
 """
 import json, re, sqlite3, threading, time, unicodedata, urllib.request, urllib.error
@@ -51,7 +53,7 @@ COMPACT_PROMPT = """Ты делаешь пересказ разговора ИИ
 9. На чём остановились — последнее, что делал, и следующий шаг, если он прямо следует из последнего запроса.
 Плотно, без вступлений; язык — как у собеседника."""
 TRANSCRIPT_ARG, TRANSCRIPT_RES = 1500, 2500     # потолки аргументов и результата тулзы в расшифровке для пересказа
-LETTER_FNS = ("net__send", "net__owner", "net__escalate", "node__escalate", "net__ask", "net__call")   # вызовы-письма: в сводке — сообщением (escalate — из старых историй)
+LETTER_FNS = ("net__send", "basic__call_owner", "basic__call_admin", "net__owner", "net__escalate", "node__escalate", "net__ask", "net__call")   # вызовы-письма: в сводке — сообщением (escalate — из старых историй)
 ROUNDS = 30             # шагов «модель → тулзы» на один ответ
 MODEL_RETRY = 3         # сбой шлюза до первого слова — повторов (3, 12, 27 с)
 EMPTY_RETRY = 2         # пустой ответ модели — сбой: столько повторов с пометкой модели, потом честная строка собеседнику
@@ -70,6 +72,31 @@ URL_TTL = 10                    # минут: адрес в сети переч�
 DEF_PARTS = [{"kind": "text"}, {"kind": "precedents"}]
 _URLC = {}
 DEF_MODEL = {"provider": "network", "model": "gpt-6.2-sol"}
+BASIC = "basic"
+_WAIT = (" Письмо уходит из этого чата; ответ придёт сюда же «сообщением от …» — собеседник его не видит. Скажи собеседнику, что "
+         "уточняешь, и не выдумывай ответ, пока его нет. Сначала попробуй решить сама и уточни у собеседника; зови, когда без этого правда "
+         "не обойтись — решение вне твоих прав, деньги, жалоба, нет знания ни в промпте, ни в истории, собеседник настаивает.")
+_CALL_PARAMS = {"type": "object", "properties": {
+    "text": {"type": "string", "description": "что нужно и почему — коротко, с сутью ситуации"},
+    "files": {"type": "array", "items": {"type": "string"}, "description": "id файлов Сети (f-…), если нужны"},
+    "sleep": {"type": "integer", "minimum": 1, "maximum": 48, "description": "необязательно: уснуть в этом чате на столько часов сразу после письма"}},
+    "required": ["text"]}
+BUILTIN_KITS = {BASIC: {"name": BASIC, "local": True, "builtin": True,
+    "about": "встроенный набор узла: позвать владельца или администратора, отправить файл с машины",
+    "tools": [
+        {"name": "call_owner", "title": "Зову владельца", "emoji": "🙋", "caption": "Уточняю у владельца", "net": "net__send",
+         "pin": {"to": "owner"}, "parameters": _CALL_PARAMS,
+         "description": "Позвать владельца ассистента (человека) — письмом, НЕ собеседнику." + _WAIT},
+        {"name": "call_admin", "title": "Зову администратора", "emoji": "🛠", "caption": "Уточняю у администратора", "net": "net__send",
+         "pin": {"to": "admin"}, "parameters": _CALL_PARAMS,
+         "description": "Позвать администратора аккаунта (агента; нет его — владельца) — письмом, НЕ собеседнику. Техническое: сбой, "
+                        "нужен доступ к данным, которых у тебя нет." + _WAIT},
+        {"name": "send_file", "title": "Отправляю файл", "emoji": "📎", "builtin": "send_file",
+         "description": "Отправить собеседнику файлы с этой машины одним вызовом: он увидит их в чате сразу, в рамке вызова — в ответе "
+                        "ссылок не давай и файлы не перечисляй. Только из разрешённых папок (относительный путь — от первой); файл, "
+                        "который уже в Сети (f-…), — net__attach.",
+         "parameters": {"type": "object", "properties": {"paths": {"type": "array", "items": {"type": "string"}, "maxItems": 10,
+                                                                    "description": "пути файлов"}}, "required": ["paths"]}}]}}
 LOCK = threading.RLock()      # реентерабельный: входы хода пишутся транзакцией поверх add/chat_set (аудит Н-01)
 _DB = {}
 
@@ -254,7 +281,35 @@ def cfg(home, aid):
     v.setdefault("autocompact", True)
     v["parts"] = v.get("parts") if isinstance(v.get("parts"), list) and v["parts"] else [dict(x) for x in DEF_PARTS]
     v.pop("escalate", None); v.pop("admin_tool", None)      # заявки сняты
+    v.setdefault("kits", [BASIC])       # встроенный набор узла: пока владелец сам не задал свои наборы
     return v
+
+
+def file_roots(home, aid, conf):
+    """Папки, из которых send_file встроенного набора отправляет собеседнику: настройка files, по умолчанию своя папка
+    ассистента. Модель может назвать любой путь — поэтому только отсюда."""
+    roots = [Path(x).expanduser() for x in conf.get("files") or []] or [home / "files" / aid]
+    roots[0].mkdir(parents=True, exist_ok=True)
+    return [r.resolve() for r in roots]
+
+
+def send_file(home, aid, conf, args):
+    """Встроенная тулза send_file: пути → {"send_files": [...]} для node.attach (заливка в Сеть и вложение в этом вызове)."""
+    roots, ok, errs = file_roots(home, aid, conf), [], []
+    ps = args.get("paths") if isinstance(args.get("paths"), list) else [args.get("path")]
+    for x in [str(r or "").strip() for r in ps][:10]:
+        if not x:
+            continue
+        p = Path(x).expanduser()
+        p = (p if p.is_absolute() else roots[0] / p).resolve()
+        if not any(p.is_relative_to(r) for r in roots):
+            errs.append(f"{x}: вне разрешённых папок ({', '.join(map(str, roots))})"); continue
+        if not p.is_file():
+            errs.append(f"{x}: нет такого файла"); continue
+        ok.append(str(p))
+    if not ok:
+        return False, json.dumps({"error": "; ".join(errs) or "не указан ни один файл", "folders": [str(r) for r in roots]}, ensure_ascii=False)
+    return True, json.dumps({"send_files": ok, **({"errors": errs} if errs else {})}, ensure_ascii=False)
 
 
 def parts_clean(parts):
@@ -382,6 +437,11 @@ def cfg_save(home, aid, upd):
         if not isinstance(ks, list) or len(ks) > 50 or not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}(/[A-Za-z0-9_-]{1,40})?", x) for x in ks):
             raise ValueError("kits — список имён своих наборов этой машины («набор» или «набор/тулза»), до 50")
         v["kits"] = list(dict.fromkeys(ks))
+    if upd.get("files") is not None:    # папки send_file встроенного набора: абсолютные пути этой машины, пусто — своя папка
+        fs = upd["files"]
+        if not isinstance(fs, list) or len(fs) > 20 or not all(isinstance(x, str) and x.startswith(("/", "~")) for x in fs):
+            raise ValueError("files — список абсолютных путей папок этой машины, до 20")
+        v["files"] = list(dict.fromkeys(fs))
     if upd.get("pins") is not None:     # закрепления своих тулз: частично, null у тулзы — снять
         ps = upd["pins"]
         if not isinstance(ps, dict) or not all(isinstance(k, str) and (x is None or isinstance(x, dict) and isinstance(x.get("args") or {}, dict))
@@ -400,7 +460,8 @@ def public_cfg(v):
     if m.pop("key", None):
         m["key_set"] = True
     return {"prompt": v["prompt"], "model": m, "window": v["window"], "autocompact": v["autocompact"],
-            "parts": v.get("parts") or DEF_PARTS, "kits": v.get("kits") or [], "pins": v.get("pins") or {}}
+            "parts": v.get("parts") or DEF_PARTS, "kits": v.get("kits") if v.get("kits") is not None else [BASIC],
+            "pins": v.get("pins") or {}, "files": v.get("files") or []}
 
 
 CAPTION_DESC = ("Подпись шага для собеседника — он видит её вместо аргументов. Пиши этот аргумент первым: по-русски, 2–6 слов, до 50 "
@@ -458,11 +519,12 @@ def local_tools(kits, names, pins=None):
             fn = f"{kn}__{t['name']}"[:64]
             params, ut, strip = canon_tool(t)
             route[fn] = {"kind": "own", "toolkit": kn, "tool": t["name"], "local": True, "title": t.get("title") or "",
-                         **({"net": str(t["net"])} if t.get("net") else {}),
+                         **({"net": str(t["net"])} if t.get("net") else {}), **({"builtin": t["builtin"]} if t.get("builtin") else {}),
                          "emoji": t.get("emoji") or "", "show": t.get("show") or "", **({"caption": t["caption"]} if t.get("caption") else {}),
                          **({"user_text": ut} if ut else {}), **({"strip": strip} if strip else {})}
             pin = pins.get(fn) or {}
-            if pin.get("args"):
+            if t.get("pin") or pin.get("args"):     # закрепление автора набора (pin тулзы), поверх — владельца на узле
+                pin = {**pin, "args": {**(t.get("pin") or {}), **(pin.get("args") or {})}}
                 route[fn]["pin"] = pin["args"]
             fns.append(pin_local({"type": "function", "function": {"name": fn, "description": t.get("description") or "", "parameters": params}}, pin))
         if k.get("prompt") and not any(b["id"] == "kit:" + kn for b in blocks):
@@ -562,7 +624,8 @@ def llm_stream(url, headers, body, on_delta, timeout=180):
 class Host:
     def __init__(self, home, relay, cred, relay_url, log, kits_fn, run_tool, attach):
         self.home, self.relay, self.cred, self.relay_url, self.log = home, relay, cred, relay_url.rstrip("/"), log
-        self.kits_fn, self.run_tool, self.attach = kits_fn, run_tool, attach
+        self.kits_fn = lambda: {**BUILTIN_KITS, **(kits_fn() or {})}     # встроенный набор узла; свой с тем же именем — главнее
+        self.run_tool, self.attach = run_tool, attach
         self.pushers = {}
         self.fns = {}           # ассистент → его тулзы последнего хода: замер контекста после сжатия считает и их
         self.blk = {}           # вызов хода → его блоки: при сбое хода сделанное уходит в ленту
@@ -922,12 +985,16 @@ class Host:
         if rt.get("strip") and isinstance(args, dict):     # подпись, которую добавила Сеть, тулзе владельца не нужна
             args = {k: v for k, v in args.items() if k not in rt["strip"]}
         if fn in ("node__escalate", "node__admin"):      # заявки сняты: вызов из старой истории
-            return False, "этой тулзы больше нет: позвать человека или агента — net__owner или net__call", got
+            return False, "этой тулзы больше нет: позвать человека или агента — тулза узла basic__call_owner или basic__call_admin", got
         if rt.get("net"):       # обёртка над сетевой тулзой: модель видит тулзу узла, узел сам зовёт Сеть с закреплением владельца
             r = self.relay("/v1/node/sys", {**(self.cred() or {}), "assistant": a["assistant"]["id"], "tool": rt["net"], "args": args,
                                             "wrap": True, "client": a["client"]["id"], "thread": a.get("thread")}, 90)
             ok, res = bool(r.get("ok")), str(r.get("result") if r.get("result") is not None else r.get("error") or "")
             got += [x if isinstance(x, dict) else {"id": str(x)} for x in (r.get("sent") or r.get("attach") or [])]
+        elif rt.get("builtin") == "send_file":      # встроенная: файл с машины собеседнику одним вызовом
+            ok, res = send_file(self.home, a["assistant"]["id"], cfg(self.home, a["assistant"]["id"]), args if isinstance(args, dict) else {})
+            if ok:
+                res = self.attach(res, self.relay_url, self.cred)
         elif rt.get("kind") == "own" and kits.get(rt.get("toolkit")):      # свой набор на этой машине — здесь же
             ok, res = self.run_tool(kits[rt["toolkit"]], rt.get("tool"), args, ctx)
             if ok:
@@ -1120,7 +1187,8 @@ class Host:
                     run["fns"][fn] = run["fns"].get(fn, 0) + 1
             for fn, a in lets:
                 flush()
-                to = a.get("to") or {"net__owner": "своему человеку", "net__escalate": "ответственному", "node__escalate": "ответственному"}.get(fn, "")
+                to = a.get("to") or {"net__owner": "своему человеку", "basic__call_owner": "своему человеку", "basic__call_admin": "администратору",
+                             "net__escalate": "ответственному", "node__escalate": "ответственному"}.get(fn, "")
                 out.append(f"— Ты написал{(' ' + str(to)) if to else ''} ({fn}) [{hm(r[1])}]: " + text(json.dumps(a.get("text") or a.get("question") or a, ensure_ascii=False)))
         flush()
         return "\n".join(out)
