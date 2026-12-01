@@ -14,7 +14,9 @@
   POST /bridge/retry         {name?} — снова отправить недоставленные за час письма (всех мостов или одного)
 Воркер → сервис: POST на webhook — каждое письмо ассистента (и владельца от его имени) отдельным JSON по мере готовности:
   {"type": "reply", "bridge", "assistant", "user": ID в сервисе, "text", "blocks": [ход: мышление, тулзы с подписями],
-   "files": [{name, url}], "by_human": true — писал человек от имени ассистента, "system": "asst_sleep" — плашка сна, "at", "mid"}
+   "files": [{name, url}], "by_human": true — писал человек от имени ассистента, "at", "mid"}
+  служебное письмо Сети — {"type": "event", "system": "asst_fail" (ассистент не смог ответить: лимит, сбой модели) |
+   "asst_sleep" | "asst_wake", "text" — для владельца, клиенту не пересылать, …} — тем же путём и с теми же повторами
 Вебхук не ответил 2xx — повтор через 10 с, до часа. Письмо ассистента пользователю источника, у которого нет своего моста,
 соседнему мосту не уходит: ждёт в очереди, пока мост этого источника появится. Не доставленное за час — в списке
 «не доставлено» (bridges/.failed, видно в GET /bridge), оттуда POST /bridge/retry; список держит последние 500, вытесненные —
@@ -179,6 +181,13 @@ def _save(path: Path, text: str):
     tmp.write_text(text); os.replace(tmp, path)
 
 
+def payload(m: dict, b) -> dict:
+    """Письмо Сети → JSON вебхука. Служебное письмо Сети (asst_fail — ассистент не смог ответить, asst_sleep/asst_wake — сон) —
+    type "event": с type "reply" коннектор переслал бы клиенту внутренний текст про лимит как ответ (llm-api 01.12)."""
+    return {"type": "event" if m.get("system") else "reply", "bridge": b["name"] if b else None, "assistant": m["assistant"],
+            "user": m["user"], **{k: m[k] for k in ("text", "blocks", "files", "by_human", "system", "thread", "at", "mid") if k in m}}
+
+
 def _routes(home: Path):
     # у одного ассистента бывает несколько мостов (веб-чат, бот, тест) — письмо уходит только мосту своего источника (Л3):
     # соседний мост письмо чужого сервиса не получает — оно ждёт в очереди мост своего источника
@@ -263,9 +272,8 @@ def loop(home: Path, relay, owner_cred, log):
                 b = bridges.get((m.get("assistant_id"), m.get("source")))
                 if not b and (m.get("assistant_id"), m.get("source")) in quiet:
                     continue        # мост источника заведён без webhook: ответы сервис забирает сам (/v1/stub/out) — не копим
-                q.append({"bridge": b["name"] if b else None, "route": [m.get("assistant_id"), m.get("source")], "first": time.time(), "payload": {
-                    "type": "reply", "bridge": b["name"] if b else None, "assistant": m["assistant"], "user": m["user"],
-                    **{k: m[k] for k in ("text", "blocks", "files", "by_human", "system", "thread", "at", "mid") if k in m}}})
+                q.append({"bridge": b["name"] if b else None, "route": [m.get("assistant_id"), m.get("source")], "first": time.time(),
+                          "payload": payload(m, b)})
             if r.get("after") is not None and str(r["after"]) != str(ST["after"]):
                 _save(pend, json.dumps(q, ensure_ascii=False))          # сначала очередь на диске, потом курсор
                 ST["after"] = str(r["after"])
