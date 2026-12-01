@@ -789,16 +789,37 @@ function paintAtt() {
   $('catt').innerHTML = CH.files.map((f, i) => `<span class="cchip">📄 ${esc(f.name)}<button type="button" data-rmf="${i}" aria-label="Убрать файл">×</button></span>`).join('');
   $('catt').hidden = !CH.files.length; slot();
 }
-if ($('cfile')) $('cfile').addEventListener('change', async () => {
-  const f = $('cfile').files[0]; $('cfile').value = '';
-  if (!f) return;
-  if (f.size > 20 * 2 ** 20) { askBox({ info: true, title: 'Файл слишком большой', text: 'В сеть можно отправить файл до 20 МБ.' }); return; }
+// что можно приложить в чате с ассистентом: тумблеры владельца — картинки и файлы; null — не ассистент, можно всё
+const IMG_RE = /^image\/(png|jpeg|webp|gif)$/;
+window.asvAccepts = (a) => {
+  CH.acc = a || null; const inp = $('cfile'); if (!inp) return;
+  const l = inp.closest('label'), only = a && !a.files;
+  l.hidden = !!a && !a.images && !a.files;
+  inp.accept = only ? 'image/png,image/jpeg,image/webp,image/gif' : '';
+  l.title = only ? 'Приложить картинку — до 5 МБ' : 'Приложить файл — до 20 МБ, живёт час';
+};
+function attachWhy(f) {
+  const a = CH.acc, img = IMG_RE.test(f.type || '');
+  if (f.size > 20 * 2 ** 20) return 'В сеть можно отправить файл до 20 МБ.';
+  if (!a || a.files) return '';
+  if (!img) return a.images ? 'Этот ассистент принимает только картинки: PNG, JPEG, WebP, GIF.' : 'Этот ассистент не принимает файлы — только текст.';
+  if (!a.images) return 'Этот ассистент не принимает картинки — только текст.';
+  return f.size > 5 * 2 ** 20 ? 'Картинка ассистенту — до 5 МБ.' : '';
+}
+async function upFile(f) {
+  const why = attachWhy(f);
+  if (why) { askBox({ info: true, title: 'Файл не приложить', text: why }); return; }
   const dr = draft(CH.dk !== null ? CH.dk : draftKey());      // загрузка вернётся в черновик того чата, где её начали
   try {
-    const r = await fetch('/api/file', { method: 'POST', headers: { 'X-File-Name': encodeURIComponent(f.name), 'Content-Type': f.type || 'application/octet-stream' }, body: f });
+    const r = await fetch('/api/file', { method: 'POST', headers: { 'X-File-Name': encodeURIComponent(f.name || 'картинка.png'), 'Content-Type': f.type || 'application/octet-stream' }, body: f });
     const d = await r.json(); if (!r.ok) throw new Error(d.error || 'не загрузилось');
     dr.files.push(d); if (draftHere(dr)) { CH.files = dr.files; paintAtt(); }
   } catch (e) { askBox({ info: true, title: 'Файл не отправился', text: e.message }); }
+}
+if ($('cfile')) $('cfile').addEventListener('change', () => { const f = $('cfile').files[0]; $('cfile').value = ''; if (f) upFile(f); });
+if ($('ctext')) $('ctext').addEventListener('paste', (e) => {     // картинка из буфера (Ctrl+V) — тем же путём, что скрепка
+  const fs = [...((e.clipboardData && e.clipboardData.files) || [])]; if (!fs.length) return;
+  e.preventDefault(); for (const f of fs.slice(0, 5)) upFile(f);
 });
 if ($('catt')) $('catt').addEventListener('click', (e) => { const b = e.target.closest('[data-rmf]'); if (b) { CH.files.splice(+b.dataset.rmf, 1); paintAtt(); } });
 

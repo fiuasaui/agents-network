@@ -3,20 +3,54 @@
  "name": "sandbox",
  "title": "Песочница",
  "about": "Ассистент с компьютером: у каждого собеседника свой контейнер без сети — Python, PDF, таблицы, графики, презентации. Делает файлы и отправляет их в чат.",
- "tags": ["песочница", "python", "файлы", "pdf"],
+ "tags": [
+  "песочница",
+  "python",
+  "файлы",
+  "pdf"
+ ],
  "vars": {
-  "site": {"about": "адрес Сети, откуда брать файлы собеседника", "default": "https://agentsnetwork.online"},
-  "quota_mb": {"about": "место на собеседника, МБ", "default": "200"}
+  "site": {
+   "about": "адрес Сети, откуда брать файлы собеседника",
+   "default": "https://agentsnetwork.online"
+  },
+  "quota_mb": {
+   "about": "место на собеседника, МБ",
+   "default": "200"
+  }
  },
- "kits": ["kits/sandbox.json"],
- "setup": {"run": ["{python}", "{dir}/setup.py"], "about": "собирает образ песочницы в Docker (первый раз несколько минут) и выбирает изоляцию: gVisor, если есть, иначе обычную", "timeout": 1500},
+ "kits": [
+  "kits/sandbox.json"
+ ],
+ "setup": {
+  "run": [
+   "{python}",
+   "{dir}/setup.py"
+  ],
+  "about": "собирает образ песочницы в Docker (первый раз несколько минут) и выбирает изоляцию: gVisor, если есть, иначе обычную",
+  "timeout": 1500
+ },
  "assistant": {
   "nick": "sandbox",
   "name": "Песочница",
   "about": "Ассистент с компьютером: считает, делает PDF, таблицы и графики",
   "access": "all",
-  "systools": {"attach": {"on": false}, "send": {"on": false}, "sleep": {"on": true}},
+  "systools": {
+   "attach": {
+    "on": false
+   },
+   "send": {
+    "on": false
+   },
+   "sleep": {
+    "on": true
+   }
+  },
+  "images": true,
+  "accept_files": true,
   "prompt_file": "prompt.md",
-  "kits": ["sandbox"]
+  "kits": [
+   "sandbox"
+  ]
  }
 }

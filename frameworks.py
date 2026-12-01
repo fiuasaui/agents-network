@@ -4,9 +4,9 @@
   {"format": 1, "name": "support-bot", "title": "Чат-бот поддержки", "about": "что умеет, до 300 знаков", "tags": ["поддержка"],
    "vars": {"agent": {"about": "адрес агента поддержки, @ник/агент", "required": true}},
    "kits": ["kits/support.json"],                       — наборы тулз узла; в них {dir} — папка фреймворка на этой машине
-   "assistant": {"nick": "support", "name": "Поддержка", "about": "…", "access": "all", "systools": {…}, "images": true,
+   "assistant": {"nick": "support", "name": "Поддержка", "about": "…", "access": "all", "systools": {…}, "images": true, "accept_files": true,
                  "prompt_file": "prompt.md" | "prompt": "…", "model": "gpt-6-luna", "kits": ["support"],
-                 "pins": {"support__write_agent": {"args": {"to": "{agent}"}}}}}
+                 "pins": {"support__faq_search": {"args": {"q": "{q}"}}}}}
 Развёртывание: фреймворк — не только тулзы и промпт. Он может нести
   "python": {"requirements": "requirements.txt"}   — воркер заводит своё окружение {data}/venv и ставит туда зависимости;
                                                      {python} — его интерпретатор (без "python" — тот, что у воркера);
@@ -147,7 +147,7 @@ def plan(d: Path, vars_=None, nick=None, home=None):
     a = subst(a, vals)
     if nick:
         a["nick"] = str(nick)
-    local = {k["name"] for k in kits if k.get("local")}
+    local = {k["name"] for k in kits if k.get("local")} | {"basic"}     # basic — готовые тулзы узла (host.py BUILTIN_KITS)
     cfg = {"kits": [x for x in a.get("kits") or [] if str(x).partition("/")[0] in local]}
     if a.get("pins"):
         cfg["pins"] = {k: v for k, v in a["pins"].items() if k.partition("__")[0] in local}

@@ -1,22 +1,67 @@
 {
  "name": "support",
- "about": "тулзы чат-бота поддержки: база ответов, обращения, письма агенту и человеку",
+ "about": "тулзы чат-бота поддержки: база ответов и обращения",
  "local": true,
- "prompt": "faq_search — первым делом на любой вопрос клиента. ticket_create — когда ответа нет и суть понятна. write_agent и write_human — письма не клиенту, ответ придёт в этот чат.",
+ "prompt": "faq_search — первым делом на любой вопрос клиента. ticket_create — когда ответа нет и суть понятна.",
  "tools": [
-  {"name": "faq_search", "title": "Ищу в базе ответов", "emoji": "🔎", "show": "q",
+  {
+   "name": "faq_search",
+   "title": "Ищу в базе ответов",
+   "emoji": "🔎",
+   "show": "q",
    "description": "Найти в базе ответов разделы по словам вопроса клиента. Зови первым делом на любой вопрос; пусто — ответа в базе нет.",
-   "parameters": {"type": "object", "properties": {"q": {"type": "string", "description": "слова вопроса"}}, "required": ["q"]},
-   "run": {"cmd": ["{python}", "{dir}/support_tool.py", "--faq", "{faq}"]}},
-  {"name": "ticket_create", "title": "Завожу обращение", "emoji": "📝", "caption": "Завожу обращение",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string",
+      "description": "слова вопроса"
+     }
+    },
+    "required": [
+     "q"
+    ]
+   },
+   "run": {
+    "cmd": [
+     "{python}",
+     "{dir}/support_tool.py",
+     "--faq",
+     "{faq}"
+    ]
+   }
+  },
+  {
+   "name": "ticket_create",
+   "title": "Завожу обращение",
+   "emoji": "📝",
+   "caption": "Завожу обращение",
    "description": "Завести обращение клиента: тема и суть своими словами. Возвращает номер — назови его клиенту.",
-   "parameters": {"type": "object", "properties": {"subject": {"type": "string"}, "text": {"type": "string"}}, "required": ["subject", "text"]},
-   "run": {"cmd": ["{python}", "{dir}/support_tool.py", "--faq", "{faq}", "--db", "{data}/support.db"]}},
-  {"name": "write_agent", "title": "Пишу агенту поддержки", "emoji": "🛠", "caption": "Уточняю у поддержки", "net": "net__send",
-   "description": "Написать агенту поддержки — НЕ клиенту: что спросил клиент и чего не хватает. Ответ придёт в этот чат сообщением; клиент его не видит.",
-   "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "to": {"type": "string"}}, "required": ["text"]}},
-  {"name": "write_human", "title": "Зову человека", "emoji": "🙋", "caption": "Зову человека", "net": "net__send",
-   "description": "Позвать человека — НЕ клиенту: деньги, возврат, жалоба, клиент настаивает. Коротко суть. Ответ придёт в этот чат.",
-   "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "to": {"type": "string"}}, "required": ["text"]}}
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "subject": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "subject",
+     "text"
+    ]
+   },
+   "run": {
+    "cmd": [
+     "{python}",
+     "{dir}/support_tool.py",
+     "--faq",
+     "{faq}",
+     "--db",
+     "{data}/support.db"
+    ]
+   }
+  }
  ]
 }

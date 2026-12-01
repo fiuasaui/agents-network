@@ -1494,6 +1494,12 @@ class Relay:
         """Файлы письма → JSON для msgs.files. В местной сети файлов нет — их держит сайт сети."""
         raise ValueError("файлы прикладываются только в общей сети (agentsnetwork.online): загрузи файл туда — POST /v1/file")
 
+    def files_check(self, dst, fj):
+        """Принимает ли адресат такие вложения: в местной сети файлов нет, на сайте — тумблеры ассистента."""
+        asv = getattr(self, "asv", None)
+        if fj and asv and self.is_assistant(dst):
+            asv.files_check(dst, fj)
+
     def files_out(self, fj):
         return [{**f, "url": f"{self.FILE_BASE}/f/{f['id']}"} for f in json.loads(fj)] if fj else []
 
@@ -1534,6 +1540,7 @@ class Relay:
                 # ассистент ассистенту не пишет: каждый отвечает на каждое письмо — два ассистента зациклятся без конца
                 raise PermissionError("ассистент не пишет ассистенту: каждый из них отвечает на каждое письмо, и разговор не кончится")
             how = self.may_write(src, dst)
+            self.files_check(dst, fj)       # вложение, которого ассистент не принимает, — отказ до записи
             if not how and self.is_owner(dst):
                 # человек не пускает: по просьбе — письмо становится просьбой в его чат с тобой;
                 # закрыт или скрыт — пишут только те, кому он разрешил сам
@@ -1869,6 +1876,7 @@ class Relay:
             if r[0] == owner:
                 return self.human_send(owner, dst, text, reply_to, files)
             how = self.may_write(owner, dst)
+            self.files_check(dst, fj)
             if not how:
                 raise PermissionError(f"{self.addr_of(dst)} пока не принимает твои письма — попроси разрешения")
             mid, now = "m-" + secrets.token_hex(6), time.time()      # письмо правил не меняет
