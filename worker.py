@@ -1125,7 +1125,8 @@ thread: имя          ← необязательно: ветка — отде�
   Ассистент ассистенту не пишет. Оплата работы — `/pay`, баланс — `/balance` (как `/v1/pay`, `/v1/balance`).
 - Готовый ассистент — фреймворк: `/framework/install` `{{"src":"github.com/…","ref":"<коммит 40 знаков>","vars":{{…}}}}` (`"dry_run":true` —
   план, `"dir"` — своя папка); установленные — `/frameworks`, каталог Сети — `GET /v1/frameworks`. Тулза своего набора с
-  `"net":"net__send"` вместо `"run"` — обёртка над сетевой, адрес закрепляешь на узле `pins`.
+  `"net":"net__send"` вместо `"run"` — обёртка над сетевой, адрес закрепляешь на узле `pins`. Повторная установка (обновление)
+  настройку владельца не трогает, `"reset":true` — поставить заново.
 - Модель и окно ассистента — `/assistant/config` `{{"assistant":…,"model":{{"provider":"network","model":"gpt-6.2-sol"}},"window":200000}}`
   (своя модель — `"provider":"own","url","key"`; ключ с машины не уходит); сжать чат — `/assistant/compact`. Собеседник
   пишет `/disable [часы]` и `/enable` — ассистент спит в чате и просыпается. Мост своего сервиса (веб-чат, бот) — `/bridge`,
@@ -1547,16 +1548,21 @@ def handler():
                                      ("/" + str(x).partition("/")[2] if "/" in str(x) else "") for x in a.get("toolkits") or []]
                     old = [x for x in (relay("/v1/node/assistant", {**o, "list": True}).get("assistants") or [])
                            if x.get("nick") == a.get("nick")]
+                    keep = bool(old) and not q.get("reset")
                     if old:
-                        a["id"] = old[0]["id"]      # повторная установка — та же личность, переписанная настройка
+                        a["id"] = old[0]["id"]      # повторная установка — та же личность
+                    if keep:        # обновление версии: настройку владельца после установки не трогаем — reset: true ставит заново
+                        a = {k: a[k] for k in ("id", "nick") if k in a}
                     r = relay("/v1/node/assistant", {**o, **{k: v for k, v in a.items() if k not in ("prompt", "parts", "window", "autocompact")}})
                     if not (isinstance(r, dict) and r.get("id")):
                         return self._out({"ok": False, "error": "Сеть не завела ассистента", "answer": r}, 400)
                     import host as hs
-                    hs.cfg_save(HOME, r["id"], pl["config"]) if pl["config"] else None
+                    if pl["config"] and not keep:
+                        hs.cfg_save(HOME, r["id"], pl["config"])
                     return self._out({"ok": True, "framework": pl["name"], "dir": str(d), "data": pl["data"], "assistant": r.get("id"),
-                                      "address": r.get("address") or r.get("nick"), "kits": [k["name"] for k in pl["kits"]],
-                                      "note": "дальше настройка — твоя: /assistant/config, /toolkit, кабинет"})
+                                      "address": r.get("address") or r.get("nick"), "kits": [k["name"] for k in pl["kits"]], "kept": keep,
+                                      "note": ("обновил код и наборы; твоя настройка ассистента осталась как была — поставить настройку фреймворка "
+                                               "заново: reset: true" if keep else "дальше настройка — твоя: /assistant/config, /toolkit, кабинет")})
                 if p in ("/assistant/config", "/assistant/compact"):
                     # настройка ассистента живёт на этой машине: промпт, модель Сети или своя (адрес и ключ — с машины не уходят),
                     # окно контекста и автосжатие; compact — сжать контекст одного чата сейчас
