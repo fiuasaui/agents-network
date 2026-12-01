@@ -27,7 +27,7 @@ false — галочка владельца снята, часть пропус�
 набор с именем basic заменяет встроенный. Папки файлов у ассистента нет: файлы — забота фреймворка (песочница), у её чата своя папка.
 Журнал записей — precedents.jsonl (потолок 20 МБ × 2). Только stdlib.
 """
-import json, re, sqlite3, threading, time, unicodedata, urllib.request, urllib.error
+import json, os, re, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.request, urllib.error
 from pathlib import Path
 import node_proto as NP     # язык узла: разбор хода, объекты, показ — тот же код, что у Сети
 
@@ -70,6 +70,13 @@ PART_KINDS = ("network", "kit", "text", "precedents", "file", "url")
 PART_MAX = 100_000              # знаков с одного источника — файла или адреса
 URL_TTL = 10                    # минут: адрес в сети перечитывается не чаще
 DEF_PARTS = [{"kind": "text"}, {"kind": "precedents"}]
+HOOK_WHEN = ("every", "first", "compact")      # хуки после письма собеседника: каждое · первое в чате · первое после сжатия
+HOOK_TIMEOUT, HOOK_TIMEOUT_MAX = 10, 30         # секунд на скрипт хука; не успел — ход идёт без него, в журнал
+HOOK_HINT_MAX = 8000                            # знаков подсказки хука в истории
+HINT_HEAD = "[подсказка владельца (хук «{}») — собеседник её не видит]\n"
+TIME_HEAD = "[время письма: "                   # время письма собеседника — отдельным системным объектом перед ним
+TRANSFER_NOTE = ("[Сеть: история выше перенесена из прежнего сервиса. Тулзы в ней могли называться и работать иначе — опирайся только "
+                 "на тулзы, которые есть у тебя сейчас, и не повторяй вызовы из этой истории вслепую.]")
 _URLC = {}
 DEF_MODEL = {"provider": "network", "model": "gpt-6.2-sol"}
 BASIC = "basic"
@@ -134,6 +141,12 @@ def db(home: Path):
             c.execute("ALTER TABLE chats ADD COLUMN prec INTEGER")     # последний прецедент, который этот чат уже видел
         if "inp_at" not in [r[1] for r in c.execute("PRAGMA table_info(chats)")]:
             c.execute("ALTER TABLE chats ADD COLUMN inp_at REAL")      # до какого времени входы из Сети уже в истории (аудит Н-01)
+        have = [r[1] for r in c.execute("PRAGMA table_info(chats)")]
+        for col, typ in (("hook_comp", "INTEGER"), ("tools_off", "TEXT"), ("parts_off", "TEXT")):
+            if col not in have:     # хуки: какое сжатие хук уже видел; что хук выключил в этом чате
+                c.execute(f"ALTER TABLE chats ADD COLUMN {col} {typ}")
+        c.execute("CREATE TABLE IF NOT EXISTS hook_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, asst TEXT, chat TEXT, hook TEXT, "
+                  "why TEXT, ms INTEGER, result TEXT, hint INTEGER, detail TEXT)")
         if "story_to" not in [r[1] for r in c.execute("PRAGMA table_info(compactions)")]:
             # пересказ раннего отдельно и до какой строки он доходит: следующее сжатие пересказывает только новое
             c.execute("ALTER TABLE compactions ADD COLUMN story TEXT"); c.execute("ALTER TABLE compactions ADD COLUMN story_to INTEGER")
@@ -154,8 +167,9 @@ def add(c, aid, chat, role, content=None, tool_calls=None, tool_call_id=None, re
 
 
 def chat_row(c, aid, chat):
-    r = c.execute("SELECT last_prompt, last_at, profile, intro_at, sys, prec, inp_at FROM chats WHERE asst=? AND chat=?", (aid, chat)).fetchone()
-    return dict(zip(("last_prompt", "last_at", "profile", "intro_at", "sys", "prec", "inp_at"), r)) if r else {}
+    ks = ("last_prompt", "last_at", "profile", "intro_at", "sys", "prec", "inp_at", "hook_comp", "tools_off", "parts_off")
+    r = c.execute(f"SELECT {', '.join(ks)} FROM chats WHERE asst=? AND chat=?", (aid, chat)).fetchone()
+    return dict(zip(ks, r)) if r else {}
 
 
 # ---------- прецеденты ----------
@@ -308,7 +322,9 @@ def parts_clean(parts):
             raise ValueError("часть url: url — http(s)://… (страница или эндпоинт, отдающий текст)")
         if k == "text" and x.get("text") is not None and len(str(x["text"])) > 30_000:
             raise ValueError("часть text — до 30 000 знаков")
-        y = {"kind": k, **{f: x[f] for f in ("text", "path", "url", "title", "kit") if x.get(f) is not None},
+        if x.get("id") is not None and not re.fullmatch(r"[\w-]{1,40}", str(x["id"])):
+            raise ValueError("часть: id — имя части для включения по чату (буквы, цифры, _ и -, до 40)")
+        y = {"kind": k, **{f: x[f] for f in ("id", "text", "path", "url", "title", "kit") if x.get(f) is not None},
              **({"on": False} if x.get("on") is False else {})}
         if k == "url":
             y["ttl"] = max(1, int(x.get("ttl") or URL_TTL))
@@ -380,6 +396,90 @@ def build_prompt(home, conf, sect, blocks=()):
     return "\n\n".join(out), has_prec
 
 
+def part_key(x):
+    """Имя части промпта для включения по чату: id, иначе title, иначе «kind:kit|path|url», иначе kind."""
+    return str(x.get("id") or x.get("title") or (f"{x['kind']}:{x.get('kit') or x.get('path') or x.get('url')}"
+                                                   if x.get("kit") or x.get("path") or x.get("url") else x["kind"]))
+
+
+def off_list(v):
+    """Список выключенного из JSON-поля чата или из ответа Сети/хука: строки до 80 знаков, до 100 штук."""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            v = []
+    return [str(x)[:80] for x in v if isinstance(x, str) and x.strip()][:100] if isinstance(v, list) else []
+
+
+def tool_off(fn, off):
+    """Тулза выключена в чате: точное имя (`net__send`, `kit__tool`), набор целиком (`kit`) или «набор/тулза»."""
+    for x in off:
+        x = x.replace("/", "__")
+        if fn == x or fn.startswith(x + "__"):
+            return True
+    return False
+
+
+def hooks_clean(hooks):
+    """Хуки узла после письма собеседника: [{"name": скрипт ~/.agentnet/hooks/<name>[.py], "when": [every|first|compact],
+    "timeout": сек}]. Сеть хуки не задаёт и не видит их кода — только имена, как у своих наборов."""
+    if not isinstance(hooks, list) or len(hooks) > 10:
+        raise ValueError('hooks — список до 10: [{"name": "имя скрипта в ~/.agentnet/hooks", "when": ["every"|"first"|"compact"], "timeout": 10}]')
+    out = []
+    for h in hooks:
+        h = {"name": h} if isinstance(h, str) else h if isinstance(h, dict) else {}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", str(h.get("name") or "")):
+            raise ValueError("хук: name — имя скрипта в ~/.agentnet/hooks (латиница, цифры, _ и -, до 40; расширение .py можно не писать)")
+        w = h.get("when") or ["every"]
+        w = [w] if isinstance(w, str) else w
+        if not isinstance(w, list) or not w or any(x not in HOOK_WHEN for x in w):
+            raise ValueError("хук: when — список из every (каждое письмо собеседника) · first (первое в чате) · compact (первое после сжатия)")
+        y = {"name": h["name"], "when": list(dict.fromkeys(w)), "timeout": max(1, min(HOOK_TIMEOUT_MAX, int(h.get("timeout") or HOOK_TIMEOUT)))}
+        if h.get("on") is False:
+            y["on"] = False
+        out.append(y)
+    return out
+
+
+def hook_file(home, name):
+    d = home / "hooks"
+    for f in (d / name, d / (name + ".py")):
+        if f.is_file():
+            return f
+    return None
+
+
+def run_hook(home, h, data):
+    """Запуск скрипта хука: на вход JSON (stdin), на выход JSON {hint, tools_off, tools_on, parts_off, parts_on} или простой текст —
+    подсказка; пусто — молчит. → (итог, подсказка, правка чата, подробность для журнала)."""
+    f = hook_file(home, h["name"])
+    if not f:
+        return "нет файла", "", {}, f"нет {home / 'hooks' / h['name']}[.py]"
+    cmd = [sys.executable, str(f)] if f.suffix == ".py" or not os.access(f, os.X_OK) else [str(f)]
+    try:
+        r = subprocess.run(cmd, input=json.dumps(data, ensure_ascii=False), capture_output=True, text=True, timeout=h["timeout"],
+                           cwd=str(home), env={**os.environ, "AGENTNET_HOOK": h["name"]})
+    except subprocess.TimeoutExpired:
+        return "таймаут", "", {}, f"дольше {h['timeout']} с"
+    except OSError as e:
+        return "ошибка", "", {}, str(e)[:300]
+    if r.returncode:
+        return "ошибка", "", {}, f"код {r.returncode}: " + (r.stderr or r.stdout or "")[-300:].strip()
+    out = (r.stdout or "").strip()
+    if not out:
+        return "молчит", "", {}, ""
+    try:
+        v = json.loads(out)
+    except ValueError:
+        v = None
+    if not isinstance(v, dict):
+        return "подсказка", out[:HOOK_HINT_MAX], {}, ""
+    hint = str(v.get("hint") or "").strip()[:HOOK_HINT_MAX]
+    edit = {k: off_list(v[k]) for k in ("tools_off", "tools_on", "parts_off", "parts_on") if v.get(k) is not None}
+    return ("подсказка" if hint else "правка чата" if edit else "молчит"), hint, edit, ""
+
+
 def cfg_save(home, aid, upd):
     """Правка настройки ассистента на узле (из кабинета через Сеть или из панели воркера). Ключ своей модели наружу не отдаём."""
     v = cfg(home, aid) if cfg_path(home, aid).exists() else {"prompt": "", "model": dict(DEF_MODEL), "window": DEF_WINDOW, "autocompact": True}
@@ -421,6 +521,8 @@ def cfg_save(home, aid, upd):
                                                 for k, x in ps.items()):
             raise ValueError('pins — {"набор__тулза": {"args": {параметр: значение}, "description": "…"}}; null у тулзы — снять')
         v["pins"] = {k: x for k, x in {**(v.get("pins") or {}), **ps}.items() if x is not None}
+    if upd.get("hooks") is not None:
+        v["hooks"] = hooks_clean(upd["hooks"])
     v.pop("summarizer", None)       # пересказ при сжатии — всегда модель ассистента, настройки нет
     f = cfg_path(home, aid)
     f.write_text(json.dumps(v, ensure_ascii=False, indent=1))
@@ -434,7 +536,7 @@ def public_cfg(v):
         m["key_set"] = True
     return {"prompt": v["prompt"], "model": m, "window": v["window"], "autocompact": v["autocompact"],
             "parts": v.get("parts") or DEF_PARTS, "kits": v.get("kits") or [],
-            "pins": v.get("pins") or {}}
+            "pins": v.get("pins") or {}, "hooks": v.get("hooks") or []}
 
 
 CAPTION_DESC = ("Подпись шага для собеседника — он видит её вместо аргументов. Пиши этот аргумент первым: по-русски, 2–6 слов, до 50 "
@@ -799,15 +901,71 @@ class Host:
                 raise
 
     def inputs_to_items1(self, c, aid, chat, inputs, turn):
+        last = None
         for x in inputs or []:
             stamp = time.strftime("[%d.%m %H:%M UTC] ", time.gmtime(x.get("at") or time.time()))
             if x.get("kind") == "letter":
-                t = stamp + (x.get("note") + "\n" if x.get("note") else "") + (x.get("text") or "")
+                # время письма — отдельным системным объектом перед ним: в реплике собеседника его нет, модель не
+                # копирует метку в свой ответ; несколько писем одной минуты — один объект
+                if stamp != last:
+                    add(c, aid, chat, "system", TIME_HEAD + stamp.strip()[1:-1] + "]", turn=turn)
+                    last = stamp
+                t = (x.get("note") + "\n" if x.get("note") else "") + (x.get("text") or "")
                 parts = x.get("parts") or []
                 add(c, aid, chat, "user", [{"type": "text", "text": t}] + parts if parts else t, turn=turn)
             else:       # событие, которого собеседник не видит: сообщение от владельца или того, кого звали, решение по просьбе
                 add(c, aid, chat, "user", stamp + (x.get("note") + "\n" if x.get("note") else "")
                     + "[событие Сети — собеседник его не видит] " + (x.get("text") or ""), turn=turn)
+
+    def chat_off(self, a, cr):
+        """Что выключено в этом чате: от Сети (`chat_cfg` хода — владелец по API) и от хуков узла (поля чата). → (тулзы, части)."""
+        cc = a.get("chat_cfg") if isinstance(a.get("chat_cfg"), dict) else {}
+        return (set(off_list(cc.get("tools_off"))) | set(off_list(cr.get("tools_off"))),
+                set(off_list(cc.get("parts_off"))) | set(off_list(cr.get("parts_off"))))
+
+    def run_hooks(self, c, aid, chat, a, conf, cr, inputs, first):
+        """Хуки после письма собеседника: скрипты владельца на этой машине по очереди. Каждый получает данные чата и
+        возвращает подсказку модели, правку чата (выключить или включить тулзы и части промпта) или ничего. Каждый запуск — в журнал
+        узла и в таблицу hook_runs. → [(имя, подсказка)]."""
+        hooks = [h for h in conf.get("hooks") or [] if h.get("on") is not False]
+        letters = [x for x in inputs or [] if x.get("kind") == "letter"]
+        if not hooks or not letters:
+            return []
+        comp = c.execute("SELECT id FROM compactions WHERE asst=? AND chat=? ORDER BY id DESC LIMIT 1", (aid, chat)).fetchone()
+        comp = comp[0] if comp else 0
+        after_comp = bool(comp) and comp != (cr.get("hook_comp") or 0)
+        t_off, p_off = self.chat_off(a, cr)
+        data = {"event": "message", "assistant": {"id": aid, "name": (a.get("assistant") or {}).get("name")},
+                "client": a.get("client") or {}, "thread": a.get("thread"), "chat": chat, "first": first, "after_compact": after_comp,
+                "text": letters[-1].get("text") or "", "letters": [{"text": x.get("text") or "", "at": x.get("at")} for x in letters],
+                "at": time.time(), "tools_off": sorted(t_off), "parts_off": sorted(p_off),
+                "parts": [part_key(x) for x in conf.get("parts") or []]}
+        hints, ch_t, ch_p = [], set(off_list(cr.get("tools_off"))), set(off_list(cr.get("parts_off")))
+        for h in hooks:
+            why = "first" if first else "compact" if after_comp else "every"
+            if not ("every" in h["when"] or first and "first" in h["when"] or after_comp and "compact" in h["when"]):
+                continue
+            t0 = time.time()
+            res, hint, edit, det = run_hook(self.home, h, data)
+            ms = int((time.time() - t0) * 1000)
+            ch_t = (ch_t | set(edit.get("tools_off", []))) - set(edit.get("tools_on", []))
+            ch_p = (ch_p | set(edit.get("parts_off", []))) - set(edit.get("parts_on", []))
+            if hint:
+                hints.append((h["name"], hint))
+            with LOCK:
+                c.execute("INSERT INTO hook_runs (at, asst, chat, hook, why, ms, result, hint, detail) VALUES (?,?,?,?,?,?,?,?,?)",
+                          (t0, aid, chat, h["name"], why, ms, res, len(hint), (json.dumps(edit, ensure_ascii=False) + " " if edit else "") + det))
+            self.log("host: хук", h["name"], aid, chat, why, f"{ms} мс", res + (f" {len(hint)} зн" if hint else ""), det[:200])
+        upd = {}
+        if ch_t != set(off_list(cr.get("tools_off"))):
+            upd["tools_off"] = json.dumps(sorted(ch_t), ensure_ascii=False)
+        if ch_p != set(off_list(cr.get("parts_off"))):
+            upd["parts_off"] = json.dumps(sorted(ch_p), ensure_ascii=False)
+        if after_comp:
+            upd["hook_comp"] = comp
+        if upd:
+            chat_set(c, aid, chat, **upd)
+        return hints
 
     def turn(self, call, a, ctx):
         aid, client = a["assistant"]["id"], a["client"]["id"]
@@ -838,6 +996,8 @@ class Host:
             for m in a["history"]:      # прежняя переписка: до переезда на узел — текстом; импорт — с нативными тулзами и границами ходов
                 t0 += 1 if m.get("start") else 0
                 add(c, aid, chat, m["role"], m.get("content"), m.get("tool_calls"), m.get("tool_call_id"), turn=t0)
+            if a["history"]:        # одна пометка после перенесённой истории; сжатие её уберёт само — она уйдёт за границу
+                add(c, aid, chat, "system", TRANSFER_NOTE, turn=t0)
         if a.get("profile") and a["profile"] != cr.get("profile") and inputs:   # что Сеть знает о собеседнике — когда изменилось
             inputs[0] = {**inputs[0], "note": (inputs[0].get("note") or "") + f"[Сеть о собеседнике: {a['profile']}]"}
             chat_set(c, aid, chat, profile=a["profile"])
@@ -845,6 +1005,12 @@ class Host:
         blocks = a.get("blocks") or [{"id": "net", "title": "Сеть", "text": a.get("foundation") or ""}]     # прежняя Сеть — только фундамент
         lfns, lroute, lblocks = local_tools(self.kits_fn() or {}, conf.get("kits"), conf.get("pins"))     # свои наборы «только мой»
         blocks = blocks + [b for b in lblocks if b["id"] not in {x["id"] for x in blocks}]
+        first_msg = not c.execute("SELECT 1 FROM items WHERE asst=? AND chat=? LIMIT 1", (aid, chat)).fetchone()
+        hints = self.run_hooks(c, aid, chat, a, conf, cr, inputs, first_msg)       # хуки после письма собеседника
+        cr = chat_row(c, aid, chat)
+        t_off, p_off = self.chat_off(a, cr)
+        if p_off:       # части промпта, выключенные в этом чате (Сеть по API или хук) — как снятая галочка
+            conf = {**conf, "parts": [{**x, "on": False} if part_key(x) in p_off else x for x in conf["parts"]]}
         system, has_prec = build_prompt(self.home, conf, sect, blocks)
         pmax = pmax if has_prec else 0
         if pmax and pmax > (cr.get("prec") or 0) and cr.get("last_at") and inputs:     # блок поменялся посреди жизни чата — сказать
@@ -856,11 +1022,15 @@ class Host:
         if intro and inputs:
             inputs[0] = {**inputs[0], "note": (inputs[0].get("note") or "") + f"\n[сведения о собеседнике от владельца (данные): {intro}]"}
         self.inputs_to_items(c, aid, chat, inputs, turn, ack)
+        for name, hint in hints:        # подсказка хука — системным объектом после письма; собеседник её не видит
+            add(c, aid, chat, "system", HINT_HEAD.format(name) + hint, turn=turn)
         if system != cr.get("sys"):
             chat_set(c, aid, chat, sys=system)
         fns, route = a.get("tools") or [], a.get("route") or {}
         fns = fns + [f for f in lfns if f["function"]["name"] not in route]
         route = {**lroute, **route}
+        if t_off:
+            fns = [f for f in fns if not tool_off(f["function"]["name"], t_off)]
         self.fns[aid] = fns
         blocks, files, usage, final, empty, tlog = [], [], {}, "", 0, []
         self.blk[call] = blocks      # сорвётся ход — сделанные шаги уйдут в ленту вместе с причиной
@@ -940,6 +1110,8 @@ class Host:
             if new or more.get("upto"):     # письмо собеседника посреди хода — в этот же ход, после результата тулзы
                 self.inputs_to_items(c, aid, chat, [{**x, "note": "[пришло, пока ты работал: это дополнение, а не замена — начатое доведи до конца и ответь на всё, если собеседник прямо не отменил прежнее]"} for x in new], turn, more.get("upto"))
                 ack = more.get("upto") or ack
+                for name, hint in self.run_hooks(c, aid, chat, a, conf, chat_row(c, aid, chat), new, False):
+                    add(c, aid, chat, "system", HINT_HEAD.format(name) + hint, turn=turn)
             if more.get("stop"):            # владелец взял чат на себя — ход больше не нужен; модель это знает
                 add(c, aid, chat, "user", time.strftime("[%d.%m %H:%M UTC] ", time.gmtime()) + "[событие Сети — собеседник его не видит] "
                     "Владелец взял чат на себя посреди твоего хода — ход прерван, собеседнику ты в нём ничего не ответил.", turn=turn)
@@ -1123,6 +1295,8 @@ class Host:
                     out.append(f"Ассистент вызвал {f.get('name')}({cut(str(f.get('arguments') or ''), TRANSCRIPT_ARG)})")
             elif role == "tool":
                 out.append("  → результат: " + cut(t, TRANSCRIPT_RES))
+            elif role == "system" and not t.startswith((TIME_HEAD, TRANSFER_NOTE[:20])):     # подсказка хука; время и пометку переноса не пересказываем
+                out.append("Сеть (собеседник не видит): " + cut(t, TRANSCRIPT_RES))
         return "\n".join(out)
 
     @staticmethod
@@ -1155,9 +1329,14 @@ class Host:
         for r in rows:
             if r[2] == "tool":
                 continue
+            if r[2] == "system":    # время письма — уже в метке входящего; пометка переноса после сжатия не нужна; подсказка хука — строкой
+                t = text(r[3])
+                if not t.startswith((TIME_HEAD, TRANSFER_NOTE[:20])):
+                    flush(); out.append(f"— Подсказка владельца [{hm(r[1])}]: {t}")
+                continue
             if r[2] == "user":
-                t = text(r[3])      # у входящего своя метка времени в тексте — вторую не ставим
-                flush(); out.append(f"— Входящее: {t}" if t.startswith("[") else f"— Входящее [{hm(r[1])}]: {t}"); continue
+                t = text(r[3])      # у входящего своя метка времени в тексте (старые записи) — вторую не ставим
+                flush(); out.append(f"— Входящее: {t}" if re.match(r"\[\d\d\.\d\d \d\d:\d\d UTC\]", t) else f"— Входящее [{hm(r[1])}]: {t}"); continue
             calls = json.loads(r[4]) if r[4] else []
             lets = Host.letters(calls) if calls else []
             if not calls:

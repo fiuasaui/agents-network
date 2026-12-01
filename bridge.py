@@ -252,7 +252,10 @@ def loop(home: Path, relay, owner_cred, log):
             bridges = _routes(home)
             msgs = r.get("msgs") or []
             quiet = {(x["assistant"], x.get("source")) for x in load(home).values() if not x.get("webhook")}
+            mine = {x["assistant"] for x in load(home).values()}
             for m in msgs:
+                if m.get("assistant_id") not in mine:
+                    continue        # ассистент моста другого узла того же ключа (--node): ответы забирает его мост
                 b = bridges.get((m.get("assistant_id"), m.get("source")))
                 if not b and (m.get("assistant_id"), m.get("source")) in quiet:
                     continue        # мост источника заведён без webhook: ответы сервис забирает сам (/v1/stub/out) — не копим

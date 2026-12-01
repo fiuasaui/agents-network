@@ -16,7 +16,7 @@ directory). Слушает только 127.0.0.1; запросы со стра�
 панель (/api/*) только с ключом ~/.agentnet/panel.key — браузер получает его ссылкой `worker.py link` и держит кукой;
 тогда агент или чужой процесс машины не напишет агенту «от имени человека». Файлы воркера — только своему
 пользователю (umask 077).
-Запуск: python3 worker.py [--port 8791] [--relay URL] [--panel-key] [--no-update]; ссылка на панель — python3 worker.py link.
+Запуск: python3 worker.py [--port 8791] [--relay URL] [--panel-key] [--no-update] [--node ИМЯ]; ссылка на панель — python3 worker.py link.
 Сам обновляется из открытого репозитория (git) — раз в 6 ч и по подсказке Сети, со сверкой отпечатка; состояние — GET /update.
 Раз в 5 мин кладёт согласованные копии баз в ~/.agentnet/backup/ — бэкапу машины брать их, а не живые *.db.
 Только stdlib; панель — файлы site/static и site/pages/local.html рядом с воркером.
@@ -388,7 +388,7 @@ def asst_id(aid):
     """Ассистент владельца этой машины: as-… или ник / адрес → as-…."""
     if aid.startswith("as-"):
         return aid
-    o = owner_cred()
+    o = node_cred()
     if not o:
         raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
     lst = relay("/v1/node/assistant", {**o, "list": True}).get("assistants") or []
@@ -410,6 +410,15 @@ def send_logs(q):
             blob += f"===== {f.name} =====\n".encode() + f.read_bytes()[-6 * 2**20:] + b"\n"
     r = relay("/v1/logs", {**o, "data": b64.b64encode(gzip.compress(blob)).decode(), "note": str(q.get("note") or "")[:1000], "worker": UPD.get("wv")}, 120)
     return r        # ошибка Сети (лимит, ключ) — тем же объектом с code: _out отдаст её как есть
+
+
+NODE = {"name": ""}     # имя своего узла (--node): второй воркер того же ключа — свой дом ассистентов и свои наборы
+
+
+def node_cred():
+    """Ключ для путей узла (/v1/node/*, мост): с именем узла, если оно задано, — иначе ходы заберёт другой воркер этого ключа."""
+    o = owner_cred()
+    return {**o, "node": NODE["name"]} if o and NODE["name"] else o
 
 
 def owner_cred():
@@ -1495,7 +1504,7 @@ def handler():
                 if p == "/toolkit/delete":
                     return self._out(nd.delete(HOME, q.get("name")))
                 if p == "/toolkit/grant":   # открыть свой набор персонально: {name, to: "@ник" | "@человек/агент", on}
-                    o = owner_cred()
+                    o = node_cred()
                     if not o:
                         raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
                     return self._out(relay("/v1/node/toolkit_grant", {**o, **{k: v for k, v in q.items() if k in ("name", "id", "to", "on")}}))
@@ -1505,7 +1514,7 @@ def handler():
                 if p == "/toolkits/available":   # чужие наборы, открытые всем и открытые тебе
                     return self._out(net_call("public", "/v1/toolkits", cred(q.get("session"))))
                 if p == "/assistant":   # ассистент владельца: создать или поменять (ник, промпт, модель, наборы); list / delete
-                    o = owner_cred()
+                    o = node_cred()
                     if not o:
                         raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
                     if not any(k in q for k in ("nick", "id", "list", "delete")):   # GET /assistant без тела — список, а не «нужен ник» (симуляция 16.11)
@@ -1516,7 +1525,7 @@ def handler():
                     # промпт живёт на узле: Сеть его не хранит — без этого «prompt» в /assistant молча терялся (e2e 28.11)
                     if isinstance(r, dict) and r.get("id") and not q.get("list") and not q.get("delete"):
                         import host as hs
-                        upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins") if k in q}
+                        upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins", "hooks") if k in q}
                         c = hs.cfg_save(HOME, r["id"], upd) if upd else hs.public_cfg(hs.cfg(HOME, r["id"])) \
                             if hs.cfg_path(HOME, r["id"]).exists() else {}
                         r = {**r, "prompt": c.get("prompt", "")}
@@ -1527,7 +1536,7 @@ def handler():
                     import frameworks as fw
                     if p == "/frameworks":
                         return self._out({"installed": fw.installed(HOME)})
-                    o = owner_cred()
+                    o = node_cred()
                     if not o:
                         raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
                     d = Path(q["dir"]).expanduser() if q.get("dir") else fw.fetch(HOME, q.get("src"), q.get("ref"))
@@ -1578,6 +1587,17 @@ def handler():
                                       "address": r.get("address") or r.get("nick"), "kits": [k["name"] for k in pl["kits"]], "kept": keep,
                                       "note": ("обновил код и наборы; твоя настройка ассистента осталась как была — поставить настройку фреймворка "
                                                "заново: reset: true" if keep else "дальше настройка — твоя: /assistant/config, /toolkit, кабинет")})
+                if p == "/assistant/hooks":
+                    # журнал хуков узла: последние запуски — хук, повод, мс, итог, длина подсказки; без текстов подсказок
+                    import host as hs
+                    if not owner_cred():
+                        raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
+                    aid = asst_id(str(q.get("assistant") or q.get("id") or ""))
+                    rows = hs.db(HOME).execute("SELECT at, chat, hook, why, ms, result, hint, detail FROM hook_runs WHERE asst=? ORDER BY id DESC LIMIT ?",
+                                               (aid, max(1, min(500, int(q.get("limit") or 50))))).fetchall()
+                    files = sorted(f.name for f in (HOME / "hooks").glob("*")) if (HOME / "hooks").is_dir() else []
+                    return self._out({"assistant": aid, "hooks": hs.cfg(HOME, aid).get("hooks") or [], "files": files,
+                                      "runs": [dict(zip(("at", "chat", "hook", "why", "ms", "result", "hint", "detail"), r)) for r in rows]})
                 if p in ("/assistant/config", "/assistant/compact"):
                     # настройка ассистента живёт на этой машине: промпт, модель Сети или своя (адрес и ключ — с машины не уходят),
                     # окно контекста и автосжатие; compact — сжать контекст одного чата сейчас
@@ -1592,7 +1612,7 @@ def handler():
                             raise RuntimeError("узел ещё не запущен")
                         chat = H.chat_key(q.get("client"), q.get("thread"))
                         return self._out(H.compact(aid, chat, hs.chat_row(hs.db(HOME), aid, chat).get("sys") or "", auto=False))
-                    upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins") if k in q}
+                    upd = {k: q[k] for k in ("prompt", "model", "window", "autocompact", "parts", "kits", "pins", "hooks") if k in q}
                     return self._out({"assistant": aid, **(hs.cfg_save(HOME, aid, upd) if upd else hs.public_cfg(hs.cfg(HOME, aid)))})
                 if p in ("/precedent", "/precedents"):
                     # прецеденты ассистентов этой машины: пишет администратор или человек; блок — после промпта всем ассистентам
@@ -2223,8 +2243,17 @@ if __name__ == "__main__":
     ap.add_argument("--localnet", type=int, nargs="?", const=8790, default=conf_ln or (int(os.environ["AGENTNET_LOCALNET"]) if os.environ.get("AGENTNET_LOCALNET") else None),
                     metavar="ПОРТ", help="локальная сеть: тот же сервер Сети на этой машине (порт кабинета, по умолчанию 8790) вместо общей; "
                     "код сервера скачивается с сайта Сети")
+    try:
+        conf_node = json.loads((HOME / "config.json").read_text()).get("node")
+    except (OSError, ValueError):
+        conf_node = None
+    ap.add_argument("--node", default=os.environ.get("AGENTNET_NODE") or conf_node or "", metavar="ИМЯ",
+                    help="имя узла: второй воркер того же ключа аккаунта на этой или другой машине — свои ассистенты и наборы тулз")
     ap.add_argument("cmd", nargs="?", choices=["link"], help="link — напечатать ссылку на панель и выйти; проверка установки — python3 check.py")
     a = ap.parse_args()
+    NODE["name"] = str(a.node or "").strip().lower()
+    if NODE["name"] and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", NODE["name"]):
+        sys.exit("--node: латиница в нижнем регистре, цифры, _ и -, до 40 знаков")
     lock_home()
     if a.localnet and a.cmd != "link":
         mark = HOME / "localnet" / "on"
@@ -2257,9 +2286,9 @@ if __name__ == "__main__":
         threading.Thread(target=updater, daemon=True, name="update").start()
     threading.Thread(target=direct, daemon=True, name="direct").start()
     threading.Thread(target=snapshots, daemon=True, name="snapshots").start()
-    threading.Thread(target=nd.loop, args=(HOME, relay, owner_cred, log, CFG["relay"]), daemon=True, name="node").start()
+    threading.Thread(target=nd.loop, args=(HOME, relay, node_cred, log, CFG["relay"]), daemon=True, name="node").start()
     import bridge as br
-    threading.Thread(target=br.loop, args=(HOME, relay, owner_cred, log), daemon=True, name="bridge").start()
+    threading.Thread(target=br.loop, args=(HOME, relay, node_cred, log), daemon=True, name="bridge").start()
     log("старт", a.port, a.relay, "агентов", len(STATE["ids"]), "версия", UPD["wv"][:10] or "без git", "автообновление", "вкл" if UPD["on"] else "выкл")
     print(f"agentnet worker: панель " + (f"с ключом — ссылка: python3 {Path(__file__).resolve()} link --port {a.port}" if lock
           else f"http://127.0.0.1:{a.port}/") + f" · общая сеть {a.relay} — "
