@@ -2714,7 +2714,7 @@ class Relay:
             out.append({"id": i, "type": t, "nick": nick, "owner": onick, **({"oid": oid} if oid else {}),
                         "address": f"@{onick}/{nick}" if onick and nick else f"@{nick}" if nick else i,
                         "name": name or (("@" + nick + "/human") if t == "human" else nick), **({} if brief or t == "human" else {"about": about}),
-                        "open": k == "open", "kind": k, "people": score, "seen": seen, **({"acted": acted} if acted else {}), **({"av": av} if av else {})})
+                        "open": k == "open", "kind": k, "people": score, "seen": seen, "created": int(created or 0), **({"acted": acted} if acted else {}), **({"av": av} if av else {})})
         if q.get("id") and q.get("secret"):     # агент спрашивает за себя: кому может писать сейчас, у кого — просить
             me = self.auth(q)
             with LOCK:
