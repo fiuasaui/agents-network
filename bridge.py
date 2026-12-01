@@ -62,6 +62,10 @@ def save(home: Path, q, resolve):
         raise ValueError("webhook — адрес http(s)://, куда воркер шлёт ответы ассистента")
     b = {"assistant": resolve(str(q.get("assistant") or "")), "source": " ".join(str(q.get("source") or name).split())[:40],
          "webhook": hook, "token": str(q.get("token") or "")[:200]}
+    twin = next((n for n, x in load(home).items() if n != name and (x["assistant"], x.get("source")) == (b["assistant"], b["source"])), None)
+    if twin:        # ответ уходит мосту пары «ассистент, источник» — два моста одной пары делили ответы молча (marketplaces 01.12)
+        raise ValueError(f"у ассистента уже есть мост «{twin}» с источником «{b['source']}»: ответы шли бы одному из двух. "
+                         "Дай этому мосту свой source или удали прежний ({\"name\":\"" + twin + "\",\"delete\":true})")
     f.write_text(json.dumps(b, ensure_ascii=False, indent=1))
     os.chmod(f, 0o600)
     return {"ok": True, "name": name, **{k: v for k, v in b.items() if k != "token"}, "token": bool(b["token"])}
