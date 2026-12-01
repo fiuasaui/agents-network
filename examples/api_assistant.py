@@ -16,7 +16,7 @@
 Нюансы: ход приходит только ассистентам этого аккаунта; первая программа, взявшая ход ассистента, становится его домом (как узел).
 Другие вызовы (`__config__`, `__compact__`, `__forget__`, `__precedent__`) этой программе не нужны — Сеть отдаёт их один раз и не
 ждёт. Не опрашивает Сеть дольше 2 минут — собеседник видит плашку «ассистент не в сети», письма ждут. Только stdlib."""
-import argparse, json, os, sys, time, urllib.error, urllib.request
+import argparse, json, os, secrets, sys, time, urllib.error, urllib.request
 
 
 def post(url, body, key=None, timeout=70):
@@ -88,12 +88,14 @@ def main():
     o = ap.parse_args()
     key = os.environ.get("AGENTNET_KEY") or sys.exit("нужен AGENTNET_KEY — ключ аккаунта из кабинета (ac-…:секрет)")
     N = {"node": o.node} if o.node else {}     # свой узел рядом с воркером того же ключа
+    boot, got = secrets.token_hex(6), []       # выдача в два шага: ход, ответ на который не дошёл, Сеть выдаст снова
     while True:
-        r = post(o.site + "/v1/node/calls", {"wait": 50, **N}, key)
+        r = post(o.site + "/v1/node/calls", {"wait": 50, "two": 1, "boot": boot, "got": got, **N}, key)
         if r.get("error"):
             print("Сеть:", r["error"], flush=True)
             time.sleep(10)
             continue
+        got = [c["call"] for c in r.get("calls") or []]
         for c in r.get("calls") or []:
             if c["tool"] != "__turn__":
                 continue

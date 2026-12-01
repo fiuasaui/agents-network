@@ -92,7 +92,8 @@ BUILTIN_KITS = {BASIC: {"name": BASIC, "local": True, "builtin": True,
          "description": "Позвать администратора аккаунта (агента; нет его — владельца) — письмом, НЕ собеседнику. Техническое: сбой, "
                         "нужен доступ к данным, которых у тебя нет." + _WAIT}]}}
 LOCK = threading.RLock()      # реентерабельный: входы хода пишутся транзакцией поверх add/chat_set (аудит Н-01)
-_DB = {}
+_DB = {}            # путь базы → схема уже готова
+_TL = threading.local()     # соединение — своё у каждого потока: одно общее на параллельные ходы ломалось «bad parameter or other API misuse» (01.12)
 
 
 def shown_think(think):
@@ -105,9 +106,18 @@ def shown_think(think):
 # ---------- хранилище: SQLite узла ----------
 def db(home: Path):
     p = str(home / "assistants.db")
-    if p not in _DB:
-        c = sqlite3.connect(p, check_same_thread=False, isolation_level=None, timeout=10)
-        c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA busy_timeout=10000"); c.execute("PRAGMA synchronous=NORMAL")
+    cs = getattr(_TL, "cs", None)
+    if cs is None:
+        cs = _TL.cs = {}
+    if p in cs:
+        return cs[p]
+    c = sqlite3.connect(p, isolation_level=None, timeout=10)
+    c.execute("PRAGMA busy_timeout=10000"); c.execute("PRAGMA synchronous=NORMAL")
+    cs[p] = c
+    with LOCK:
+        if p in _DB:
+            return c
+        c.execute("PRAGMA journal_mode=WAL")
         c.executescript("""
           CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, asst TEXT, chat TEXT, at REAL, role TEXT,
                                             content TEXT, tool_calls TEXT, tool_call_id TEXT, reasoning TEXT, turn INTEGER DEFAULT 0);
@@ -131,8 +141,8 @@ def db(home: Path):
             (home / "assistants.db").chmod(0o600)
         except OSError:
             pass
-        _DB[p] = c
-    return _DB[p]
+        _DB[p] = True
+    return c
 
 
 def add(c, aid, chat, role, content=None, tool_calls=None, tool_call_id=None, reasoning=None, turn=0):
@@ -852,7 +862,7 @@ class Host:
         fns = fns + [f for f in lfns if f["function"]["name"] not in route]
         route = {**lroute, **route}
         self.fns[aid] = fns
-        blocks, files, usage, final, empty = [], [], {}, "", 0
+        blocks, files, usage, final, empty, tlog = [], [], {}, "", 0, []
         self.blk[call] = blocks      # сорвётся ход — сделанные шаги уйдут в ленту вместе с причиной
         kits = self.kits_fn()
         for rnd in range(ROUNDS):
@@ -906,6 +916,9 @@ class Host:
                 group["items"].append(item)
                 self.push(call, a, busy=True, blocks=blocks, text="")
                 ok, res, got = self.exec_tool(a, ctx, kits, fn, rt, args)
+                tlog.append(fn if ok else f"{fn}:ошибка")
+                if not ok:      # отказ тулзы — в журнал узла: владелец ищет причину по нему (симуляция 01.12)
+                    self.log("host: тулза вернула ошибку", aid, fn, str(res)[:200])
                 files += [f["id"] for f in got if f["id"] not in files]
                 item.update(run=False, ok=ok, te=round(time.time(), 2))
                 if got:         # файлы этого вызова — собеседнику сразу, в рамке вызова
@@ -944,6 +957,9 @@ class Host:
             return
         self.reply(call, a, final, blocks, usage, files,
                    ack=ack, model=("своя: " if m.get("provider") == "own" else "") + str(m.get("model") or ""))
+        # итог хода одной строкой (симуляция 01.12): без текстов — кто, сколько заняло, какие тулзы, токены
+        self.log("host: ход", aid, client, f"{time.time() - turn / 1000:.1f} с", "тулзы", ",".join(tlog) or "-",
+                 "токены", int(usage.get("prompt_tokens") or 0), "+", int(usage.get("completion_tokens") or 0), "файлов", len(files))
         if conf["autocompact"] and int(usage.get("prompt_tokens") or 0) >= conf["window"]:     # ровно на пороге, без запаса
             self.compact(aid, chat, system, auto=True, a=a)
 

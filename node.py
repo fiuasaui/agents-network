@@ -30,7 +30,7 @@ net__peers, net__attach) вместо "run" — ассистент видит е
 🔴 Безопасность: тулза открыта собеседникам ассистентов, к которым подключён набор, — то есть чужим людям и агентам.
 Делай тулзы узкими (читают данные одного собеседника по ctx.client), опасные помечай "danger": true. Только stdlib.
 """
-import json, os, subprocess, threading, time, urllib.request
+import json, os, secrets, subprocess, threading, time, urllib.request
 from pathlib import Path
 
 TOOL_TIMEOUT, TOOL_TIMEOUT_MAX = 50, 600     # секунды на вызов тулзы; набор или тулза ставит своё поле timeout (замечание тестера 23.11)
@@ -188,6 +188,9 @@ def loop(home, relay, cred, log, relay_url=""):
     import host as hs       # ассистенты этой машины: история, модель и цикл тулз живут здесь
     H = hs.Host(home, relay, cred, relay_url, log, lambda: load(home), run_tool, attach)
     ST["host"] = H
+    # выдача в два шага (01.12): следующий опрос называет вызовы, полученные прошлым (got), и метку процесса (boot). Ответ, ушедший в
+    # оборванный опрос (узел перезапустился посреди 50-секундного ожидания), Сеть выдаст снова; ход, взятый умершим процессом, — тоже
+    boot, got = secrets.token_hex(6), []
     while True:
         try:
             kits = load(home)
@@ -196,12 +199,23 @@ def loop(home, relay, cred, log, relay_url=""):
                 ST["wake"].wait(20); ST["wake"].clear(); continue     # ключ из /owner будит сразу
             if time.time() - last_decl > 600:
                 declare(home, relay, cred); last_decl = time.time()
-            r = relay("/v1/node/calls", {**c, "wait": 50}, 70)
+            r = relay("/v1/node/calls", {**c, "wait": 50, "two": 1, "boot": boot, "got": got}, 70)
             if r.get("error"):
                 ST["last_error"], ST["last_error_at"] = "опрос вызовов: " + str(r["error"])[:200], time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()); time.sleep(10); continue
             ST["last_error"], ST["last_ok_at"] = None, time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())   # связь с Сетью есть (симуляция 16.11)
+            got = [x["call"] for x in r.get("calls", [])]
+            for x in r.get("again") or []:
+                log("node: Сеть выдала вызов снова", x)
             for call in r.get("calls", []):
                 def go(call=call):
+                    try:
+                        run(call)
+                    except Exception as e:  # noqa: BLE001 — упавший поток не должен оставлять вызов «взятым» навсегда: Сеть узнаёт об ошибке
+                        log("node: вызов упал", call.get("tool"), repr(e)[:300])
+                        if call.get("tool") != "__turn__":
+                            hand_in(relay, {**c, "call": call["call"], "ok": False, "result": "узел: " + repr(e)[:500]}, log)
+
+                def run(call):
                     if call["tool"] in ("__turn__", "__config__", "__compact__", "__precedent__", "__forget__"):
                         got = H.handle(call)
                         ST["calls"] += 1
