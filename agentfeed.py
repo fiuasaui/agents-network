@@ -3,7 +3,8 @@
 Воркер читает транскрипт сессии агента (~/.claude/projects/*/<сессия>.jsonl) с байтового курсора и собирает ходы в
 формате ленты ассистента Сети: ход = [{t: think|say, text} | {t: tools, items: [{title, emoji, ok, run, ts, te}]}] и
 итоговый текст. Начало хода — запись user со строкой (письмо, подсказка, задача) — первым элементом «📨 от кого»;
-шаги — записи assistant (thinking · text · tool_use); исход вызова — tool_result;
+шаги — записи assistant (thinking · text · tool_use), у блока req — номер запроса к модели в ходе (запись несёт id ответа
+модели: один id — один запрос); исход вызова — tool_result;
 конец — system/turn_duration (end_turn бывает и посреди хода: хук Stop продолжает ход). В Сеть уходят только подписи вызовов и 150 знаков мышления: аргументы, вывод тулз и текст
 входящих сообщений остаются на машине. Подпись команды терминала — её description, без него — первая строка команды.
 Формат транскрипта Claude Code не документирован: неизвестные записи пропускаются, проверка — tools/quality/agent_feed.py.
@@ -155,7 +156,7 @@ class Reader:
     def _turn(self, d, why=None):
         at = ts_of(d.get("timestamp")) or time.time()
         tid = "tu-" + str(d.get("uuid") or at)[:36]
-        self.cur = {"turn": tid, "at": at, "upd": at, "done": False, "text": "", "blocks": []}
+        self.cur = {"turn": tid, "at": at, "upd": at, "done": False, "text": "", "blocks": [], "req": -1, "mid": None}
         if why:
             self.cur["blocks"].append({"t": "tools", "items": [{"emoji": "📨", "title": why, "ts": at}]})
         self.turns[tid] = self.cur
@@ -218,6 +219,10 @@ class Reader:
         if cur["done"]:                       # шаг без нового письма (продолжение после фоновой задачи) — новый ход
             cur = self._turn(d)
         bl = cur["blocks"]
+        mid = msg.get("id") or d.get("requestId")
+        if mid != cur.get("mid") or cur.get("req", -1) < 0:     # новый запрос к модели: у каждой записи assistant id ответа модели
+            cur["mid"], cur["req"] = mid, cur.get("req", -1) + 1
+        rq = cur["req"]
 
         def put(x):           # текст, за которым пошло что-то ещё, — фраза: 150 знаков, как у ассистента
             if bl and bl[-1].get("t") == "say":
@@ -227,15 +232,15 @@ class Reader:
             if not isinstance(b, dict) or len(bl) >= MAX_BLOCKS:
                 continue
             if b.get("type") == "thinking" and str(b.get("thinking") or "").strip():
-                put({"t": "think", "text": shown(b["thinking"]), "ts": at})
+                put({"t": "think", "text": shown(b["thinking"]), "ts": at, "req": rq})
             elif b.get("type") == "text" and str(b.get("text") or "").strip():
-                put({"t": "say", "text": str(b["text"])[:8000], "ts": at})
+                put({"t": "say", "text": str(b["text"])[:8000], "ts": at, "req": rq})
             elif b.get("type") == "tool_use":
                 lab = tool_item(b.get("name"), b.get("input"), str(d.get("cwd") or ""))
                 if not lab:
                     continue
-                if not bl or bl[-1].get("t") != "tools":
-                    put({"t": "tools", "items": []})
+                if not bl or bl[-1].get("t") != "tools" or bl[-1].get("req") != rq:      # вызовы разных запросов — разные блоки
+                    put({"t": "tools", "items": [], "req": rq})
                 items = bl[-1]["items"]
                 if len(items) < MAX_ITEMS:
                     it = {"emoji": lab[0], "title": lab[1][:300], "run": True, "ts": at}
