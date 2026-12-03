@@ -1658,7 +1658,7 @@ def handler():
                         return self._out(br.save(HOME, q, asst_id))
                     parts = p.split("/")
                     if len(parts) != 4:
-                        raise LookupError("путь моста: /bridge/<имя>/message | event | import")
+                        raise LookupError("путь моста: /bridge/<имя>/message | event | import | delete")
                     return self._out(br.inbound(HOME, parts[2], parts[3], q, relay, owner_cred))
                 if p == "/owner":    # ключ человека из кабинета сайта — это и есть его шаг «подключить к сети»
                     if q.get("owner") and q.get("owner_secret"):

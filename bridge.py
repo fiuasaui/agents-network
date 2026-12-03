@@ -157,7 +157,7 @@ def _take_retry(home: Path, q: list, pend: Path) -> list:
 
 
 def inbound(home: Path, name, kind, q, relay, owner_cred):
-    """Сервис → Сеть: message | event | import."""
+    """Сервис → Сеть: message | event | import | delete."""
     b = load(home, name)
     if not b:
         raise LookupError(f"нет моста {name}: заведи POST /bridge {{name, assistant, webhook}}")
@@ -171,8 +171,10 @@ def inbound(home: Path, name, kind, q, relay, owner_cred):
         body.update(event=q.get("event") or {"text": q.get("text")}, **({"wake": True} if q.get("wake") else {}))
     elif kind == "import":
         body.update(msgs=q.get("msgs"))
+    elif kind == "delete":      # /clear в сервисе: стереть переписку и память ассистента с этим пользователем, его карточка остаётся
+        return relay("/v1/stub/delete", {**body, "clear": True}, 60)
     else:
-        raise LookupError("путь моста: message, event или import")
+        raise LookupError("путь моста: message, event, import или delete")
     if q.get("thread"):
         body["thread"] = q["thread"]
     if q.get("id") and kind == "message":
