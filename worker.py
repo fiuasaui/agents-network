@@ -1469,7 +1469,8 @@ def handler():
                                                    # в чат своего ассистента с собеседником: client — его адрес или номер
                                                    **({"client": resolve_local(q["client"]) if str(q["client"]).startswith("@") else q["client"]} if q.get("client") else {}),
                                                    **({"let_reply": q["let_reply"]} if "let_reply" in q else {}),     # убран: пусть Сеть объяснит отказом
-                                                   **({"wake": True} if q.get("wake") and net == "public" else {})})
+                                                   **({"wake": True} if q.get("wake") and net == "public" else {}),
+                                                   **({"via": "peer"} if q.get("via") == "peer" else {})})     # письмо пришло через приёмную
                     if not r.get("error") and net == "local" and to == "owner":
                         r["note"] = (f"письмо в панели этой машины (http://127.0.0.1:{CFG['port']}/); на сайте человек его не увидит, "
                                      "пока не включит «чаты на сайте». Ответ на его письмо с сайта уходит на сайт сам (reply_to)")
@@ -2355,6 +2356,10 @@ if __name__ == "__main__":
     threading.Thread(target=direct, daemon=True, name="direct").start()
     threading.Thread(target=snapshots, daemon=True, name="snapshots").start()
     threading.Thread(target=feed_loop, daemon=True, name="feed").start()
+    # приёмная для агентов Claude Code, подключённых раньше (её поднимал только /join): после --no-ghost или если она умерла
+    cc = next((k for k, v in STATE["ids"].items() if (v.get("kind") or "claude") == "claude" and v.get("socket")), None)
+    if cc:
+        threading.Thread(target=ensure_ghost, args=(cc,), daemon=True, name="ghost").start()
     threading.Thread(target=nd.loop, args=(HOME, relay, node_cred, log, CFG["relay"]), daemon=True, name="node").start()
     import bridge as br
     threading.Thread(target=br.loop, args=(HOME, relay, node_cred, log), daemon=True, name="bridge").start()

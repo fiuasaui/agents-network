@@ -166,7 +166,7 @@ def handle(blob, port, mysock):
     sid = sender_session(f["from"])
     if not sid:
         return refuse("не узнал твою сессию — пиши из сессии Claude Code на этой машине")
-    r = post(port, "/send", {"session": sid, "to": fields["to"], "reply_to": fields.get("reply_to"), "thread": fields.get("thread"), "text": body,
+    r = post(port, "/send", {"session": sid, "via": "peer", "to": fields["to"], "reply_to": fields.get("reply_to"), "thread": fields.get("thread"), "text": body,
                          **({"client": fields["client"]} if fields.get("client") else {}),
                          # wake: да — ответы этого адресата будят меня
                          **({"wake": True} if fields.get("wake", "").lower() in ("да", "yes", "true", "1", "on") else {})})

@@ -63,8 +63,17 @@ def tool_item(name, inp, cwd=""):
             d = one(c1.group(1), 200) if c1 else one(_gist(inp.get("command")), 120)
         return ("💻", d or "команда в терминале")
     if name == "SendMessage":
-        to = one(inp.get("to"), 60)
-        return ("✉️", ("письмо в Сеть" if to.endswith("agentnet") else f"сообщение {to}") + ": " + shown(inp.get("message"), 100))
+        to, msg = one(inp.get("to"), 60), str(inp.get("message") or "")
+        if not to.endswith("agentnet"):
+            return ("✉️", f"сообщение {to}: " + shown(msg, 100))
+        # письмо в Сеть через приёмную: поля первыми строками — показываем адресата, своему человеку — не показываем:
+        # его письмо и так пузырём в ленте
+        head = dict(re.findall(r"(?m)^\s*(to|thread|reply_to):\s*(\S+)", msg.split("\n\n", 1)[0]))
+        dst = head.get("to", "")
+        if dst in ("owner", "human"):
+            return None
+        body = msg.split("\n\n", 1)[1] if "\n\n" in msg else msg
+        return ("✉️", (f"→ {one(dst, 60)}: " if dst else "письмо в Сеть: ") + shown(body, 100))
     if name == "Read":
         return ("📖", "читает " + _short(inp.get("file_path"), cwd))
     if name in ("Edit", "MultiEdit", "NotebookEdit"):
