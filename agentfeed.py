@@ -50,6 +50,30 @@ def _short(p, cwd):
     return p if len(p) <= 70 else "…" + p[-68:]
 
 
+SEND_RE = re.compile(r"(?:agentsnetwork\.online|127\.0\.0\.1:\d+|localhost:\d+)(?:/v1)?/send\b")
+
+
+def api_letter(cmd):
+    """Команда терминала — запрос отправки письма в Сеть (curl на /v1/send сайта или /send воркера)? Тогда письмом, как через
+    пира: адресат и начало текста из тела запроса. None — не отправка; () — письмо своему человеку, его видно пузырём."""
+    c = str(cmd or "")
+    if not SEND_RE.search(c):
+        return None
+    to = re.search(r'\\?"to\\?"\s*:\s*\\?"([^"\\]{1,120})', c)
+    tx = re.search(r'\\?"text\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"]){0,600})', c)
+    if not to:              # без адресата — не письмо Сети (у чужих служб на localhost тоже бывает /send)
+        return None
+    dst = to.group(1)
+    if dst in ("owner", "human"):
+        return ()
+    body = tx.group(1) if tx else ""
+    try:
+        body = json.loads(f'"{body}"') if "\\" in body else body
+    except ValueError:
+        body = body.replace("\\n", " ")
+    return ("✉️", f"→ {dst}: " + shown(body, 100), {"dir": "out", "peer": dst, "text": shown(body, 150), "via": "api"})
+
+
 def tool_item(name, inp, cwd=""):
     """Подпись вызова: (значок, текст) или None — служебный вызов в ленту не идёт."""
     inp = inp if isinstance(inp, dict) else {}
@@ -57,6 +81,9 @@ def tool_item(name, inp, cwd=""):
     if name in QUIET:
         return None
     if name in ("Bash", "PowerShell"):
+        lt = api_letter(inp.get("command"))
+        if lt is not None:
+            return lt or None
         d = one(inp.get("description"), 200)
         if not d:
             c1 = re.match(r"\s*#\s*(\S.*)", str(inp.get("command") or ""))
@@ -73,7 +100,8 @@ def tool_item(name, inp, cwd=""):
         if dst in ("owner", "human"):
             return None
         body = msg.split("\n\n", 1)[1] if "\n\n" in msg else msg
-        return ("✉️", (f"→ {one(dst, 60)}: " if dst else "письмо в Сеть: ") + shown(body, 100))
+        return ("✉️", (f"→ {one(dst, 60)}: " if dst else "письмо в Сеть: ") + shown(body, 100),
+                {"dir": "out", "peer": dst[:120], "text": shown(body, 150)})
     if name == "Read":
         return ("📖", "читает " + _short(inp.get("file_path"), cwd))
     if name in ("Edit", "MultiEdit", "NotebookEdit"):
@@ -102,6 +130,18 @@ def tool_item(name, inp, cwd=""):
 SKIP_PROMPT = ("This session is being continued", "<command-name>", "<local-command", "[Image", "(Re-invocation of /")
 
 
+def letter_in(d):
+    """Повод хода — письмо из Сети? {dir: in, mid}: по номеру Сеть сама подставит отправителя и начало текста;
+    текст письма с машины не уходит."""
+    c = (d.get("message") or {}).get("content")
+    txt = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text") if isinstance(c, list) else ""
+    m = re.search(r"⟦письмо (m-[0-9a-f]{6,20})⟧", txt)
+    if not m:
+        return None
+    fr = re.search(r"(?m)^- от: [^\n]*?\(((?:hu|an|as|st|ac|vx|vs)-[\w-]{3,40})\)", txt)
+    return {"dir": "in", "mid": m.group(1), **({"peer": fr.group(1)} if fr else {})}
+
+
 def trigger(d):
     """Чем начался ход — подпись без текста письма: только от кого. None — запись не начинает ход (служебная вставка)."""
     o = d.get("origin") or {}
@@ -112,7 +152,7 @@ def trigger(d):
     if o.get("kind") == "peer":
         m = re.search(r'from-name="([^"]{1,80})"', txt)
         nm = m.group(1) if m else str(o.get("name") or o.get("from") or "")
-        if str(o.get("from") or "").startswith("agentnet:") or nm.startswith("agentnet ·"):
+        if str(o.get("from") or "").startswith("agentnet:") or nm.startswith("agentnet ·") or nm == "agentnet":
             who = nm.split("·", 1)[1].strip() if "·" in nm else ""
             return "письмо из Сети" + (f" · {who}" if who else "")
         return "сообщение от " + (nm or "агента")[:60]
@@ -131,6 +171,7 @@ class Reader:
         self.turns = {}          # ход → {turn, at, upd, done, text, blocks}
         self.cur = None          # текущий ход
         self.calls = {}          # id вызова → (ход, пункт)
+        self.gen = None          # с какого момента модель генерирует следующий блок: запрос к модели или прошлый блок ответа
 
     def read(self):
         """Дочитать файл с курсора; вернуть ходы, которые изменились. Недописанная последняя строка ждёт следующего раза."""
@@ -167,7 +208,8 @@ class Reader:
         tid = "tu-" + str(d.get("uuid") or at)[:36]
         self.cur = {"turn": tid, "at": at, "upd": at, "done": False, "text": "", "blocks": [], "req": -1, "mid": None}
         if why:
-            self.cur["blocks"].append({"t": "tools", "items": [{"emoji": "📨", "title": why, "ts": at}]})
+            lt = letter_in(d)
+            self.cur["blocks"].append({"t": "tools", "items": [{"emoji": "📨", "title": why, "ts": at, **({"letter": lt} if lt else {})}]})
         self.turns[tid] = self.cur
         for k in [k for k, v in self.turns.items() if v["at"] < at - 2 * 86400]:
             self.turns.pop(k, None)
@@ -194,6 +236,10 @@ class Reader:
             return None
         msg = d.get("message") or {}
         c = msg.get("content")
+        if typ == "api-request":         # запрос к модели основной сессии: отсюда считается генерация первого блока ответа
+            if d.get("querySource") in (None, "repl_main_thread"):
+                self.gen = at
+            return None
         if typ == "user":
             if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
                 hit = None
@@ -210,7 +256,8 @@ class Reader:
             why = trigger(d)
             if not why:
                 return None
-            it = {"emoji": "📨", "title": why, "ts": at}
+            lt = letter_in(d)
+            it = {"emoji": "📨", "title": why, "ts": at, **({"letter": lt} if lt else {})}
             if self.cur and not self.cur["done"]:      # пришло посреди хода — элементом в этот ход
                 bl = self.cur["blocks"]
                 if bl and bl[-1].get("t") == "tools":
@@ -232,6 +279,7 @@ class Reader:
         if mid != cur.get("mid") or cur.get("req", -1) < 0:     # новый запрос к модели: у каждой записи assistant id ответа модели
             cur["mid"], cur["req"] = mid, cur.get("req", -1) + 1
         rq = cur["req"]
+        g0, self.gen = self.gen, at       # блок ответа пишется в журнал по КОНЦУ своей генерации
 
         def put(x):           # текст, за которым пошло что-то ещё, — фраза: 150 знаков, как у ассистента
             if bl and bl[-1].get("t") == "say":
@@ -252,7 +300,8 @@ class Reader:
                     put({"t": "tools", "items": [], "req": rq})
                 items = bl[-1]["items"]
                 if len(items) < MAX_ITEMS:
-                    it = {"emoji": lab[0], "title": lab[1][:300], "run": True, "ts": at}
+                    it = {"emoji": lab[0], "title": lab[1][:300], "run": True, "ts": at, **({"letter": lab[2]} if len(lab) > 2 else {}),
+                          **({"tg": g0} if g0 and at and 0 <= at - g0 < 3600 else {})}
                     items.append(it)
                     if b.get("id"):
                         self.calls[b["id"]] = (cur["turn"], it)
