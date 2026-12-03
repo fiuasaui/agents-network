@@ -1748,7 +1748,7 @@ def handler():
                     lcred(s)
                     return self._out(tick_set(s, STATE["ids"][s], q))
                 if p == "/unread":    # сводка почты: чаты с непрочитанными (будит ли), просьбы ко мне, мои просьбы, одобрения
-                    return self._out(relay("/v1/unread", cred(q.get("session"))))
+                    return self._out(relay("/v1/unread", {**cred(q.get("session")), **({"brief": True} if q.get("brief") else {})}))
                 if p == "/inbox":     # проверить почту: письма, которые не будили (будящие воркер уже доставил), — и отметить прочитанными
                     s = str(q.get("session") or "")
                     c = cred(s)

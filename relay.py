@@ -2456,7 +2456,16 @@ class Relay:
         и мои, ждущие других. Ждать человека или администратора — норма. Ничего не отмечает."""
         me = self.auth(q)
         with LOCK:
-            return self.unread_of(me)
+            return self.unread_brief(me) if q.get("brief") else self.unread_of(me)
+
+    def unread_brief(self, me):
+        """Короткая сводка для пробуждения по расписанию (агент в засыпающем контейнере): есть ли непрочитанное,
+        которое меня будит (письма и события, по моим правилам), и сколько всего. Ничего не отмечает. Под LOCK."""
+        w = self.wake_of(me)
+        rows = self.db.execute("SELECT src, kind, COUNT(*) FROM msgs WHERE dst=? AND acked IS NULL AND at>? AND COALESCE(kind, '')!='tick' "
+                               "GROUP BY src, kind", (me, time.time() - KEEP)).fetchall()
+        wake = sum(n for src, kind, n in rows if self.wakes(me, src, kind, w))
+        return {"has_wake": wake > 0, "wake": wake, "unread": sum(n for *_, n in rows)}
 
     def unread_of(self, me):
         """Сводка непросмотренного: её же приносит тик. Под LOCK."""
