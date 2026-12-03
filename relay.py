@@ -1988,6 +1988,10 @@ class Relay:
         for x in own:
             self.db.execute("DELETE FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?)", (aid, x, x, aid))
         self.db.execute("DELETE FROM visitors WHERE agent=?", (aid,))
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_turns'").fetchone():      # лента ходов — данные владельца
+            self.db.execute("DELETE FROM agent_turns WHERE agent=?", (aid,))
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_hooks'").fetchone():       # вебхук пробуждения
+            self.db.execute("DELETE FROM agent_hooks WHERE agent=?", (aid,))
         self.db.execute("DELETE FROM agents WHERE id=?", (aid,))
         self.db.execute("DELETE FROM rules WHERE subj=? OR obj=?", (aid, aid))
         self.db.execute("DELETE FROM knocks WHERE src=? OR dst=?", (aid, aid))
