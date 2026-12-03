@@ -976,6 +976,27 @@ class Host:
             chat_set(c, aid, chat, **upd)
         return hints
 
+    def resume(self, c, aid, chat, turn):
+        """Повторный ход без новых входов: недоигран ли прошлый? Процесс узла умер посреди хода (автообновление, перезапуск) —
+        письмо собеседника уже в истории, ответа нет, и Сеть выдаёт ход снова (два шага выдачи). Признак — история кончается
+        не ответом модели: письмом, результатом тулзы, вызовом без результата. Вызовам без результата дописываем результат
+        «узел перезапустился» (иначе модель откажет на висящем tool_call) и событие — модель знает, что ход прерывался."""
+        rows = c.execute("SELECT role, content, tool_calls FROM items WHERE asst=? AND chat=? AND role<>'system' ORDER BY id DESC LIMIT 1",
+                         (aid, chat)).fetchall()
+        if not rows or (rows[0][0] == "assistant" and not rows[0][2]):
+            return False        # пусто или ход кончился ответом — повтор лишний
+        last_calls = c.execute("SELECT id, tool_calls FROM items WHERE asst=? AND chat=? AND role='assistant' AND tool_calls IS NOT NULL "
+                               "ORDER BY id DESC LIMIT 1", (aid, chat)).fetchone()
+        if last_calls:
+            have = {r[0] for r in c.execute("SELECT tool_call_id FROM items WHERE asst=? AND chat=? AND id>? AND role='tool'", (aid, chat, last_calls[0]))}
+            for tc in json.loads(last_calls[1]) or []:
+                if tc.get("id") and tc["id"] not in have:
+                    add(c, aid, chat, "tool", "узел перезапустился посреди этого вызова — результата нет; нужен — вызови снова", tool_call_id=tc["id"], turn=turn)
+        add(c, aid, chat, "user", time.strftime("[%d.%m %H:%M UTC] ", time.gmtime()) + "[событие Сети — собеседник его не видит] Узел перезапустился "
+            "посреди твоего хода. Продолжи ход с того места, где он прервался, и ответь собеседнику.", turn=turn)
+        self.log("host: ход продолжен после перезапуска", aid, chat)
+        return True
+
     def turn(self, call, a, ctx):
         aid, client = a["assistant"]["id"], a["client"]["id"]
         chat = self.chat_key(client, a.get("thread"))
@@ -995,7 +1016,9 @@ class Host:
             raise RuntimeError("Сеть не отдала письма хода: " + str(first["error"])[:200])
         ack = first.get("upto")
         inputs = self.fresh(c, aid, chat, first)
-        if not inputs:          # нового нет (ход уже отвечен или пакет уже в истории) — сдаём пустой
+        if not inputs and self.resume(c, aid, chat, turn):
+            pass                # ход оборвал перезапуск узла: письмо уже в истории, ответа нет — доигрываем (llm-api 03.12)
+        elif not inputs:        # нового нет (ход уже отвечен или пакет уже в истории) — сдаём пустой
             if ack:
                 self.inputs_to_items(c, aid, chat, [], turn, ack)
             self.reply(call, a, "", [], None, skip=True, ack=ack)
