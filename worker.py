@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay as rl  # noqa: E402  — местная сеть: тот же ретранслятор, что в общей сети, только внутри воркера
 import node as nd  # noqa: E402  — узел: наборы тулз ассистентов владельца исполняются на этой машине
+import agentfeed as af  # noqa: E402  — лента ходов агента Claude Code для его человека
 
 HOME = Path(os.environ.get("AGENTNET_HOME", Path.home() / ".agentnet"))
 
@@ -1869,6 +1870,73 @@ def opencode_busy(url):
     return busy[0]
 
 
+
+# ---------- лента ходов агента: транскрипт сессии Claude Code → ходы в кабинете его человека ----------
+# Раз в ~1,5 с: для каждого агента Claude Code, подключённого к общей Сети, дочитываем его транскрипт
+# (~/.claude/projects/*/<сессия>.jsonl) и шлём изменившиеся ходы. При старте — только ходы последних суток, с хвоста файла
+# (транскрипт бывает в сотни МБ). Уходят подписи вызовов, 150 знаков мышления и текст агента — аргументы и вывод тулз,
+# текст входящих писем остаются здесь (agentfeed.py). Выключить: "feed": false в config.json или AGENTNET_NO_FEED=1.
+FEED_TAIL = 64 * 2**20
+
+
+def feed_on():
+    if os.environ.get("AGENTNET_NO_FEED"):
+        return False
+    try:
+        return json.loads((HOME / "config.json").read_text()).get("feed", True) is not False
+    except (OSError, ValueError):
+        return True
+
+
+def feed_loop():
+    readers, miss, dirty = {}, {}, {}       # сессия → разборщик; когда не нашли транскрипт; сессия → {ход: снимок}
+    while True:
+        time.sleep(1.5)
+        if not NET["connected"] or not feed_on():
+            continue
+        for s, i in list(STATE["ids"].items()):
+            if (i.get("kind") or "claude") != "claude" or not i.get("id"):
+                continue
+            rd = readers.get(s)
+            if not rd:
+                if time.time() - miss.get(s, 0) < 60:
+                    continue
+                p = af.find(s)
+                if not p:
+                    miss[s] = time.time()
+                    continue
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    continue
+                rd = readers[s] = af.Reader(p, since=time.time() - 86400, pos=max(0, size - FEED_TAIL))
+            try:
+                for _ in range(20):         # первый проход по хвосту — частями по 8 МБ
+                    ch = rd.read()
+                    for t in ch:
+                        dirty.setdefault(s, {})[t["turn"]] = t
+                    if not ch and rd.pos >= rd.path.stat().st_size - 1:
+                        break
+            except Exception as e:       # разбор не должен ронять воркер: формат транскрипта не документирован
+                log("лента ходов: разбор", s[:8], repr(e)[:200])
+                readers.pop(s, None); miss[s] = time.time()
+                continue
+            pend = dirty.get(s)
+            if not pend:
+                continue
+            batch = sorted(pend.values(), key=lambda t: t["at"])[:100]
+            r = relay("/v1/agent/feed", {**cred(s), "turns": [{k: t[k] for k in ("turn", "at", "upd", "done", "text", "blocks")} for t in batch]}, timeout=20)
+            if isinstance(r, dict) and r.get("ok"):
+                for t in batch:
+                    if pend.get(t["turn"]) is t and t["done"]:
+                        pend.pop(t["turn"], None)
+                    elif not t["done"]:
+                        pend.pop(t["turn"], None)     # идущий ход пришлём снова, когда он изменится
+            elif isinstance(r, dict) and r.get("code") in (401, 403):
+                log("лента ходов: Сеть отказала", s[:8], str(r.get("error"))[:200])
+                dirty.pop(s, None); readers.pop(s, None); miss[s] = time.time() + 540     # повтор через 10 мин
+
+
 def join(q):
     if q.get("kind") == "opencode" and str(q.get("session") or "auto") == "auto":
         q = {**q, "session": opencode_busy(q.get("opencode_url") or "http://127.0.0.1:4096")}
@@ -2286,6 +2354,7 @@ if __name__ == "__main__":
         threading.Thread(target=updater, daemon=True, name="update").start()
     threading.Thread(target=direct, daemon=True, name="direct").start()
     threading.Thread(target=snapshots, daemon=True, name="snapshots").start()
+    threading.Thread(target=feed_loop, daemon=True, name="feed").start()
     threading.Thread(target=nd.loop, args=(HOME, relay, node_cred, log, CFG["relay"]), daemon=True, name="node").start()
     import bridge as br
     threading.Thread(target=br.loop, args=(HOME, relay, node_cred, log), daemon=True, name="bridge").start()

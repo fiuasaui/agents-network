@@ -6,7 +6,7 @@
 Сеть хранит только ленту чата; промпт, модель и история — у владельца.
 
 Настройка ассистента на узле — ~/.agentnet/assistants/<as-id>.json:
-  {"prompt": "…", "model": {"provider": "network", "model": "gpt-6.2-sol"}   — модель шлюза Сети, узел зовёт её через Сеть
+  {"prompt": "…", "model": {"provider": "network", "model": "gpt-6-luna"}   — модель шлюза Сети, узел зовёт её через Сеть
               или {"provider": "own", "url": "…/v1/chat/completions", "key": "…", "model": "…"} — своя, ключ с машины не уходит
    "window": 200000, "autocompact": true}
 История только дописывается: вызов тулзы и её результат остаются как были. Когда окно хода (prompt_tokens из usage)
@@ -78,7 +78,7 @@ TIME_HEAD = "[время письма: "                   # время пись
 TRANSFER_NOTE = ("[Сеть: история выше перенесена из прежнего сервиса. Тулзы в ней могли называться и работать иначе — опирайся только "
                  "на тулзы, которые есть у тебя сейчас, и не повторяй вызовы из этой истории вслепую.]")
 _URLC = {}
-DEF_MODEL = {"provider": "network", "model": "gpt-6.2-sol"}
+DEF_MODEL = {"provider": "network", "model": "gpt-6-luna"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")    # усилие мышления → reasoning_effort в запросе модели; нет поля — решает шлюз
 BASIC = "basic"
 _WAIT = (" Письмо уходит из этого чата; ответ придёт сюда же «сообщением от …» — собеседник его не видит. Скажи собеседнику, что "
@@ -897,7 +897,8 @@ class Host:
             return llm_stream(m["url"], {"Authorization": "Bearer " + str(m.get("key") or "")}, body, on_delta)
         c = self.cred() or {}
         return llm_stream(self.relay_url + "/v1/node/llm", {"X-Owner": c.get("owner", ""), "X-Owner-Secret": c.get("owner_secret", ""),
-                                                             "X-Assistant": a["assistant"]["id"]}, body, on_delta)
+                                                             "X-Assistant": a["assistant"]["id"],
+                                                             "X-Agentnet-Client": str((a.get("client") or {}).get("id") or "")}, body, on_delta)
 
     # ---------- ход ----------
     @staticmethod

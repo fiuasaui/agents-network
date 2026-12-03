@@ -384,6 +384,7 @@ async function openChat(id) {
   CH.inv = asAsst() && lsGet(invKey()) === true;     // режим «Инвертировать» помнится на чат ассистента
   CH.asPause = null; pausePaint();
   if (c && c.assistant && window.SVF && !CH.as) { $('conv').classList.add('asvc'); await window.SVF.open($('msgs'), c.addr); }    // ассистент — лента ассистента afeed.js
+  else if (c && !c.assistant && !c.peer && !CH.as && window.SVF && window.SVF.openAgent && await window.SVF.openAgent($('msgs'), id)) $('conv').classList.add('asvc');     // свой агент на Claude Code — лента его ходов
   else { if (window.SVF) window.SVF.close(); $('conv').classList.remove('asvc'); CH.loading = true; try { await pullThread(true); } finally { CH.loading = false; } }
   if (window.matchMedia('(min-width: 761px)').matches) $('ctext').focus({ preventScroll: true });
 }
@@ -637,6 +638,9 @@ function appendMsgs(list) {
     const day = new Date(m.at * 1000).toDateString();
     if (day !== lastDay) { const s = document.createElement('div'); s.className = 'day'; s.textContent = dayLabel(m.at); box.appendChild(s); lastDay = day; }
     if (CH.sepNeed && m.dir === 'to_me' && !m.delivered) { const s = document.createElement('div'); s.className = 'unread-sep'; s.textContent = 'Непрочитанные сообщения'; box.appendChild(s); CH.sepNeed = false; }
+    // шаги хода ассистента — мышление, фразы, вызовы тулз — перед его ответом, как в ленте и мостах
+    if (CH.as && m.steps && m.steps.length && window.AFeed && window.AFeed.stepEls && !box.querySelector(`[data-steps-for="${CSS.escape(m.mid)}"]`))
+      for (const sb of window.AFeed.stepEls(m.steps)) { sb.classList.add('mine'); sb.dataset.stepsFor = m.mid; box.appendChild(sb); }
     const b = bubble(m); box.appendChild(b); CH.msgs.push(m);
     if (Array.isArray(m.system) && m.system.length && !m.net && !box.querySelector(`[data-sys-for="${CSS.escape(m.mid)}"]`)) box.appendChild(fitUnder(b, sysLine(m)));
     if (m.info && m.info.length && !box.querySelector(`[data-info-for="${CSS.escape(m.mid)}"]`)) box.appendChild(fitUnder(b, infoLine(m)));
