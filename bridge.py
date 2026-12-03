@@ -18,6 +18,8 @@
   поток идущего хода — {"type": "live", "user", "thread"?, "turn", "seq", "busy", "blocks", "text", "model", "mid"?}:
    кадр целиком заменяет прошлый, одному чату не чаще раза в 1 с, без очереди и повторов (live_loop опрашивает /v1/stub/live);
    последний кадр хода — busy: false с mid готового письма; у мышления ts/te — «думал N с»; "live": false в мосте — без кадров;
+   "text_kind" — род текста, который модель пишет: "unknown" — ещё неясно (начнётся тулза — текст уйдёт в blocks фразой,
+   до 150 знаков), "answer" — длиннее 300 знаков, почти наверняка ответ: мессенджер показывает его потоком; короткий ответ — письмом reply;
   ход шагами — мост с "live": "steps": {"type": "step", "user", "thread"?, "turn", "n", "block", "model"?} — каждый законченный
    шаг (мышление, фраза перед тулзой, вызов тулз с исходом) один раз и по порядку n; шаги, не дошедшие кадрами, встают в очередь
    перед письмом reply; reply несёт "steps" — сколько шагов хода сервис уже получил (blocks в нём — те же шаги, заново не рисовать)
@@ -357,7 +359,7 @@ def live_payload(f: dict, b) -> dict:
     """Кадр хода → JSON вебхука: полная картина на сейчас — мышление, фразы, вызовы тулз с подписями (blocks) и текст
     ответа, написанный к этому моменту. Последний кадр хода — busy: false и mid готового письма (само письмо придёт type "reply")."""
     return {"type": "live", "bridge": b["name"], "assistant": f["assistant"], "user": f["user"],
-            **{k: f[k] for k in ("thread", "turn", "seq", "busy", "blocks", "text", "model", "mid", "ctx", "win") if k in f}}
+            **{k: f[k] for k in ("thread", "turn", "seq", "busy", "blocks", "text", "text_kind", "model", "mid", "ctx", "win") if k in f}}
 
 
 def live_loop(home: Path, relay, owner_cred, log):
