@@ -1115,13 +1115,13 @@ class Host:
         for rnd in range(ROUNDS):
             msgs = context(c, aid, chat, system, think=conf["model"].get("provider") != "own")
             base, t0 = len(blocks), round(time.time(), 2)     # t0 — начало запроса к модели: «думал N с» = te − ts
-            def on_delta(text, think, partial=(), base=base, t0=t0):
+            def on_delta(text, think, partial=(), base=base, t0=t0, rnd=rnd):
                 th = shown_think(think)
-                live = blocks[:base] + ([{"t": "think", "text": th[:4000], "ts": t0}] if th else [])
+                live = blocks[:base] + ([{"t": "think", "text": th[:4000], "ts": t0, "req": rnd}] if th else [])
                 if partial:     # модель пишет вызов тулзы: текст до него — фраза шага, а не ответ; вызов — строкой с подписью, как только она есть
                     if (text or "").strip():
-                        live.append({"t": "say", "text": text[:4000]})
-                    live.append({"t": "tools", "items": [gen_item(x, route) for x in partial if x["function"]["name"]]})
+                        live.append({"t": "say", "text": text[:4000], "req": rnd})
+                    live.append({"t": "tools", "items": [gen_item(x, route) for x in partial if x["function"]["name"]], "req": rnd})
                     text = ""
                 self.push(call, a, busy=True, blocks=live, text=text)
             text, think, calls, usage = self.model_call(a, conf, msgs, fns if rnd < ROUNDS - 1 else [], on_delta)
@@ -1129,7 +1129,7 @@ class Host:
                 chat_set(c, aid, chat, last_prompt=int(usage["prompt_tokens"]), last_at=time.time())
                 self.cx[call] = {"ctx": int(usage["prompt_tokens"]), "window": conf["window"]}
             if shown_think(think):
-                blocks.append({"t": "think", "text": shown_think(think)[:8000], "ts": t0, "te": round(time.time(), 2)})   # te — время в ленте
+                blocks.append({"t": "think", "text": shown_think(think)[:8000], "ts": t0, "te": round(time.time(), 2), "req": rnd})   # te — время в ленте
             if not calls and not (text or "").strip() and not files and empty < EMPTY_RETRY and rnd < ROUNDS - 1:
                 empty += 1      # молчания нет: ход кончается текстом собеседнику — повтор, модель знает, почему
                 self.log("host: пустой ответ модели", aid, chat, f"повтор {empty}")
@@ -1142,8 +1142,8 @@ class Host:
                 break
             add(c, aid, chat, "assistant", text or None, tool_calls=calls, reasoning=think, turn=turn)
             if text:
-                blocks.append({"t": "say", "text": text[:4000], "te": round(time.time(), 2)})
-            group = {"t": "tools", "items": []}
+                blocks.append({"t": "say", "text": text[:4000], "te": round(time.time(), 2), "req": rnd})
+            group = {"t": "tools", "items": [], "req": rnd}      # req — номер запроса к модели: тулзы разных запросов — разными блоками
             blocks.append(group)
             for tc in calls:
                 fn = tc["function"]["name"]

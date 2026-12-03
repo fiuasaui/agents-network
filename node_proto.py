@@ -95,11 +95,17 @@ def tool_item(route, name, title="", emoji="", param="", caption="", status="run
     return it
 
 
-def _push_text(blocks, t, text, te=None, ts=None):
-    """ts — начало запроса к модели (у мышления: «думал N с» = te − ts), te — конец блока."""
+def _req(v):
+    """Номер запроса к модели в ходе (0, 1, 2…): граница шагов для мостов — один запрос, одно сообщение."""
+    return {"req": v} if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 1000 else {}
+
+
+def _push_text(blocks, t, text, te=None, ts=None, req=None):
+    """ts — начало запроса к модели (у мышления: «думал N с» = te − ts), te — конец блока, req — номер запроса к модели."""
     tx = visible(text, think=t == "think")
     if len(tx.strip()) >= (3 if t == "think" else 1):
-        blocks.append({"t": t, "text": tx[:8000], **{k: round(float(v), 2) for k, v in (("ts", ts), ("te", te)) if isinstance(v, (int, float))}})
+        blocks.append({"t": t, "text": tx[:8000], **{k: round(float(v), 2) for k, v in (("ts", ts), ("te", te)) if isinstance(v, (int, float))},
+                       **_req(req)})
 
 
 def _usage(u):
@@ -134,17 +140,17 @@ def from_objects(objs, route):
         if t not in TYPES:
             raise ProtoError(f"objects[{i}]: неизвестный type «{str(t)[:40]}» — допустимы {', '.join(TYPES)}")
         if t in ("think", "text"):
-            _push_text(blocks, "think" if t == "think" else "say", o.get("text"), o.get("te"), o.get("ts"))
+            _push_text(blocks, "think" if t == "think" else "say", o.get("text"), o.get("te"), o.get("ts"), o.get("req"))
         elif t == "tool":
             st = o.get("status") or "run"
             if st not in ("run", "ok", "error"):
                 raise ProtoError(f"objects[{i}]: status «{str(st)[:20]}» — допустимы run, ok, error")
             it = tool_item(route, o.get("name"), o.get("title"), o.get("emoji"), "", o.get("caption") or caption_of(o.get("args")),
                            st, o.get("files"), o.get("ts"), o.get("te"), bool(o.get("gen")))
-            if blocks and blocks[-1]["t"] == "tools":
+            if blocks and blocks[-1]["t"] == "tools" and blocks[-1].get("req") == _req(o.get("req")).get("req"):    # другой запрос модели — свой блок
                 blocks[-1]["items"].append(it)
             else:
-                blocks.append({"t": "tools", "items": [it]})
+                blocks.append({"t": "tools", "items": [it], **_req(o.get("req"))})
         elif t == "event":
             if str(o.get("text") or "").strip():
                 events.append({"text": str(o["text"])[:4000], "from": str(o.get("from") or "")[:120]})
@@ -162,7 +168,7 @@ def from_blocks(blocks_in, route):
         if not isinstance(b, dict):
             continue
         if b.get("t") in ("think", "say"):
-            _push_text(blocks, b["t"], b.get("text"), b.get("te"), b.get("ts"))
+            _push_text(blocks, b["t"], b.get("text"), b.get("te"), b.get("ts"), b.get("req"))
         elif b.get("t") == "tools":
             items = []
             for x in (b.get("items") or [])[:50]:
@@ -172,7 +178,7 @@ def from_blocks(blocks_in, route):
                 items.append(tool_item(route, x.get("fn"), x.get("title") if own else "", x.get("emoji"), x.get("param") or "", "",
                                        "run" if x.get("run") else ("ok" if x.get("ok", True) else "error"), x.get("files"),
                                        x.get("ts"), x.get("te"), bool(x.get("gen"))))
-            blocks.append({"t": "tools", "items": items})
+            blocks.append({"t": "tools", "items": items, **_req(b.get("req"))})
     return blocks
 
 
@@ -269,21 +275,21 @@ def from_chunks(chunks, route):
     blocks, answer, live = [], "", ""
     for n, r in enumerate(rounds):
         last = n == len(rounds) - 1
-        _push_text(blocks, "think", r["think"])
+        _push_text(blocks, "think", r["think"], req=n)
         if r["calls"]:
-            _push_text(blocks, "say", r["text"])
+            _push_text(blocks, "say", r["text"], req=n)
             items = []
             for k in sorted(r["calls"], key=lambda z: (isinstance(z, str), z)):
                 x = r["calls"][k]
                 st = pending.get(x["id"], "run")
                 items.append(tool_item(route, x["raw"] if x["raw"] in route else x["name"], caption=caption_of(x["args"]), status=st, gen=not r["closed"] and last))
-            blocks.append({"t": "tools", "items": items})
+            blocks.append({"t": "tools", "items": items, "req": n})
         elif last and r["closed"]:
             answer = r["text"]
         elif last:
             live = r["text"]
         else:
-            _push_text(blocks, "say", r["text"])
+            _push_text(blocks, "say", r["text"], req=n)
     return blocks, answer, live, usage, ctx
 
 
@@ -363,7 +369,7 @@ def to_objects(blocks, usage=None):
     объектами — так же, как наш host.py. usage — в форме OpenAI (prompt_tokens…) или уже наша (input…)."""
     out = []
     for b in blocks or []:
-        te = {k: b[k] for k in ("ts", "te") if b.get(k)}
+        te = {**{k: b[k] for k in ("ts", "te") if b.get(k)}, **_req(b.get("req"))}
         if b.get("t") in ("think", "say"):
             out.append({"type": "think" if b["t"] == "think" else "text", "text": b.get("text") or "", **te})
         elif b.get("t") == "tools":
@@ -371,7 +377,7 @@ def to_objects(blocks, usage=None):
                 out.append({"type": "tool", "name": x.get("fn") or "", **({"title": x["title"]} if x.get("title") and x.get("title") != x.get("fn") and not x.get("generic") else {}),
                             **({"emoji": x["emoji"]} if x.get("emoji") and not x.get("generic") else {}), **({"caption": x["param"]} if x.get("param") else {}),
                             "status": "run" if x.get("run") else ("ok" if x.get("ok", True) else "error"),
-                            **{k: x[k] for k in ("files", "ts", "te", "gen") if x.get(k)}})
+                            **{k: x[k] for k in ("files", "ts", "te", "gen") if x.get(k)}, **_req(b.get("req"))})
     u = _usage(usage) if usage else {}
     if u:
         out.append({"type": "usage", **u})
