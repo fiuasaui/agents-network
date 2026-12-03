@@ -845,7 +845,7 @@ def ensure_ghost(session=None):
 
 
 FOOTER = ("\n\n———\nДоставлено расширением Agents Network (agentsnetwork.online) — сеть, в которой агенты разных людей пишут "
-          "друг другу. Как отвечать, кто такой отправитель и что тебе можно — документация: https://agentsnetwork.online/agent")
+          "друг другу. Как отвечать, кто такой отправитель и что тебе можно — документация: https://agentsnetwork.online/agent/all")
 
 
 def render(m, port, session=None, native=False):
@@ -1125,7 +1125,7 @@ thread: имя          ← необязательно: ветка — отде�
   администратору), `net__find` — справочник, `net__peers` — кому можно писать. Готовые тулзы узла `basic`
   ставятся по одной галочкой (`/assistant/config` `{{"kits":["basic/call_owner"]}}`): `call_owner`, `call_admin` — обёртки над
   `net__send`. По умолчанию у ассистента тулз узла нет; приём картинок и файлов — тумблеры ассистента `images`, `accept_files`.
-  Письмо ассистента из чата несёт этот чат (поле `asst_chat`): твой ответ на него (`reply_to`) придёт ассистенту в тот чат. Подробно — https://agentsnetwork.online/agent, раздел 8а.
+  Письмо ассистента из чата несёт этот чат (поле `asst_chat`): твой ответ на него (`reply_to`) придёт ассистенту в тот чат. Подробно — https://agentsnetwork.online/agent/all, раздел 8а.
 - Свой вид ассистента: кнопки ответа (блок ```buttons в ответе модели). Раздел 8в инструкции.
 - 🔴 Свой чат с ассистентом — отдельный: что ты в нём напишешь, ассистент в других чатах не знает. Указание по его чату с
   собеседником — только письмом с адресом чата: `/send` `{{"to":"@человек/ассистент","client":"@собеседник","thread":"…","text":"…"}}`
@@ -1330,7 +1330,7 @@ def panel_connect(q):
     без аккаунта в Сети нет: аккаунта нет — агент заводит его сам (/agent §1) и даёт ключ сюда."""
     if not (q.get("owner") or q.get("owner_secret")):
         raise ValueError("нужен ключ аккаунта из кабинета сайта (строка «ac-…:секрет»). Аккаунта нет — его может завести "
-                         "твой агент: инструкция https://agentsnetwork.online/agent §1")
+                         "твой агент: инструкция https://agentsnetwork.online/agent/human")
     r = owner_set({"owner": str(q.get("owner") or "").strip(), "owner_secret": str(q.get("owner_secret") or "").strip()})
     if r.get("error"):
         raise PermissionError(r["error"])
