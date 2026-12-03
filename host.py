@@ -260,6 +260,19 @@ def chat_set(c, aid, chat, **kw):
             c.execute(f"UPDATE chats SET {k}=? WHERE asst=? AND chat=?", (v, aid, chat))
 
 
+RESTART_RESULT = "узел перезапустился посреди этого вызова — результата нет; нужен — вызови снова"
+
+
+def tool_param(rt, args):
+    """Подпись вызова для собеседника: шаблон user_text, публичный параметр show или постоянная caption."""
+    show = rt.get("show")
+    if rt.get("user_text"):
+        return {"param": render(rt["user_text"], args)}
+    if show and isinstance(args, dict) and args.get(show) is not None:
+        return {"param": str(args[show])[:300]}
+    return {"param": rt["caption"]} if rt.get("caption") else {}
+
+
 def context(c, aid, chat, system, think=False):
     """Системный промпт + сводка последнего сжатия (если было) + история после его границы — как есть, без переписывания.
     think — вернуть модели её мышление (`reasoning_content`): шлюз Сети несёт в нём зашифрованное мышление модели и отдаёт его
@@ -984,18 +997,48 @@ class Host:
         rows = c.execute("SELECT role, content, tool_calls FROM items WHERE asst=? AND chat=? AND role<>'system' ORDER BY id DESC LIMIT 1",
                          (aid, chat)).fetchall()
         if not rows or (rows[0][0] == "assistant" and not rows[0][2]):
-            return False        # пусто или ход кончился ответом — повтор лишний
+            return None         # пусто или ход кончился ответом — повтор лишний
+        old_turn = c.execute("SELECT turn FROM items WHERE asst=? AND chat=? AND role<>'system' ORDER BY id DESC LIMIT 1", (aid, chat)).fetchone()[0]
         last_calls = c.execute("SELECT id, tool_calls FROM items WHERE asst=? AND chat=? AND role='assistant' AND tool_calls IS NOT NULL "
                                "ORDER BY id DESC LIMIT 1", (aid, chat)).fetchone()
         if last_calls:
             have = {r[0] for r in c.execute("SELECT tool_call_id FROM items WHERE asst=? AND chat=? AND id>? AND role='tool'", (aid, chat, last_calls[0]))}
             for tc in json.loads(last_calls[1]) or []:
                 if tc.get("id") and tc["id"] not in have:
-                    add(c, aid, chat, "tool", "узел перезапустился посреди этого вызова — результата нет; нужен — вызови снова", tool_call_id=tc["id"], turn=turn)
+                    add(c, aid, chat, "tool", RESTART_RESULT, tool_call_id=tc["id"], turn=old_turn)
         add(c, aid, chat, "user", time.strftime("[%d.%m %H:%M UTC] ", time.gmtime()) + "[событие Сети — собеседник его не видит] Узел перезапустился "
             "посреди твоего хода. Продолжи ход с того места, где он прервался, и ответь собеседнику.", turn=turn)
         self.log("host: ход продолжен после перезапуска", aid, chat)
-        return True
+        return old_turn or 0
+
+    @staticmethod
+    def past_blocks(c, aid, chat, old_turn, route):
+        """Шаги прерванного хода из истории узла — для ленты и письма: новый процесс их в памяти не держит (llm-api 03.12, reply без blocks)."""
+        rows = c.execute("SELECT role, content, tool_calls, tool_call_id, reasoning FROM items WHERE asst=? AND chat=? AND turn=? ORDER BY id",
+                         (aid, chat, old_turn)).fetchall()
+        res = {tcid: json.loads(ct) if ct else "" for role, ct, _, tcid, _ in rows if role == "tool" and tcid}
+        out = []
+        for role, ct, calls, _, rs in rows:
+            if role != "assistant" or not calls:
+                continue
+            if shown_think(rs or ""):
+                out.append({"t": "think", "text": shown_think(rs)[:8000]})
+            tx = json.loads(ct) if ct else ""
+            if isinstance(tx, str) and tx.strip():
+                out.append({"t": "say", "text": tx[:4000]})
+            items = []
+            for tc in json.loads(calls) or []:
+                fn = (tc.get("function") or {}).get("name") or ""
+                try:
+                    args = json.loads((tc.get("function") or {}).get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                rt = route.get(fn) or {}
+                r = res.get(tc.get("id"))
+                items.append({"fn": fn, "title": rt.get("title") or fn, "emoji": rt.get("emoji") or "", **tool_param(rt, args),
+                              "run": False, "ok": r is not None and not str(r).startswith(RESTART_RESULT[:20])})
+            out.append({"t": "tools", "items": items})
+        return out
 
     def turn(self, call, a, ctx):
         aid, client = a["assistant"]["id"], a["client"]["id"]
@@ -1016,9 +1059,8 @@ class Host:
             raise RuntimeError("Сеть не отдала письма хода: " + str(first["error"])[:200])
         ack = first.get("upto")
         inputs = self.fresh(c, aid, chat, first)
-        if not inputs and self.resume(c, aid, chat, turn):
-            pass                # ход оборвал перезапуск узла: письмо уже в истории, ответа нет — доигрываем (llm-api 03.12)
-        elif not inputs:        # нового нет (ход уже отвечен или пакет уже в истории) — сдаём пустой
+        resumed = None if inputs else self.resume(c, aid, chat, turn)    # ход оборвал перезапуск узла: письмо в истории, ответа нет — доигрываем
+        if not inputs and resumed is None:        # нового нет (ход уже отвечен или пакет уже в истории) — сдаём пустой
             if ack:
                 self.inputs_to_items(c, aid, chat, [], turn, ack)
             self.reply(call, a, "", [], None, skip=True, ack=ack)
@@ -1065,6 +1107,8 @@ class Host:
             fns = [f for f in fns if not tool_off(f["function"]["name"], t_off)]
         self.fns[aid] = fns
         blocks, files, usage, final, empty, tlog = [], [], {}, "", 0, []
+        if resumed is not None:      # шаги, сделанные до перезапуска, — в ленту и письмо этого хода
+            blocks.extend(self.past_blocks(c, aid, chat, resumed, route))
         self.blk[call] = blocks      # сорвётся ход — сделанные шаги уйдут в ленту вместе с причиной
         kits = self.kits_fn()
         for rnd in range(ROUNDS):
@@ -1108,13 +1152,7 @@ class Host:
                     args = {}
                 rt = route.get(fn) or {}
                 item = {"fn": fn, "title": rt.get("title") or fn, "emoji": rt.get("emoji") or "", "run": True, "ts": round(time.time(), 2)}
-                show = rt.get("show")
-                if rt.get("user_text"):     # подпись-шаблон для собеседника: {параметр} вызова, после ответа — и поля ответа
-                    item["param"] = render(rt["user_text"], args)
-                elif show and isinstance(args, dict) and args.get(show) is not None:
-                    item["param"] = str(args[show])[:300]
-                elif rt.get("caption"):
-                    item["param"] = rt["caption"]
+                item.update(tool_param(rt, args))
                 group["items"].append(item)
                 self.push(call, a, busy=True, blocks=blocks, text="")
                 ok, res, got = self.exec_tool(a, ctx, kits, fn, rt, args)
