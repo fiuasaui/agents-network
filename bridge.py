@@ -17,7 +17,10 @@
    "files": [{name, url}], "by_human": true — писал человек от имени ассистента, "at", "mid", "turn" — номер хода, "model"}
   поток идущего хода — {"type": "live", "user", "thread"?, "turn", "seq", "busy", "blocks", "text", "model", "mid"?}:
    кадр целиком заменяет прошлый, одному чату не чаще раза в 1 с, без очереди и повторов (live_loop опрашивает /v1/stub/live);
-   последний кадр хода — busy: false с mid готового письма; у мышления ts/te — «думал N с»; "live": false в мосте — без кадров
+   последний кадр хода — busy: false с mid готового письма; у мышления ts/te — «думал N с»; "live": false в мосте — без кадров;
+  ход шагами — мост с "live": "steps": {"type": "step", "user", "thread"?, "turn", "n", "block", "model"?} — каждый законченный
+   шаг (мышление, фраза перед тулзой, вызов тулз с исходом) один раз и по порядку n; шаги, не дошедшие кадрами, встают в очередь
+   перед письмом reply; reply несёт "steps" — сколько шагов хода сервис уже получил (blocks в нём — те же шаги, заново не рисовать)
   служебное письмо Сети — {"type": "event", "system": "asst_fail" (ассистент не смог ответить: лимит, сбой модели) |
    "asst_sleep" | "asst_wake", "text" — для владельца, клиенту не пересылать, …} — тем же путём и с теми же повторами
 Вебхук не ответил 2xx — повтор через 10 с, до часа. Письмо ассистента пользователю источника, у которого нет своего моста,
@@ -29,7 +32,9 @@
 import json, os, re, threading, time, urllib.request
 from pathlib import Path
 
-ST = {"after": None, "sent": 0, "failed": 0, "last_error": None, "running": False, "live_sent": 0, "live_dropped": 0, "live_error": None}
+ST = {"after": None, "sent": 0, "failed": 0, "last_error": None, "running": False, "live_sent": 0, "live_dropped": 0, "live_error": None,
+      "steps_sent": 0}
+STEPS, STEPS_TURN, STEPS_LOCK = {}, {}, threading.Lock()    # режим шагов: (ассистент, заглушка, ветка, ход) → отдано шагов; чат → идущий ход
 LIVE_EVERY = 1.0        # кадр хода одному чату — не чаще раза в секунду; последний кадр хода (busy: false) — сразу
 LOCK = threading.Lock()     # повтор недоставленных: POST /bridge/retry пишет bridges/.retry на диск, цикл переносит его в .pending
 FAILED_MAX = 500
@@ -67,7 +72,9 @@ def save(home: Path, q, resolve):
     if hook and not hook.startswith(("http://", "https://")):
         raise ValueError("webhook — адрес http(s)://, куда воркер шлёт ответы ассистента")
     b = {"assistant": resolve(str(q.get("assistant") or "")), "source": " ".join(str(q.get("source") or name).split())[:40],
-         "webhook": hook, "token": str(q.get("token") or "")[:200], "live": q.get("live") not in (False, 0, "0", "false")}
+         "webhook": hook, "token": str(q.get("token") or "")[:200],
+         # live: true — кадры потоком, "steps" — законченными шагами, false — только готовый ход письмом reply
+         "live": "steps" if q.get("live") == "steps" else q.get("live") not in (False, 0, "0", "false")}
     twin = next((n for n, x in load(home).items() if n != name and (x["assistant"], x.get("source")) == (b["assistant"], b["source"])), None)
     if twin:        # ответ уходит мосту пары «ассистент, источник» — два моста одной пары делили ответы молча (marketplaces 01.12)
         raise ValueError(f"у ассистента уже есть мост «{twin}» с источником «{b['source']}»: ответы шли бы одному из двух. "
@@ -276,8 +283,12 @@ def loop(home: Path, relay, owner_cred, log):
                 b = bridges.get((m.get("assistant_id"), m.get("source")))
                 if not b and (m.get("assistant_id"), m.get("source")) in quiet:
                     continue        # мост источника заведён без webhook: ответы сервис забирает сам (/v1/stub/out) — не копим
-                q.append({"bridge": b["name"] if b else None, "route": [m.get("assistant_id"), m.get("source")], "first": time.time(),
-                          "payload": payload(m, b)})
+                rt = [m.get("assistant_id"), m.get("source")]
+                pl = payload(m, b)
+                if b and b.get("live") == "steps" and pl["type"] == "reply":     # шаги, не дошедшие кадрами, — перед ответом
+                    rest, pl["steps"] = steps_close(m, b)
+                    q.extend({"bridge": b["name"], "route": rt, "first": time.time(), "payload": x} for x in rest)
+                q.append({"bridge": b["name"] if b else None, "route": rt, "first": time.time(), "payload": pl})
             if r.get("after") is not None and str(r["after"]) != str(ST["after"]):
                 _save(pend, json.dumps(q, ensure_ascii=False))          # сначала очередь на диске, потом курсор
                 ST["after"] = str(r["after"])
@@ -290,6 +301,56 @@ def loop(home: Path, relay, owner_cred, log):
             ST["last_error"] = f"цикл моста: {repr(e)[:160]}"
             log("мост: сбой цикла", repr(e)[:200])
             time.sleep(10)
+
+
+def done_blocks(blocks, busy=True) -> list:
+    """Законченные шаги хода: пока ход идёт — все, кроме последнего (он ещё пишется); последний вызов тулз — когда у каждой
+    тулзы есть исход. Ход сдан — все."""
+    bl = [x for x in blocks or [] if isinstance(x, dict)]
+    if busy and bl and not (bl[-1].get("t") == "tools" and bl[-1].get("items") and all(x.get("ok") is not None for x in bl[-1]["items"])):
+        bl = bl[:-1]
+    return bl
+
+
+def step_payload(src: dict, b, n: int, block: dict) -> dict:
+    """Шаг хода → JSON вебхука: один законченный шаг, n — его номер в ходе с нуля."""
+    return {"type": "step", "bridge": b["name"], "assistant": src["assistant"], "user": src["user"],
+            **{k: src[k] for k in ("thread", "turn", "model") if src.get(k)}, "n": n, "block": block}
+
+
+def _skey(src: dict, turn=None):
+    return (src.get("assistant_id"), src.get("stub"), src.get("thread") or "", str(turn or src.get("turn") or ""))
+
+
+def steps_live(f: dict, b) -> int:
+    """Режим шагов: из кадра идущего хода — законченные шаги, которых сервис ещё не получал, по порядку. Не принят — шаг
+    не засчитан, уйдёт со следующим кадром или в очереди перед ответом. Возвращает, сколько шагов ушло."""
+    if not f.get("busy") or not f.get("turn"):
+        return 0        # конец хода — оставшиеся шаги уйдут с письмом reply через очередь
+    k, bl, sent = _skey(f), done_blocks(f.get("blocks")), 0
+    with STEPS_LOCK:
+        STEPS_TURN[k[:3]] = k[3]
+        st = STEPS.setdefault(k, {"n": 0, "closed": False, "at": time.time()})
+        while not st["closed"] and st["n"] < len(bl):
+            post(b["webhook"], b.get("token"), step_payload(f, b, st["n"], bl[st["n"]]), timeout=5)
+            st["n"] += 1; sent += 1; ST["steps_sent"] += 1
+        if len(STEPS) > 2000:
+            for x in [x for x, v in STEPS.items() if time.time() - v["at"] > 900]:
+                STEPS.pop(x, None)
+    return sent
+
+
+def steps_close(m: dict, b):
+    """Ход сдан (письмо reply в режиме шагов): шаги, которых сервис ещё не получил, — письмами step перед ответом; кадры
+    этого хода больше шагов не шлют. → (письма шагов, сколько шагов хода у сервиса будет до ответа)."""
+    with STEPS_LOCK:
+        k = _skey(m, m.get("turn") or STEPS_TURN.get(_skey(m)[:3]))
+        st = STEPS.setdefault(k, {"n": 0, "closed": False, "at": time.time()})
+        st["closed"] = True
+        n0 = st["n"]
+    bl = done_blocks(m.get("blocks"), busy=False)
+    src = {**m, **({"turn": k[3]} if k[3] else {})}
+    return [step_payload(src, b, i, bl[i]) for i in range(n0, len(bl))], len(bl)
 
 
 def live_payload(f: dict, b) -> dict:
@@ -318,7 +379,12 @@ def live_loop(home: Path, relay, owner_cred, log):
             mine = {x["assistant"] for x in load(home).values()}
             for f in r.get("live") or []:
                 b = routes.get((f.get("assistant_id"), f.get("source")))
-                if b and f.get("assistant_id") in mine:      # ассистент моста другого узла того же ключа — не наш (--node)
+                if b and f.get("assistant_id") in mine and b.get("live") == "steps":
+                    try:
+                        steps_live(f, b)        # каждый кадр: законченные шаги уходят сразу, прореживать нечего
+                    except Exception as e:      # noqa: BLE001 — шаг не засчитан, уйдёт позже
+                        ST["live_error"] = f"{b['name']}: шаг хода: {str(e)[:160]}"
+                elif b and f.get("assistant_id") in mine:      # ассистент моста другого узла того же ключа — не наш (--node)
                     k = (f["assistant_id"], f.get("stub"), f.get("thread"))
                     if k in latest:
                         ST["live_dropped"] += 1         # промежуточный кадр перекрыт свежим — так и задумано
