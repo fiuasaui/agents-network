@@ -15,7 +15,14 @@ parse(body, route) → {"blocks": лента (think/say/tools — как ран�
 """
 import json, re, unicodedata
 
-THINK_SHOWN = 100       # знаков мышления в ленте: у открытых моделей оно бывает в тысячи токенов
+THINK_SHOWN = 150       # знаков мышления и фразы перед тулзой, которые видит собеседник: у открытых моделей мышление бывает в тысячи токенов
+CUT_MARK = " «…»"       # знак сокращения — виден, что текст обрезан
+
+
+def shown(tx):
+    """Сколько из мышления или фразы перед тулзой видит собеседник: первые THINK_SHOWN знаков и «…»."""
+    tx = str(tx or "")
+    return tx if len(tx) <= THINK_SHOWN else tx[:THINK_SHOWN].rstrip() + CUT_MARK
 GENERIC = {"title": "Модель вызвала инструмент", "emoji": "⚙️", "generic": True}
 TYPES = ("think", "text", "tool", "event", "usage")
 ANSWER_MAX = 60_000
@@ -33,7 +40,7 @@ def visible(s, think=False):
     tx = "".join(ch for ch in str(s or "") if unicodedata.category(ch) != "Cf")
     if think:
         tx = " ".join(tx.split())
-        tx = tx if len(tx) <= THINK_SHOWN else tx[:THINK_SHOWN].rstrip() + "…"
+        tx = shown(tx)
     return tx
 
 
@@ -319,14 +326,15 @@ def tokens(u):
 
 # ---------- показ собеседнику: одна настройка для Сети и узла ----------
 SHOW_KEYS = ("think", "say", "tools")      # мышление · фразы перед тулзами · вызовы тулз; ответ собеседник видит всегда
+SHOW_FIXED = ("say",)                      # текст модели — фраза перед тулзой и ответ — скрыть нельзя
 SHOW_ALL = {k: True for k in SHOW_KEYS}
 
 
 def show_norm(show):
-    """Настройка показа → {think, say, tools}: по умолчанию всё видно; неизвестные ключи отбрасываются."""
+    """Настройка показа → {think, say, tools}: по умолчанию всё видно; фразы (say) видны всегда; неизвестные ключи отбрасываются."""
     s = dict(SHOW_ALL)
     if isinstance(show, dict):
-        s.update({k: bool(show[k]) for k in SHOW_KEYS if k in show})
+        s.update({k: bool(show[k]) for k in SHOW_KEYS if k in show and k not in SHOW_FIXED})
     return s
 
 
