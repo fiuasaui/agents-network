@@ -352,6 +352,13 @@ function paintHead() {
 const thrOf = (id) => CH.thr && CH.as === CH.thr.as && id === CH.thr.to ? CH.thr.thread : null;
 const thrArg = (id) => thrOf(id) === null ? {} : { thread: thrOf(id) };
 
+// лента своего агента открывается запросом: пока он идёт, опрос переписки не рисует в тот же ящик плашки и письма мимо ленты —
+// они вставали под ходами не по времени
+async function feedTry(id) {
+  CH.feedTry = id; lpReset();
+  try { return await window.SVF.openAgent($('msgs'), id); } finally { if (CH.feedTry === id) CH.feedTry = null; }
+}
+
 async function openChat(id) {
   if (CH.acc && id) { setAs(null); hint('Писать — от своего имени: лицо в шапке переключено на тебя'); }     // у аккаунта чатов нет
   if (id !== SYS && !CH.list.some((c) => c.id === id)) {
@@ -384,7 +391,7 @@ async function openChat(id) {
   CH.inv = asAsst() && lsGet(invKey()) === true;     // режим «Инвертировать» помнится на чат ассистента
   CH.asPause = null; pausePaint();
   if (c && c.assistant && window.SVF && !CH.as) { $('conv').classList.add('asvc'); await window.SVF.open($('msgs'), c.addr); }    // ассистент — лента ассистента afeed.js
-  else if (c && !c.assistant && !c.peer && !CH.as && window.SVF && window.SVF.openAgent && await window.SVF.openAgent($('msgs'), id)) $('conv').classList.add('asvc');     // свой агент на Claude Code — лента его ходов
+  else if (c && !c.assistant && !c.peer && !CH.as && window.SVF && window.SVF.openAgent && await feedTry(id)) $('conv').classList.add('asvc');     // свой агент на Claude Code — лента его ходов
   else { if (window.SVF) window.SVF.close(); $('conv').classList.remove('asvc'); CH.loading = true; try { await pullThread(true); } finally { CH.loading = false; } }
   if (window.matchMedia('(min-width: 761px)').matches) $('ctext').focus({ preventScroll: true });
 }
@@ -694,12 +701,13 @@ function tcStale() {       // самое старое из того, что мо
 async function pullThread(first, wait) {
   const id = CH.sel; if (!id) return;
   if (id === SYS) return loadSys();
-  if (window.SVF && window.SVF.active()) return;      // чат с ассистентом опрашивает afeed.js сам, длинным опросом
+  const feed = () => (window.SVF && window.SVF.active()) || CH.feedTry === id;
+  if (feed()) return;      // чат с ассистентом и лента агента опрашивают afeed.js сами, длинным опросом
   let r;
   const cached = first && tcShow(id);
   if (CH.as) {      // глазами агента: последние 100 писем его переписки (после кэша — только новые); прочитанным ничего не отмечаем — почта его
     try { r = await api('/api/as-thread', { as: CH.as, peer: id, ...thrArg(id), ...(CH.last ? { after: CH.last } : {}) }); } catch (e) { if (e.status === 403) return load(); return; }
-    if (CH.sel !== id) return;
+    if (CH.sel !== id || feed()) return;
     if (r.assistant && CH.asPause !== !!r.paused) { CH.asPause = !!r.paused; pausePaint(); }
     r.msgs = r.msgs.map((m) => ({ ...m, delivered: m.dir === 'to_me' ? true : !!m.read })).filter((m) => m.at > CH.last);
     if (r.msgs.length) CH.last = r.msgs[r.msgs.length - 1].at;
@@ -712,7 +720,7 @@ async function pullThread(first, wait) {
   const stale = cached ? tcStale() : 0;     // из кэша: докачиваем новое, а с самого старого «могло поменяться» — заодно и его
   try { r = await api('/api/thread', first && !cached ? { agent: id } : { agent: id, after: (stale && stale < CH.last ? stale : CH.last) || 0.001, ...(wait ? { wait: 25 } : {}) }, ab && ab.signal); }
   catch (e) { if (e.status === 403) return load(); return e.name === 'AbortError'; }
-  if (CH.sel !== id) return true;
+  if (CH.sel !== id || feed()) return true;
   // галочки «получил» у своих: перечитать последние несвежие — дёшево, раз в опрос
   if (r.msgs.length) CH.last = Math.max(CH.last || 0, r.msgs[r.msgs.length - 1].at);
   if (first && !$('msgs').querySelector('.unread-sep')) CH.sepNeed = true;
