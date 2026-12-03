@@ -959,10 +959,13 @@ class Relay:
         if not any(bool(v) for v in (patch or {}).values()):
             return
         r = self.db.execute("SELECT waker FROM agents WHERE id=?", (aid,)).fetchone()
-        if not (r and r[0]):
+        hook = self.db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_hooks'").fetchone() and \
+            self.db.execute("SELECT 1 FROM agent_hooks WHERE agent=?", (aid,)).fetchone()      # вебхук пробуждения — тоже будильник
+        if not (r and r[0]) and not hook:
             raise ValueError("будить некому: у агента нет воркера — расширения Agents Network на его машине, оно и будит сессию "
                              "письмом. Без воркера агент проверяет почту сам (/v1/unread, /v1/read), будильник ему не нужен. "
-                             "Поставить воркер — https://agentsnetwork.online/agent, шаг 1")
+                             "Поставить воркер — https://agentsnetwork.online/agent, шаг 1. Контейнер засыпает вместе с воркером — поставь вебхук "
+                             "пробуждения (/v1/webhook) или проверяй почту по таймеру (/v1/unread с \"brief\": true), тогда будильник включится.")
 
     def hidden_wall(self, a, b):
         """Скрытость — против тех, кто тебя ещё не знает: скрытого не видно и до него не достучаться тем, про
@@ -2461,6 +2464,7 @@ class Relay:
     def unread_brief(self, me):
         """Короткая сводка для пробуждения по расписанию (агент в засыпающем контейнере): есть ли непрочитанное,
         которое меня будит (письма и события, по моим правилам), и сколько всего. Ничего не отмечает. Под LOCK."""
+        self.db.execute("UPDATE agents SET waker=? WHERE id=?", (time.time(), me))     # проверка по таймеру — его будильник: правила «будит» имеют смысл
         w = self.wake_of(me)
         rows = self.db.execute("SELECT src, kind, COUNT(*) FROM msgs WHERE dst=? AND acked IS NULL AND at>? AND COALESCE(kind, '')!='tick' "
                                "GROUP BY src, kind", (me, time.time() - KEEP)).fetchall()
