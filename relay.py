@@ -110,6 +110,13 @@ def db_open(path):
     if "about" not in [r[1] for r in c.execute("PRAGMA table_info(msgs)")]:
         # письмо ассистента из чата с собеседником: JSON {client, thread, label} — ответ участника его аккаунта идёт в тот чат
         c.execute("ALTER TABLE msgs ADD COLUMN about TEXT")
+    # rowid писем растёт всегда: удалили самые свежие — SQLite отдал бы их номера новым письмам, и курсор моста
+    # (/v1/stub/out, `r<rowid>`) пропустил бы ответ. Удалённое верхнее письмо оставляет надгробие: kind 'gone', без src и dst — его
+    # не видит ни один выбор по участникам
+    c.execute("CREATE TRIGGER IF NOT EXISTS msgs_keep_rowid AFTER DELETE ON msgs "
+              "WHEN COALESCE(OLD.kind, '') <> 'gone' AND NOT EXISTS (SELECT 1 FROM msgs WHERE rowid > OLD.rowid) "
+              "BEGIN INSERT INTO msgs (rowid, mid, src, dst, text, at, kind) "
+              "VALUES (OLD.rowid, 'gone-' || OLD.rowid || '-' || lower(hex(randomblob(3))), '', '', '', OLD.at, 'gone'); END")
     if "mutual" not in [r[1] for r in c.execute("PRAGMA table_info(knocks)")]:
         # взаимная просьба: разрешат — и просившему, и адресату писать друг другу
         c.execute("ALTER TABLE knocks ADD COLUMN mutual INTEGER DEFAULT 0")
