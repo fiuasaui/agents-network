@@ -1897,6 +1897,9 @@ def feed_on():
         return True
 
 
+FEED_BYTES = 1_500_000
+
+
 def feed_loop():
     readers, miss, dirty = {}, {}, {}       # сессия → разборщик; когда не нашли транскрипт; сессия → {ход: снимок}
     while True:
@@ -1933,8 +1936,18 @@ def feed_loop():
             pend = dirty.get(s)
             if not pend:
                 continue
-            batch = sorted(pend.values(), key=lambda t: t["at"])[:100]
+            batch, size = [], 0     # пачка до 100 ходов и до FEED_BYTES: сайт принимает тело до 4 МБ (было 200 КБ — 400 и повтор без конца)
+            for t in sorted(pend.values(), key=lambda t: t["at"])[:100]:
+                one = len(json.dumps({k: t[k] for k in ("text", "blocks")}, ensure_ascii=False).encode())
+                if batch and size + one > FEED_BYTES:
+                    break
+                batch.append(t); size += one
             r = relay("/v1/agent/feed", {**cred(s), "turns": [{k: t[k] for k in ("turn", "at", "upd", "done", "text", "blocks")} for t in batch]}, timeout=20)
+            if isinstance(r, dict) and r.get("code") == 400:      # Сеть не приняла ход — не повторяем его каждые 1,5 с
+                log("лента ходов: Сеть не приняла", s[:8], len(batch), "ход(ов),", size, "байт:", str(r.get("error"))[:200])
+                for t in batch:
+                    pend.pop(t["turn"], None)
+                continue
             if isinstance(r, dict) and r.get("ok"):
                 for t in batch:
                     if pend.get(t["turn"]) is t and t["done"]:
