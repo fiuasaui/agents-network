@@ -1159,3 +1159,33 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .chead .csteps.on { color: #8cc0f5; border-color: color-mix(in srgb, var(--blue) 55%, transparent); background: color-mix(in srgb, var(--blue) 14%, transparent); }
 .chead .csteps:hover { color: #fff; }
 @media (max-width: 760px) { .chead .csteps span { display: none; } .chead .csteps { padding: 0 8px; } }
+
+/* доверенные сети во «Доступе» */
+.tn-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.tn-row { border-radius: 12px; padding: 8px 10px; transition: background .2s; }
+.tn-row:hover, .tn-row.on { background: rgba(255, 255, 255, .04); }
+.tn-hd { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; cursor: pointer; }
+.tn-hs { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
+.tn-hs i, .tn-ms i { font-style: normal; color: var(--muted); font-size: 13px; }
+.tn-ab { margin: 4px 0 0; }
+.tn-l { display: flex; align-items: center; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+.tn-k { flex: 0 0 170px; color: var(--muted); font-size: 13px; cursor: help; }
+.tn-l .acc-segw, .tn-l > .cp-seg { flex: 1 1 320px; max-width: 520px; }
+.tn-sub { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, .06); }
+.tn-sub h4 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.tn-ml, .tn-rl { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.tn-m { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 34px; }
+.tn-m .ent { justify-self: start; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tn-mb { display: inline-flex; gap: 6px; }
+.tn-r { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 14px; }
+.tn-r span { color: var(--muted); white-space: normal; }
+.tn-act { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.tn-new, .tn-inv { display: flex; gap: 8px; margin-top: 8px; }
+.tn-new input, .tn-inv input { flex: 1; min-width: 0; }
+@media (max-width: 640px) {
+  .tn-k { flex-basis: 100%; }
+  .tn-l .acc-segw, .tn-l > .cp-seg { flex-basis: 100%; max-width: none; }
+  .tn-l .cp-seg button { font-size: 12px; }
+  .tn-m { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
+  .tn-mb { grid-column: 1 / -1; justify-self: end; }
+}

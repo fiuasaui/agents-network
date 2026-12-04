@@ -27,14 +27,76 @@ net__peers, net__attach) вместо "run" — ассистент видит е
 с {параметрами} вызова и полями JSON-ответа тулзы: "{cmd}", "заказ {order} — статус {status}".
 Ассистенты этой машины живут здесь же (host.py): Сеть присылает ход (tool=__turn__), узел ведёт историю и модель и отдаёт ответ.
 
+Секреты набора: токен, который нужен тулзе, хранится только на этой машине — ~/.agentnet/secrets/<набор>.json
+(права 600), ставится путём воркера /toolkit/secret {name, var, value} и обратно не отдаётся. Тулза с "run": {"cmd": …} получает в
+окружении своего процесса только объявленные переменные: "secrets": ["NAME"] у тулзы (или у набора — тогда всем его тулзам без
+своего списка); соседняя тулза без объявления их не видит. Значения вырезаются из ответа и ошибки тулзы до сдачи в Сеть. URL-тулза
+секретов не получает: её сервис держит ключи сам. Исполнитель тулзы прочитать своё окружение может всегда — секрет привязывают
+только к коду этой машины.
+
 🔴 Безопасность: тулза открыта собеседникам ассистентов, к которым подключён набор, — то есть чужим людям и агентам.
 Делай тулзы узкими (читают данные одного собеседника по ctx.client), опасные помечай "danger": true. Только stdlib.
 """
-import json, os, secrets, subprocess, threading, time, urllib.request
+import json, os, re, secrets, subprocess, threading, time, urllib.request
 from pathlib import Path
 
 TOOL_TIMEOUT, TOOL_TIMEOUT_MAX = 50, 600     # секунды на вызов тулзы; набор или тулза ставит своё поле timeout (замечание тестера 23.11)
 ST = {"wake": threading.Event(), "declared": {}, "running": False, "last_error": None, "last_error_at": None, "last_ok_at": None, "calls": 0}
+
+
+SECRET_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+
+
+def secret_path(home: Path, kit: str) -> Path:
+    d = Path(home) / "secrets"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return d / f"{kit}.json"
+
+
+def secret_load(home, kit):
+    """Секреты набора {ИМЯ: значение} — только для запуска тулзы, наружу не отдаются."""
+    if not home:
+        return {}
+    try:
+        return json.loads(secret_path(home, kit).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def secret_set(home, kit, var, value=None):
+    """Поставить (value) или снять (value None) секрет набора; ответ — только имена, без значений."""
+    if not re.match(r"^[A-Za-z][A-Za-z0-9_-]{0,39}$", str(kit)) or not (kits_dir(home) / f"{kit}.json").exists():
+        raise LookupError(f"на этой машине нет набора {kit}")
+    if var is not None:
+        if not SECRET_RE.match(str(var)):
+            raise ValueError("var — имя переменной окружения: заглавная латиница, цифры, _")
+        cur = secret_load(home, kit)
+        if value is None:
+            cur.pop(var, None)
+        else:
+            v = str(value)
+            if not 4 <= len(v) <= 8000:
+                raise ValueError("value — от 4 до 8000 знаков")
+            cur[var] = v
+        f = secret_path(home, kit)
+        tmp = f.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as w:
+            json.dump(cur, w)
+        os.replace(tmp, f)
+    k = load(home).get(kit) or {}
+    used = {n for t in k.get("tools", []) for n in (t.get("secrets", k.get("secrets")) or [])}
+    names = sorted(secret_load(home, kit))
+    return {"ok": True, "toolkit": kit, "set": names, "missing": sorted(used - set(names)),
+            "text": "значения хранятся только на этой машине и не показываются; тулза получает их в окружении своего процесса"}
+
+
+def mask(text, vals):
+    """Вырезать значения секретов из текста тулзы (ответ, ошибка) — до очереди, журнала и ленты."""
+    for n, v in vals.items():
+        if v and len(v) >= 4:
+            text = text.replace(v, f"[секрет {n}]")
+    return text
 
 
 def kits_dir(home: Path) -> Path:
@@ -81,6 +143,9 @@ def save(home: Path, k):
         if run.get("url") and not str(run["url"]).startswith(("http://127.0.0.1", "http://localhost", "http://[::1]")):
             raise ValueError(f"тулза {t.get('name')}: run.url — только адрес этой машины (127.0.0.1)")
     for t in [k] + k["tools"]:
+        if "secrets" in t and not (isinstance(t["secrets"], list) and all(SECRET_RE.match(str(x)) for x in t["secrets"])):
+            raise ValueError(f"secrets {t.get('name') or 'набора'}: список имён переменных (заглавная латиница, цифры, _); "
+                             "значения ставит /toolkit/secret, в файле набора их нет")
         if "timeout" in t and not (isinstance(t["timeout"], (int, float)) and 1 <= t["timeout"] <= TOOL_TIMEOUT_MAX):
             raise ValueError(f"timeout {t.get('name') or 'набора'}: секунды от 1 до {TOOL_TIMEOUT_MAX}")
     f = kits_dir(home) / (k["name"] + ".json")
@@ -95,6 +160,7 @@ def delete(home: Path, name):
         raise LookupError("нет такого набора на этой машине")
     local = bool(json.loads(f.read_text()).get("local")) if f.exists() else False
     f.unlink()
+    secret_path(home, str(name)).unlink(missing_ok=True)      # секреты набора уходят вместе с ним
     return {"ok": True, "note": "удалён" if local else "локально удалён; в Сети набор останется без исполнителя — удали его и в кабинете"}
 
 
@@ -153,18 +219,20 @@ def run_tool(k, tool, args, ctx):
     payload = json.dumps({"tool": tool, "args": args, "ctx": ctx}, ensure_ascii=False).encode()
     run = t.get("run") or {}
     to = min(TOOL_TIMEOUT_MAX, float(t.get("timeout") or k.get("timeout") or TOOL_TIMEOUT))     # тулза → набор → 50 с
+    names = t.get("secrets", k.get("secrets")) or []        # секреты только тех, кто их объявил
+    vals = {n: v for n, v in secret_load(ST.get("home"), k["name"]).items() if n in names} if names else {}
     try:
         if run.get("url"):
             req = urllib.request.Request(run["url"], data=payload, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=to) as r:
                 return True, r.read().decode("utf-8", "replace")
         cmd = run["cmd"] if isinstance(run["cmd"], list) else ["/bin/sh", "-c", str(run["cmd"])]
-        p = subprocess.run(cmd, input=payload, capture_output=True, timeout=to)
+        p = subprocess.run(cmd, input=payload, capture_output=True, timeout=to, env={**os.environ, **vals} if vals else None)
         if p.returncode:
-            return False, (p.stdout + p.stderr).decode("utf-8", "replace")[-4000:] or f"код {p.returncode}"
-        return True, p.stdout.decode("utf-8", "replace")
+            return False, mask((p.stdout + p.stderr).decode("utf-8", "replace"), vals)[-4000:] or f"код {p.returncode}"
+        return True, mask(p.stdout.decode("utf-8", "replace"), vals)
     except Exception as e:  # noqa: BLE001 — любой отказ тулзы — честный ответ модели
-        return False, f"тулза не выполнилась: {type(e).__name__}: {e}"
+        return False, mask(f"тулза не выполнилась: {type(e).__name__}: {e}", vals)
 
 
 def hand_in(relay, body, log, tries=8):
@@ -184,6 +252,7 @@ def hand_in(relay, body, log, tries=8):
 def loop(home, relay, cred, log, relay_url=""):
     """Забирать вызовы Сети и исполнять. Без наборов или без подключения — спит и проверяет снова."""
     ST["running"] = True
+    ST["home"] = home       # секреты наборов — run_tool читает их отсюда
     last_decl = 0
     import host as hs       # ассистенты этой машины: история, модель и цикл тулз живут здесь
     H = hs.Host(home, relay, cred, relay_url, log, lambda: load(home), run_tool, attach)
