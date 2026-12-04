@@ -371,11 +371,7 @@ class TNets:
                 if q.get("yes") in (False, 0, "no", None):
                     self.db.execute("DELETE FROM tnet_members WHERE net=? AND acct=?", (n["id"], a))
                     return {"ok": True, "refused": self.ent(a)}
-                out = self.tn_admit(n, a, parse_ttl(q["ttl"]) if "ttl" in q else cur["term"], actor, feed=1)
-                self.tn_note(a, actor, f"🔗 Тебя приняли в доверенную сеть «{n['name']}» ({n['id']}): "
-                             + self.tn_feed_text(n, True) + ". Права писать и будить не изменились — ступень сети: {\"do\": \"level\", \"net\": \""
-                             + n["id"] + "\", \"level\": \"wake\"}")
-                return out
+                return self.tn_admit(n, a, parse_ttl(q["ttl"]) if "ttl" in q else cur["term"], actor, feed=1)
             if do in ("remove", "leave"):
                 a = self.tn_target_acct(q.get("who")) if do == "remove" else acct
                 if a == n["owner"]:
@@ -427,6 +423,10 @@ class TNets:
         """Принять аккаунт в сеть: член с концом срока term (None — бессрочно), срок — от принятия. Под LOCK."""
         until = time.time() + term if term else None
         src = (self.tn_row(n["id"], acct) or {}).get("state")
+        if src == "asked":      # переход asked → member, любым путём (decide, встречный invite): заявителю одно письмо (аудит, круг 2, п. 2)
+            self.tn_note(acct, actor, f"🔗 Тебя приняли в доверенную сеть «{n['name']}» ({n['id']}): "
+                         + self.tn_feed_text(n, bool(feed)) + ". Права писать и будить не изменились — ступень сети: {\"do\": \"level\", \"net\": \""
+                         + n["id"] + "\", \"level\": \"wake\"}")
         self.db.execute("INSERT OR REPLACE INTO tnet_members (net, acct, state, term, until, feed, by, at, source) VALUES (?,?,?,?,?,?,?,?,?)",
                         (n["id"], acct, "member", term, until, int(bool(feed)), actor, time.time(), {"invited": "invite", "asked": "ask"}.get(src, src)))
         R.WAKE.notify_all()

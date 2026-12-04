@@ -1000,9 +1000,17 @@ class Relay(TN.TNets):
             return False            # личный чёрный список сильнее сети (аудит, круг 1, п. 1)
         if own and self.db.execute(f"SELECT 1 FROM rules WHERE subj IN ({q(sc)}) AND obj IN ({q(own)}) LIMIT 1", (*sc, *own)).fetchone():
             return True
-        # своя открытая ступень общей сети — тоже знакомство; «Не пишут» сети и голое членство — нет
-        return bool(nets and self.db.execute(f"SELECT 1 FROM rules WHERE subj IN ({q(sc)}) AND obj IN ({q(nets)}) AND reach IN ('ask','write') LIMIT 1",
-                                             (*sc, *nets)).fetchone())
+        # своя открытая ступень общей сети — тоже знакомство; «Не пишут» сети и голое членство — нет. Клетка сети —
+        # действующая, как в каскаде: строка самого me сильнее строки его аккаунта (аудит, круг 2, п. 1)
+        return any(self.net_open(sc, n) for n in nets)
+
+    def net_open(self, sc, net):
+        """Действующая клетка сети net для цепочки «кто» sc (сам → аккаунт, первая заданная) открыта: ask или write. Под LOCK."""
+        for s_ in sc:
+            g = self.rule_get(s_, net)
+            if g["reach"]:
+                return g["reach"] in ("ask", "write")
+        return False
 
     def ask_extra(self, src, dst, note):
         """Что ещё сделать по просьбе (на сайте — запрос человеку получателя). Возвращает строку для письма получателю."""
@@ -2691,14 +2699,7 @@ class Relay(TN.TNets):
         if not me or not theirs:
             return {}
         sc, _k = self.subj_chain(me)
-
-        def open_(n):
-            for s_ in sc:
-                g = self.rule_get(s_, n)
-                if g["reach"]:
-                    return g["reach"] in ("ask", "write")
-            return False
-        ns = [n for n in self.net_cells(me, theirs) if open_(n)]
+        ns = [n for n in self.net_cells(me, theirs) if self.net_open(sc, n)]
         return {"net": self.tn_ent(ns[0]), **({"nets": [self.tn_ent(n) for n in ns]} if len(ns) > 1 else {})} if ns else {}
 
     def meta_words(self, st):
