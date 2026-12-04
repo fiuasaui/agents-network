@@ -1942,6 +1942,13 @@ def feed_loop():
         time.sleep(1.5)
         if not NET["connected"] or not feed_on():
             continue
+        for s in [s for s in readers if s not in STATE["ids"]]:     # сессия ушла посреди хода (сжатие с новой сессией, take, /leave):
+            rd = readers.pop(s)                                         # её ход больше никто не закончит — закрыть и отдать
+            t = rd._close()
+            if t and getattr(rd, "cred", None):
+                r = relay("/v1/agent/feed", {**rd.cred, "turns": [{k: rd.turns[t][k] for k in ("turn", "at", "upd", "done", "text", "blocks")}]}, timeout=20)
+                log("лента ходов: сессия ушла, ход закрыт", s[:8], t, "ok" if isinstance(r, dict) and r.get("ok") else str(r)[:120])
+            dirty.pop(s, None); miss.pop(s, None)
         for s, i in list(STATE["ids"].items()):
             if (i.get("kind") or "claude") != "claude" or not i.get("id"):
                 continue
@@ -1958,6 +1965,7 @@ def feed_loop():
                 except OSError:
                     continue
                 rd = readers[s] = af.Reader(p, since=time.time() - 86400, pos=max(0, size - FEED_TAIL))
+                rd.cred = {"id": i["id"], "secret": i.get("secret")}       # ключ запомнить: сессия уйдёт (take, /leave) — её ход закроем уже без записи в ids
             try:
                 for _ in range(20):         # первый проход по хвосту — частями по 8 МБ
                     ch = rd.read()
