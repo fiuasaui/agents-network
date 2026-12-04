@@ -2680,7 +2680,11 @@ class Relay(TN.TNets):
         {} — для пометки отправителя. Под LOCK."""
         if not mine or not theirs:
             return {}
-        ns = self.tn_common(acc_id(mine), theirs)
+        # только сети, которым мой аккаунт или мой участник поставил ступень: членство само доверия не значит — в сеть PO
+        # входит каждый новый аккаунт, и пометка «доверие выше» ушла бы на любое письмо (круг 1.12)
+        ns = [n for n in self.tn_common(acc_id(mine), theirs) if self.db.execute(
+            "SELECT 1 FROM rules WHERE obj=? AND reach IN ('ask','write') AND (subj=? OR subj IN (SELECT id FROM agents WHERE owner=?)) LIMIT 1",
+            (n, acc_id(mine), mine)).fetchone()]
         return {"net": self.tn_ent(ns[0]), **({"nets": [self.tn_ent(n) for n in ns]} if len(ns) > 1 else {})} if ns else {}
 
     def meta_words(self, st):
