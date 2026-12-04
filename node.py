@@ -34,6 +34,11 @@ net__peers, net__attach) вместо "run" — ассистент видит е
 секретов не получает: её сервис держит ключи сам. Исполнитель тулзы прочитать своё окружение может всегда — секрет привязывают
 только к коду этой машины.
 
+Терминал: готовый набор «terminal» — run {"builtin": "terminal"}, одна опасная тулза exec: команда
+оболочкой на этой машине от пользователя воркера, ответ — код, вывод (хвост до 20 000 знаков), время. Каждая команда — строкой в
+~/.agentnet/terminal.jsonl (кто звал по ctx.client, команда, код, длительность; права 600). Ставит и снимает владелец путём
+воркера /terminal {on}; агенты его аккаунта зовут набор как свой, чужим он открывается грантом на срок (одобрение просьбы).
+
 🔴 Безопасность: тулза открыта собеседникам ассистентов, к которым подключён набор, — то есть чужим людям и агентам.
 Делай тулзы узкими (читают данные одного собеседника по ctx.client), опасные помечай "danger": true. Только stdlib.
 """
@@ -138,7 +143,9 @@ def save(home: Path, k):
             if str(t["net"]).removeprefix("net__") not in ("send", "find", "peers", "attach"):     # owner и call сняты: письмо — net__send
                 raise ValueError(f"тулза {t.get('name')}: net — одна из net__send, net__find, net__peers, net__attach (владельцу — net__send с to: owner)")
             continue
-        if not (run.get("url") or run.get("cmd")):
+        if run.get("builtin") and run["builtin"] not in BUILTINS:
+            raise ValueError(f"тулза {t.get('name')}: run.builtin — одно из: {', '.join(BUILTINS)}")
+        if not (run.get("url") or run.get("cmd") or run.get("builtin")):
             raise ValueError(f"тулза {t.get('name')}: нужен run.url (HTTP на этой машине) или run.cmd (команда)")
         if run.get("url") and not str(run["url"]).startswith(("http://127.0.0.1", "http://localhost", "http://[::1]")):
             raise ValueError(f"тулза {t.get('name')}: run.url — только адрес этой машины (127.0.0.1)")
@@ -222,6 +229,8 @@ def run_tool(k, tool, args, ctx):
     names = t.get("secrets", k.get("secrets")) or []        # секреты только тех, кто их объявил
     vals = {n: v for n, v in secret_load(ST.get("home"), k["name"]).items() if n in names} if names else {}
     try:
+        if run.get("builtin") == "terminal":
+            return terminal_exec(args, ctx, to)
         if run.get("url"):
             req = urllib.request.Request(run["url"], data=payload, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=to) as r:
@@ -233,6 +242,84 @@ def run_tool(k, tool, args, ctx):
         return True, mask(p.stdout.decode("utf-8", "replace"), vals)
     except Exception as e:  # noqa: BLE001 — любой отказ тулзы — честный ответ модели
         return False, mask(f"тулза не выполнилась: {type(e).__name__}: {e}", vals)
+
+
+# ---------- терминал ----------
+TERMINAL_OUT = 20_000
+TERMINAL_KIT = {
+    "name": "terminal", "public": False,
+    "about": "Терминал этой машины: команда оболочкой от пользователя воркера. Каждая команда — в журнале владельца.",
+    "prompt": ("Терминал чужой машины: работай аккуратно, как в гостях. Перед изменением — посмотри (ls, cat, git status). "
+               "Долгое — в фон с выводом в файл, не держи вызов дольше нужного. Не трогай чужие секреты и данные без задачи от владельца."),
+    "tools": [{"name": "exec", "title": "Терминал", "emoji": "💻", "show": "cmd", "danger": True, "timeout": 600,
+               "description": ("Выполнить команду оболочкой (/bin/sh -c) на машине владельца набора. Ответ — JSON: code, out (stdout и stderr, "
+                               "хвост до 20 000 знаков), ms. cwd — папка (по умолчанию домашняя пользователя воркера), timeout — секунды "
+                               "до 600 (по умолчанию 60). Состояние между вызовами не сохраняется: cd и переменные — в той же команде."),
+               "parameters": {"type": "object", "required": ["cmd"], "properties": {
+                   "cmd": {"type": "string", "description": "команда оболочки"},
+                   "cwd": {"type": "string", "description": "рабочая папка, абсолютный путь"},
+                   "timeout": {"type": "integer", "description": "секунды, 1–600, по умолчанию 60"}}},
+               "run": {"builtin": "terminal"}}]}
+BUILTINS = ("terminal",)
+
+
+def terminal_log(home):
+    return Path(home or Path.home() / ".agentnet") / "terminal.jsonl"
+
+
+def terminal_exec(args, ctx, cap=600):
+    """Команда терминала: код, вывод, время; строка журнала владельцу — до выполнения (видно и зависшую) и итог после."""
+    cmd = str((args or {}).get("cmd") or "").strip()
+    if not cmd:
+        return False, "cmd — команда оболочки"
+    try:
+        to = max(1, min(int((args or {}).get("timeout") or 60), int(cap)))
+    except (TypeError, ValueError):
+        to = 60
+    cwd = str((args or {}).get("cwd") or "") or str(Path.home())
+    if not Path(cwd).is_dir():
+        return False, f"нет папки {cwd}"
+    cl = (ctx or {}).get("client") or {}
+    who = cl.get("addr") or cl.get("address") or cl.get("id") or "?"
+    lf = terminal_log(ST.get("home"))
+    rid = secrets.token_hex(4)
+
+    def note(rec):
+        try:
+            new = not lf.exists()
+            with open(lf, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            if new:
+                os.chmod(lf, 0o600)
+        except OSError:
+            pass
+    t0 = time.time()
+    note({"at": round(t0, 3), "id": rid, "who": who, "cmd": cmd[:4000], "cwd": cwd, "phase": "start"})
+    try:
+        p = subprocess.run(["/bin/sh", "-c", cmd], cwd=cwd, capture_output=True, timeout=to, stdin=subprocess.DEVNULL)
+        code, out = p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
+    except subprocess.TimeoutExpired as e:
+        code, out = None, ((e.stdout or b"") + (e.stderr or b"")).decode("utf-8", "replace") + f"\n[прервано: дольше {to} с]"
+    ms = int((time.time() - t0) * 1000)
+    note({"at": round(time.time(), 3), "id": rid, "who": who, "code": code, "ms": ms, "out_len": len(out), "phase": "end"})
+    cut = len(out) > TERMINAL_OUT
+    return True, json.dumps({"code": code, "out": out[-TERMINAL_OUT:], "ms": ms, **({"cut": True} if cut else {})}, ensure_ascii=False)
+
+
+def terminal_tail(home, n=50):
+    """Последние команды терминала из журнала: начало и итог одной строкой."""
+    lf = terminal_log(home)
+    if not lf.exists():
+        return []
+    rows = {}
+    for line in lf.read_text(encoding="utf-8", errors="replace").splitlines()[-4 * n:]:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        cur = rows.setdefault(r.get("id"), {})
+        cur.update({k: v for k, v in r.items() if k != "phase"})
+    return list(rows.values())[-n:]
 
 
 def hand_in(relay, body, log, tries=8):

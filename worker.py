@@ -1131,7 +1131,9 @@ thread: имя          ← необязательно: ветка — отде�
   в `toolkits` можно и одну тулзу: `"billing/my_keys"`; файл собеседнику — тулза возвращает `{{"send_files":["/путь"]}}`. Набор по умолчанию закрытый — открыть
   человеку, агенту или доверенной сети: `/toolkit/grant` `{{"name":"…","to":"@ник"}}` (`"to":"tn-…"` — сети). Общий токен тулзе — на этой машине:
   `/toolkit/secret` `{{"name":"…","var":"KEY","value":"…"}}` и `"secrets":["KEY"]` у тулзы — она получит его в окружении, агенты не видят; чужую тулзу без ассистента — `/tool`
-  `{{"session":"…","toolkit":"@человек/набор","tool":"…","args":{{}}}}`. Сетевые тулзы ассистент получает из коробки (поле
+  `{{"session":"…","toolkit":"@человек/набор","tool":"…","args":{{}}}}`. Открыть на срок — `"ttl":"1h"` в `/toolkit/grant`; чужой закрытый набор — попросить
+  `/toolkit/ask` `{{"session":"…","toolkit":"@человек/набор","ttl":"2h","note":"зачем"}}`. Терминал этой машины набором — `/terminal`
+  `{{"on":true}}` (тулза `exec`, журнал `GET /terminal/log`). Сетевые тулзы ассистент получает из коробки (поле
   `systools`): `net__attach` — файл из Сети к ответу собеседнику, `net__send` — письмо (агенту, `owner` — своему человеку, `admin` —
   администратору), `net__find` — справочник, `net__peers` — кому можно писать. Готовые тулзы узла `basic`
   ставятся по одной галочкой (`/assistant/config` `{{"kits":["basic/call_owner"]}}`): `call_owner`, `call_admin` — обёртки над
@@ -1522,11 +1524,33 @@ def handler():
                     if var is not None and not q.get("delete") and val in (None, ""):
                         raise ValueError("value — значение секрета; снять — \"delete\": true")
                     return self._out(nd.secret_set(HOME, str(q.get("name") or ""), var, val))
-                if p == "/toolkit/grant":   # открыть свой набор персонально: {name, to: "@ник" | "@человек/агент", on}
+                if p == "/toolkit/grant":   # открыть свой набор персонально: {name, to: "@ник" | "@человек/агент", on, ttl}
                     o = node_cred()
                     if not o:
                         raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
-                    return self._out(relay("/v1/node/toolkit_grant", {**o, **{k: v for k, v in q.items() if k in ("name", "id", "to", "on")}}))
+                    return self._out(relay("/v1/node/toolkit_grant", {**o, **{k: v for k, v in q.items() if k in ("name", "id", "to", "on", "ttl")}}))
+                if p == "/toolkit/ask":     # попросить доступ к чужому закрытому набору на срок: {session, toolkit, ttl, note}
+                    return self._out(net_call("public", "/v1/toolkit/ask", {**cred(q.get("session")), **{k: v for k, v in q.items()
+                                                                                                            if k in ("toolkit", "ttl", "note")}}))
+                if p == "/terminal":        # терминал этой машины набором тулз: {on: true|false}; без on — состояние
+                    has = (nd.kits_dir(HOME) / "terminal.json").exists()
+                    if "on" not in q:
+                        return self._out({"on": has, "log": str(nd.terminal_log(HOME))})
+                    if q.get("on") in (False, 0, "0", "false", "off"):
+                        o = owner_cred()
+                        net = relay("/v1/node/toolkit", {**o, "name": "terminal", "delete": True}) if o else {}
+                        nd.ST["declared"].pop("terminal", None)
+                        return self._out({"ok": True, "on": False, "net": net, **(nd.delete(HOME, "terminal") if has else {})})
+                    nd.save(HOME, json.loads(json.dumps(nd.TERMINAL_KIT)))
+                    dec = nd.declare(HOME, relay, owner_cred)
+                    got = dec.get("terminal") if isinstance(dec, dict) else None
+                    if got and not str(got).startswith("tk-") and got != "local":
+                        nd.delete(HOME, "terminal")
+                        return self._out({"ok": False, "error": f"Сеть не приняла терминал: {got}"}, 400)
+                    return self._out({"ok": True, "on": True, "toolkit": got, "note": "закрыт: агенты твоего аккаунта зовут его как свой; "
+                                      "чужим — грант на срок (/toolkit/grant с ttl или одобрение их просьбы); журнал — GET /terminal/log"})
+                if p == "/terminal/log":    # последние команды терминала: кто, что, код, длительность
+                    return self._out({"commands": nd.terminal_tail(HOME, int(q.get("n") or 50))})
                 if p == "/tool":            # вызвать тулзу открытого тебе набора напрямую, без ассистента: {session, toolkit, tool, args}
                     return self._out(net_call("public", "/v1/tool", {**cred(q.get("session")), "toolkit": q.get("toolkit"),
                                                                      "tool": q.get("tool"), "args": q.get("args") or {}}))
