@@ -420,17 +420,18 @@ class TNets:
                 if on else f"ходы агентов твоего аккаунта участникам сети «{n['name']}» не видны")
 
     def tn_admit(self, n, acct, term, actor, feed=1):
-        """Принять аккаунт в сеть: член с концом срока term (None — бессрочно), срок — от принятия. Под LOCK."""
+        """Принять аккаунт в сеть: член с концом срока term (None — бессрочно), срок — от принятия. Переход asked → member любым
+        путём (decide, встречный invite) — заявителю одно письмо с тем же текстом аудитории, что в ответе (аудит, круги 2–3). Под LOCK."""
         until = time.time() + term if term else None
         src = (self.tn_row(n["id"], acct) or {}).get("state")
-        if src == "asked":      # переход asked → member, любым путём (decide, встречный invite): заявителю одно письмо (аудит, круг 2, п. 2)
-            self.tn_note(acct, actor, f"🔗 Тебя приняли в доверенную сеть «{n['name']}» ({n['id']}): "
-                         + self.tn_feed_text(n, bool(feed)) + ". Права писать и будить не изменились — ступень сети: {\"do\": \"level\", \"net\": \""
-                         + n["id"] + "\", \"level\": \"wake\"}")
         self.db.execute("INSERT OR REPLACE INTO tnet_members (net, acct, state, term, until, feed, by, at, source) VALUES (?,?,?,?,?,?,?,?,?)",
                         (n["id"], acct, "member", term, until, int(bool(feed)), actor, time.time(), {"invited": "invite", "asked": "ask"}.get(src, src)))
+        ft = self.tn_feed_text(n, bool(feed))        # после записи: число читателей уже без принятого
+        if src == "asked":
+            self.tn_note(acct, actor, f"🔗 Тебя приняли в доверенную сеть «{n['name']}» ({n['id']}): " + ft
+                         + ". Права писать и будить не изменились — ступень сети: {\"do\": \"level\", \"net\": \"" + n["id"] + "\", \"level\": \"wake\"}")
         R.WAKE.notify_all()
-        return {"ok": True, "member": self.ent(acct), "net": n["id"], "until": until, "feed": bool(feed), "feed_text": self.tn_feed_text(n, bool(feed)),
+        return {"ok": True, "member": self.ent(acct), "net": n["id"], "until": until, "feed": bool(feed), "feed_text": ft,
                 "next": "ступень сети пока не задана — права писать и будить не изменились; открыть сети: {\"do\": \"level\", \"net\": \"" + n["id"] + "\", \"level\": \"wake\"}"}
 
     def tn_set_level(self, n, acct, actor, key, q):
