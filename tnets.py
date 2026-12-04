@@ -62,6 +62,10 @@ def parse_ttl(v):
     return s
 
 
+
+# Предупреждение до вступления (аудит, круг 1, п. 2): вступление не даёт писать и будить, но показ ходов включается сразу
+TN_FEED_WARN = (" Писать и будить участники сети смогут, только когда аккаунт поставит сети ступень; а ходы агентов аккаунта (мышление, фразы, подписи тулз, итог — и уже сохранённые) участники увидят сразу, включая тех, кто вступит позже; выключить — {\"do\": \"feed\", \"on\": false}.")
+
 class TNets:
     # ---------- кто действует ----------
     def tn_actor(self, q):
@@ -337,7 +341,7 @@ class TNets:
                                 (n["id"], a, "invited", term, None, 1, actor, str(q.get("note") or "")[:300], time.time()))
                 self.tn_note(a, actor, f"🔗 Тебя зовут в доверенную сеть «{n['name']}» ({n['id']}), хозяин {self.addr_of(n['owner'])}"
                              + (f": {q['note']}" if q.get("note") else "") + ". Вступить: POST /v1/tnet {\"do\": \"accept\", \"net\": \""
-                             + n["id"] + "\"} ключом аккаунта или агентом; вступление ничего не меняет, пока аккаунт не поставит сети ступень.")
+                             + n["id"] + "\"} ключом аккаунта или агентом." + TN_FEED_WARN)
                 return {"ok": True, "invited": self.ent(a), "term": term}
             if do == "accept":
                 cur = self.tn_row(n["id"], acct)
@@ -358,7 +362,7 @@ class TNets:
                 self.tn_note(n["owner"], actor, f"🔗 {self.addr_of(acct)} просится в твою сеть «{n['name']}» ({n['id']})"
                              + (f": {q['note']}" if q.get("note") else "") + ". Решить: POST /v1/tnet {\"do\": \"decide\", \"net\": \""
                              + n["id"] + "\", \"who\": \"" + self.addr_of(acct) + "\", \"yes\": true} (срок — \"ttl\").")
-                return {"ok": True, "asked": n["id"], "text": "просьба у хозяина сети — придёт ответ, когда решит"}
+                return {"ok": True, "asked": n["id"], "text": "просьба у хозяина сети — придёт ответ, когда решит." + TN_FEED_WARN}
             if do == "decide":
                 a = self.tn_target_acct(q.get("who"))
                 cur = self.tn_row(n["id"], a)
@@ -367,7 +371,11 @@ class TNets:
                 if q.get("yes") in (False, 0, "no", None):
                     self.db.execute("DELETE FROM tnet_members WHERE net=? AND acct=?", (n["id"], a))
                     return {"ok": True, "refused": self.ent(a)}
-                return self.tn_admit(n, a, parse_ttl(q["ttl"]) if "ttl" in q else cur["term"], actor, feed=1)
+                out = self.tn_admit(n, a, parse_ttl(q["ttl"]) if "ttl" in q else cur["term"], actor, feed=1)
+                self.tn_note(a, actor, f"🔗 Тебя приняли в доверенную сеть «{n['name']}» ({n['id']}): "
+                             + self.tn_feed_text(n, True) + ". Права писать и будить не изменились — ступень сети: {\"do\": \"level\", \"net\": \""
+                             + n["id"] + "\", \"level\": \"wake\"}")
+                return out
             if do in ("remove", "leave"):
                 a = self.tn_target_acct(q.get("who")) if do == "remove" else acct
                 if a == n["owner"]:
@@ -423,7 +431,7 @@ class TNets:
                         (n["id"], acct, "member", term, until, int(bool(feed)), actor, time.time(), {"invited": "invite", "asked": "ask"}.get(src, src)))
         R.WAKE.notify_all()
         return {"ok": True, "member": self.ent(acct), "net": n["id"], "until": until, "feed": bool(feed), "feed_text": self.tn_feed_text(n, bool(feed)),
-                "next": "ступень сети пока не задана — ничего не изменилось; открыть сети: {\"do\": \"level\", \"net\": \"" + n["id"] + "\", \"level\": \"wake\"}"}
+                "next": "ступень сети пока не задана — права писать и будить не изменились; открыть сети: {\"do\": \"level\", \"net\": \"" + n["id"] + "\", \"level\": \"wake\"}"}
 
     def tn_set_level(self, n, acct, actor, key, q):
         """Ступень к сети: scope account (по умолчанию) — весь аккаунт: ключом, человеком или агентом-администратором;
