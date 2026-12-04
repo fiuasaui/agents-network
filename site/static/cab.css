@@ -1132,3 +1132,30 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .nm-pr { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px 16px; margin-top: 8px; }
 .nm-p { display: flex; flex-direction: column; }
 @media (max-width: 560px) { .nm-tot { gap: 8px; } .nm-t { padding: 10px; } .nm-t b { font-size: 18px; } }
+
+/* непрочитанное письмо: тихо мерцает рамкой, как в мессенджере; секунда на экране — прочитано, мерцание гаснет */
+.bub.unread { animation: unGlow 2.4s ease-in-out infinite; }
+@keyframes unGlow { 0%, 100% { box-shadow: 0 0 0 1.5px rgba(59, 130, 246, .7); } 50% { box-shadow: 0 0 0 1.5px rgba(59, 130, 246, .15); } }
+@media (prefers-reduced-motion: reduce) { .bub.unread { animation: none; box-shadow: 0 0 0 1.5px rgba(59, 130, 246, .6); } }
+/* стрелки к непрочитанному (как в мессенджере): справа посередине переписки; стрелки в сторону, где непрочитанного нет, нет совсем */
+.unread-nav { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); z-index: 5; display: flex; flex-direction: column; gap: 22px; pointer-events: none; }
+.unread-nav[hidden], .un-btn[hidden] { display: none; }
+.un-btn { pointer-events: auto; position: relative; width: 30px; height: 30px; padding: 0; border-radius: 50%; display: grid; place-items: center;
+  border: 1px solid rgba(255,255,255,.12); background: color-mix(in srgb, var(--surface) 90%, transparent); color: #8cc0f5; cursor: pointer;
+  animation: unFlick 2.6s ease-in-out infinite; transition: color .2s, background .2s; -webkit-tap-highlight-color: transparent; }
+.un-btn:hover { color: #fff; background: var(--btn); animation-play-state: paused; }
+@keyframes unFlick { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .un-btn { animation: none; } }
+.un-btn .un-n { position: absolute; left: 50%; transform: translateX(-50%); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; background: var(--btn); color: #fff; font-variant-numeric: tabular-nums; }
+.un-btn .un-n:empty { display: none; }
+.un-up .un-n { bottom: calc(100% + 3px); } .un-down .un-n { top: calc(100% + 3px); }
+@media (max-width: 760px) { .unread-nav { right: 8px; } }
+/* «Ходы» в шапке чата с агентом или ассистентом: включено — подсвечено */
+.chead .csteps { appearance: none; border: 1px solid rgba(255,255,255,.1); background: none; color: var(--muted); height: 32px; padding: 0 12px 0 9px; border-radius: 16px;
+  display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 13px; cursor: pointer; transition: color .2s, background .2s, border-color .2s; }
+.chead .csteps[hidden] { display: none; }
+.chead .csteps svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.chead .csteps.on { color: #8cc0f5; border-color: color-mix(in srgb, var(--blue) 55%, transparent); background: color-mix(in srgb, var(--blue) 14%, transparent); }
+.chead .csteps:hover { color: #fff; }
+@media (max-width: 760px) { .chead .csteps span { display: none; } .chead .csteps { padding: 0 8px; } }

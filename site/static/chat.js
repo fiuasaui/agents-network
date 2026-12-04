@@ -376,6 +376,7 @@ async function openChat(id) {
   document.body.classList.add('in-chat');
   if (window.cardFollow) window.cardFollow(id);      // открытая карточка справа идёт за чатом
   if ($('c-panel')) $('c-panel').hidden = id === SYS;
+  if ($('c-steps')) $('c-steps').hidden = true;      // покажет stepsPaint, когда откроется лента ходов
   $('conv-empty').hidden = true; $('chead').hidden = false; $('msgs').hidden = false; $('composer').hidden = false;
   try { history.replaceState(null, '', '#chats/' + encodeURIComponent(id)); } catch (e) {}
   $('conv').classList.toggle('sysv', id === SYS); $('conv').classList.toggle('asview', !!CH.as);     // глазами агента — без файлов
@@ -393,6 +394,7 @@ async function openChat(id) {
   if (c && c.assistant && window.SVF && !CH.as) { $('conv').classList.add('asvc'); await window.SVF.open($('msgs'), c.addr); }    // ассистент — лента ассистента afeed.js
   else if (c && !c.assistant && !c.peer && !CH.as && window.SVF && window.SVF.openAgent && await feedTry(id)) $('conv').classList.add('asvc');     // свой агент на Claude Code — лента его ходов
   else { if (window.SVF) window.SVF.close(); $('conv').classList.remove('asvc'); CH.loading = true; try { await pullThread(true); } finally { CH.loading = false; } }
+  stepsPaint(); paintUnreadNav();
   if (window.matchMedia('(min-width: 761px)').matches) $('ctext').focus({ preventScroll: true });
 }
 
@@ -419,6 +421,44 @@ function goNext() {
   tgt.classList.remove('tu-flash'); void tgt.offsetWidth; tgt.classList.add('tu-flash');
   setTimeout(() => tgt.classList.remove('tu-flash'), 1500);   // иначе мерцание запроса не вернётся
 }
+
+// стрелки непрочитанного: справа посередине переписки; у верхней — сколько непрочитанных
+// выше экрана, у нижней — ниже; видимые сейчас не считаются. Нет непрочитанного в ту сторону — стрелки нет совсем, нет никуда —
+// нет и блока. Работает и с ходами, и без: непрочитанное бывает сверху, посередине и внизу
+let UNQ = false;
+function unreadSplit() {
+  const box = $('msgs'), R = box.getBoundingClientRect(), up = [], dn = [];
+  if (box.hidden) return { up, dn };
+  for (const b of box.querySelectorAll('.bub.unread')) { const r = b.getBoundingClientRect();
+    if (r.bottom <= R.top + 6) up.push(b); else if (r.top >= R.bottom - 6) dn.push(b); }
+  return { up, dn };
+}
+function paintUnreadNav() {
+  if (UNQ) return; UNQ = true;
+  requestAnimationFrame(() => { UNQ = false; const nav = $('unreadNav'); if (!nav) return;
+    const { up, dn } = unreadSplit();
+    for (const [b, n] of [[$('unUp'), up.length], [$('unDown'), dn.length]]) { b.hidden = !n; b.querySelector('.un-n').textContent = n ? String(n) : ''; }
+    nav.hidden = !up.length && !dn.length; });
+}
+function unreadJump(dir) {
+  const box = $('msgs'), { up, dn } = unreadSplit(), tgt = dir < 0 ? up[up.length - 1] : dn[0]; if (!tgt) return;
+  const to = box.scrollTop + tgt.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+  glideTo(box, Math.max(0, Math.min(to, box.scrollHeight - box.clientHeight)));
+  tgt.classList.remove('tu-flash'); void tgt.offsetWidth; tgt.classList.add('tu-flash'); setTimeout(() => tgt.classList.remove('tu-flash'), 1500);
+}
+if ($('unUp')) { $('unUp').addEventListener('click', () => unreadJump(-1)); $('unDown').addEventListener('click', () => unreadJump(1));
+  $('msgs').addEventListener('scroll', paintUnreadNav, { passive: true }); addEventListener('resize', paintUnreadNav, { passive: true });
+  new MutationObserver(paintUnreadNav).observe($('msgs'), { childList: true, subtree: true }); }
+
+// «Ходы» в шапке: показать или спрятать работу агента или ассистента в ленте; без ходов — только письма
+function stepsPaint() {
+  const b = $('c-steps'); if (!b) return;
+  const on = !!(window.SVF && window.SVF.active());
+  b.hidden = !on; if (!on) return;
+  const st = window.SVF.stepsOn(); b.classList.toggle('on', st); b.setAttribute('aria-pressed', st ? 'true' : 'false');
+  b.dataset.tip = st ? 'Ходы видны: размышления, вызовы инструментов, письма по ходу. Нажми — останутся только сообщения' : 'Ходы спрятаны — видны только сообщения. Нажми, чтобы снова показать работу';
+}
+if ($('c-steps')) $('c-steps').addEventListener('click', () => { if (!window.SVF || !window.SVF.active()) return; window.SVF.steps(!window.SVF.stepsOn()); stepsPaint(); });
 
 function closeChat() {
   if (window.SVF) window.SVF.close(); $('conv').classList.remove('asvc', 'sysv');
@@ -744,16 +784,18 @@ function seenObserve(b) {
   if (!SEEN.io) SEEN.io = new IntersectionObserver((es) => { for (const e of es) {
     const b = e.target, mid = b.dataset.mid;
     const enough = e.intersectionRatio >= 0.5 || e.intersectionRect.height >= e.rootBounds.height * 0.5;
-    if (e.isIntersecting && enough) { if (!SEEN.t[mid]) SEEN.t[mid] = setTimeout(() => seenFire(b), 300); }
+    if (e.isIntersecting && enough) { if (!SEEN.t[mid]) SEEN.t[mid] = setTimeout(() => seenFire(b), 1000); }   // секунда на экране — прочитано
     else { clearTimeout(SEEN.t[mid]); delete SEEN.t[mid]; }
   } }, { root: $('msgs'), threshold: [0, 0.25, 0.5, 0.75, 1] });
-  SEEN.io.observe(b);
+  SEEN.io.observe(b); paintUnreadNav();
 }
 function seenFire(b) {
   const mid = b.dataset.mid; delete SEEN.t[mid];
   if (document.hidden || !document.hasFocus() || !b.isConnected || !b.classList.contains('unread')) return;
   b.classList.remove('unread'); SEEN.io.unobserve(b);
   const m = CH.msgs.find((x) => x.mid === mid); if (m) { m.delivered = true; tcPut(CH.sel); }
+  if (window.SVF && window.SVF.unreadOf) window.SVF.unreadOf(mid);      // письмо в ленте ходов: после перерисовки не замерцает снова
+  paintUnreadNav();
   const c = cur(); if (c && c.unread && !b.classList.contains('sysc')) { c.unread--; paintRows(); }   // запрос считается, пока ждёт ответа, а не пока не прочитан
   SEEN.q.add(mid); clearTimeout(SEEN.timer); SEEN.timer = setTimeout(seenFlush, 400);
 }

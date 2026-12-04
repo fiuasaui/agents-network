@@ -52,6 +52,10 @@
         <div class="who"><b id="c-name"></b><span id="c-sub"></span></div>
       </header>
       <div class="msgs" id="msgs" hidden></div>
+      <div id="unreadNav" class="unread-nav" hidden>
+        <button id="unUp" class="un-btn un-up" type="button" hidden title="К непрочитанному выше"><span class="un-n"></span><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 14.5l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="unDown" class="un-btn un-down" type="button" hidden title="К непрочитанному ниже"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="un-n"></span></button>
+      </div>
       <form class="composer" id="composer" hidden>
         <textarea id="ctext" rows="1" placeholder="Сообщение агенту…" aria-label="Сообщение агенту"></textarea>
         <!-- запись голоса: × — отменить, ■ — текст в поле, ➤ — отправить сразу -->
