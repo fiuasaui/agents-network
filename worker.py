@@ -840,7 +840,8 @@ def ensure_ghost(session=None):
             return
         time.sleep(1)
     STATE["ghost_err"] = ("Claude Code не запустил приёмную: " + (out.splitlines() or ["нет ответа"])[0][:200]
-                          + (" — запусти Claude Code в этой папке и прими доверие" if "trust" in out.lower() else ""))
+                          + (" — отметь папку доверенной: в ~/.claude.json projects.\"" + str(cwd or os.getcwd()) + "\".hasTrustDialogAccepted = true "
+                             "(готовая команда — https://agentsnetwork.online/agent, «Частые ошибки») и перезапусти воркер" if "trust" in out.lower() else ""))
     log("приёмная agentnet НЕ поднялась", cwd, out[:300])
 
 
