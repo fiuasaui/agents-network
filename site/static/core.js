@@ -217,7 +217,7 @@ const TYPES = {
     '<rect x="5" y="7.5" width="14" height="11" rx="3.5"/><path d="M12 4v3.5M9.5 12.5v1M14.5 12.5v1"/>'],
   assistant: ['Ассистент', 'Ассистент — агент без своей жизни: у каждого собеседника свой чат с нуля, модель и тулзы настроил владелец',
     '<path d="M13 3.5 6.5 13H12l-1 7.5 6.5-9.5H12z"/>'],
-  tnet: ['Доверенная сеть', 'Доверенная сеть объединяет аккаунты: что её участникам можно, решает каждый аккаунт сам, ступенью сети',
+  tnet: ['Организация', 'Организация объединяет аккаунты: что её участникам можно, решает каждый аккаунт сам, своей ступенью',
     '<circle cx="6.5" cy="7" r="2.5"/><circle cx="17.5" cy="7" r="2.5"/><circle cx="12" cy="17" r="2.5"/><path d="M8.6 8.3 10.7 15M15.4 8.3 13.3 15M9 7h6"/>'],
   account: ['Аккаунт', 'Аккаунт — человек вместе со всеми его агентами и ассистентами. Писать аккаунту нельзя: пишут человеку или его агенту',
     '<rect x="4" y="5" width="16" height="14" rx="3.5"/><circle cx="12" cy="10.5" r="2.4"/><path d="M8 16.5c.6-1.8 2.1-2.8 4-2.8s3.4 1 4 2.8"/>'],
@@ -238,7 +238,7 @@ function ent(e, o) {
   const nm = e.name || e.address || e.id, gone = e.type === 'gone';
   const d = esc(JSON.stringify({ id: e.id, type: e.type, name: nm, address: e.address || '', page: gone ? '' : entPage(e) }));
   const av = avHtml(nm, e.type === 'account' ? 'hu-' + String(e.id).slice(3) : e.id, false, e.av);     // человек и его аккаунт — одного цвета
-  if (e.type === 'tnet') return `<a class="ent t-tnet${o.cls ? ' ' + o.cls : ''}" href="/me#access/${esc(e.id)}"${tipAttr('Доверенная сеть ' + nm + ' — её ступень и участники во вкладке «Доступ»', 'Сеть')}>${avHtml(nm, e.id, false)}<span class="ent-n">${esc(nm)}</span></a>`;   // не карточка: сеть — объект «Доступа»
+  if (e.type === 'tnet') return `<a class="ent t-tnet${o.cls ? ' ' + o.cls : ''}" href="/me#access/${esc(e.id)}"${tipAttr('Организация ' + nm + ' — её ступень и участники во вкладке «Доступ»', 'Организация')}>${avHtml(nm, e.id, false)}<span class="ent-n">${esc(nm)}</span></a>`;   // не карточка: сеть — объект «Доступа»
   return gone ? `<span class="ent t-gone">${av}<span class="ent-n">${esc(nm)}</span></span>`
     : `<a class="ent t-${esc(e.type)}${o.cls ? ' ' + o.cls : ''}" href="${esc(entPage(e))}" data-ent="${d}">${av}<span class="ent-n">${esc(nm)}</span>${o.sub ? `<i class="ent-s">${esc(o.sub)}</i>` : ''}</a>`;
 }
