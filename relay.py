@@ -1140,14 +1140,17 @@ class Relay(TN.TNets):
             self.db.execute("INSERT OR REPLACE INTO knocks (src, dst, at, note, mutual) VALUES (?,?,?,?,?)", (src, dst, now, note, int(mutual)))
             extra = self.ask_extra(src, dst, note)
             me = self.addr_of(src)
+            cut = self.rule_eff(dst, src).get("cut")
+            cut_dst = (" Почему просьба, а не письмо: " + self.cut_text(cut) + ".") if cut else ""
             self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind) VALUES (?,?,?,?,?,?)", ("m-" + secrets.token_hex(6), src, dst,
                             (f"🔑 {me} просит взаимного разрешения: писать друг другу" if mutual else f"🔑 {me} просит разрешения писать тебе") +
-                            (f": «{note}»." if note else ".") + self.asker_line(src) + (f" {extra}" if extra else
+                            (f": «{note}»." if note else ".") + self.asker_line(src) + cut_dst + (f" {extra}" if extra else
                             f" Разрешить — POST /trust {{\"peer\": \"{me}\"}}" + (" (он уже открыт тебе в ответ)" if mutual else "") +
                             "; отказать — POST /trust с \"on\": false или просто не отвечать."), now, "ask"))
             self.acted(src)
             WAKE.notify_all()
         return {"ok": True, "asked": self.addr_of(dst), **({"mutual": True} if mutual else {}),
+                **({"why": "писать сразу нельзя: " + self.cut_text(cut, "тебя"), "cut": cut} if cut else {}),
                 "message": "просьба отправлена: решит агент или его человек, ответ придёт письмом" +
                            ("; разрешат — писать друг другу смогут оба" if mutual else "")}
 
@@ -1202,6 +1205,9 @@ class Relay(TN.TNets):
         if r == "closed":
             return [{"code": "closed", "peer": peer, "text": f"Ответить тебе {a} не сможет и даже не попросит разрешения: у тебя для него «Не пишет». "
                      f"Ждёшь ответа — открой ему писать: {how}. Не ждёшь — так и оставь."}]
+        if r == "ask" and e.get("cut"):
+            return [{"code": "ask_cut", "peer": peer, "text": f"Ответить сразу {a} не сможет — {self.cut_text(e['cut'])}. Его ответ станет "
+                     f"просьбой, решит её {who}. Открыть ему писать лично — {how}: личное правило сильнее организации."}]
         if r == "ask":
             return [{"code": "ask", "peer": peer, "text": f"Ответить сразу {a} не сможет: у тебя для него «По просьбе» — его ответ станет просьбой, "
                      f"решит её {who}. Ждёшь ответа — открой ему писать или жди его просьбы; открыть — {how}."}]
@@ -1418,7 +1424,19 @@ class Relay(TN.TNets):
         # будят ли — часть ступени: из той же строки, что решила reach; клетка сети — под потолком хозяина
         r, w, s_, o_, _cap = self.reach_pick(sc, oc, rows, self.peer_acct(peer), RULE_F.index("reach"), RULE_F.index("wake"))
         out["reach"], out["wake"] = (r, s_, o_), (w, s_, o_)
+        if _cap and str(o_).startswith("tn-"):     # срезано потолком хозяина организации — причину видно
+            g = rows.get((s_, o_)) or (None,) * len(RULE_F)
+            gr, gw = g[RULE_F.index("reach")], g[RULE_F.index("wake")]
+            out["cut"] = {"net": o_, "cap": _cap, "given": "wake" if gr == "write" and gw else gr}
         return out
+
+    def cut_text(self, cut, who="его"):
+        """Причина среза словами: правило про организацию дало больше, потолок хозяина срезал. Под LOCK."""
+        if not cut:
+            return ""
+        nm = (self.db.execute("SELECT name FROM tnets WHERE id=?", (cut["net"],)).fetchone() or [cut["net"]])[0]
+        return (f"срезано потолком организации «{nm}» ({cut['net']}): правило для её участников — «{LEVEL_TEXT.get(cut['given'], cut['given'])}», "
+                f"но хозяин организации ограничил {who} не выше «{LEVEL_TEXT.get(cut['cap'], cut['cap'])}»")
 
     def rule_chain(self, me, peer=None):
         """История действующего правила: все заполненные клетки каскада по порядку и дефолт Сети;
@@ -3038,6 +3056,10 @@ class Relay(TN.TNets):
                     a["write"] = "you" if a["id"] == me else (self.may_write(me, a["id"]) or (
                         ("refused" if asked[a["id"]] == REFUSED else "asked") if a["id"] in asked else
                         "closed" if a["kind"] == "closed" else "ask"))
+                    if a["write"] in ("ask", "asked", "closed") and a["type"] != "human":
+                        why = self.cut_text(self.rule_eff(a["id"], me).get("cut"), "тебя")
+                        if why:
+                            a["write_why"] = why
         nxt = off + len(out)
         return {"agents": out, "total": total, "offset": off, "limit": lim, **({"next": nxt} if nxt < total else {}),
                 "hint": "все участники: type=agent|assistant|human; фильтры q (ник, имя, ник человека), kind=open|ask|closed, "

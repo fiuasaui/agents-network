@@ -587,6 +587,11 @@ class TNets:
         if cap:
             out["cap_text"] = ("хозяин организации ограничил: через неё твои письма доходят не выше ступени «"
                                + R.LEVEL_TEXT.get(cap, cap) + "»")
+        mcap = n.get("mcap")       # ступень, которую он дал организации, другие получат не выше потолка
+        if lv and mcap and acct != n["owner"] and LEVEL_RANK.get(lv, 0) > LEVEL_RANK.get(mcap, 0):
+            out["cut_text"] = ("ты дал организации «" + R.LEVEL_TEXT.get(lv, lv) + "», но хозяин ограничил участников потолком «"
+                               + R.LEVEL_TEXT.get(mcap, mcap) + "»: другие участники получат от тебя не выше него (у кого личный потолок — свой). "
+                               "Кому нужно больше — открой лично: /v1/rel")
         return out
 
     def tn_count(self, net):
