@@ -123,22 +123,23 @@ body.cab-page.in-app { height: 100dvh; overflow: hidden; background: var(--bg); 
 .composer .ib[disabled] { opacity: .5; cursor: progress; } .composer .ib[hidden] { display: none; }
 /* запись голоса: своя строка над полем, поле и вложения остаются доступны */
 .composer.recording #cmic, .composer.recording #csend { display: none; }
-.rec { flex-basis: 100%; order: -2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; font-variant-numeric: tabular-nums;
+/* строка записи — только #rec: у идущей минуты класс «seg rec», общий .rec растягивал её на всю строку (@george, 05.12) */
+#rec { flex-basis: 100%; order: -2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; font-variant-numeric: tabular-nums;
   background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); border-radius: 22px; padding: 2px 4px 2px 2px; }
-.rec[hidden] { display: none; }
-.rec .ib { width: 38px; height: 38px; }
+#rec[hidden] { display: none; }
+#rec .ib { width: 38px; height: 38px; }
 .rec-wave { flex: 1; min-width: 60px; height: 32px; display: block; }
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: #e5534b; animation: recPulse 1.2s infinite; flex: none; }
-.rec.paused .rec-dot { animation: none; background: #e3b341; }
+#rec.paused .rec-dot { animation: none; background: #e3b341; }
 @keyframes recPulse { 50% { opacity: .25; transform: scale(.8); } }
 .rec-time { color: var(--ink); font-size: 14px; white-space: nowrap; min-width: 42px; }
 .rec-max { color: var(--muted); }
 .rec-pause { font-size: 13px; color: #8b98a5; }
 .rec-stop svg { fill: #e5534b; stroke: none; }
-.rec-segs { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 0 8px 6px; }
+.rec-segs { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; padding: 0 8px 6px; }
 .rec-segs[hidden], .rec-warn[hidden] { display: none; }
-.seg-cap { font-size: 11px; color: var(--muted); margin-right: 2px; }
-.seg { min-width: 24px; height: 20px; padding: 0 5px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px;
+.seg-cap { font-size: 11px; color: var(--muted); margin-right: 4px; }
+.seg { min-width: 26px; height: 22px; font-variant-numeric: tabular-nums; padding: 0 5px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px;
   border: 1px solid rgba(255,255,255,.14); color: var(--muted); transition: background 200ms var(--ease), border-color 200ms var(--ease); }
 .seg.rec, .seg.tail { border-color: rgba(229,83,75,.55); color: #fca5a5; }
 .seg.up { border-style: dashed; border-color: rgba(148,163,184,.75); color: var(--ink); animation: segUp 1.2s ease-in-out infinite; }
@@ -1231,6 +1232,10 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .tn-m { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 34px; }
 .tn-m .ent { justify-self: start; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tn-mb { display: inline-flex; gap: 6px; }
+.tn-mb { align-items: center; }
+.tn-capsel { height: 30px; font-size: 13px; padding: 0 8px; border-radius: 8px; max-width: 200px; }
+.tn-code { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tn-code code { font-size: 13px; padding: 4px 8px; border-radius: 8px; background: rgba(255, 255, 255, .06); user-select: all; }
 .tn-r { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 14px; }
 .tn-r span { color: var(--muted); white-space: normal; }
 .tn-act { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }

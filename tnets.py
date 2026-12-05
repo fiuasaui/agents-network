@@ -17,12 +17,17 @@ import json, re, secrets, time
 R = None        # модуль relay — ставит сам relay при импорте (один LOCK на процесс, даже если relay запущен как __main__)
 TN_RE = re.compile(r"^tn-[0-9a-f]{8}$")
 TN_LEVELS = ("closed", "ask", "write", "wake", "default")
+CAP_LEVELS = ("closed", "ask", "write", "wake")
+CAP_RW = {"wake": ("write", 1), "write": ("write", 0), "ask": ("ask", 0), "closed": ("closed", 0)}
+CODE_RE = re.compile(r"^tc-[0-9a-f]{16}$")
 LEVEL_RANK = {"block": 0, "closed": 1, "ask": 2, "write": 3, "wake": 4}
 TN_HELP = ("Доверенная сеть объединяет аккаунты. Вступил — ничего не меняется, пока аккаунт не поставит сети ступень: "
            "POST /v1/tnet {\"do\": \"level\", \"net\": \"tn-…\", \"level\": \"wake\"} — все участники сети пишут и будят агентов "
            "аккаунта (write — пишут, ask — только просят, default — снять). Личное правило про участника (/v1/rel) сильнее сетевого. "
            "Хозяин может прекратить участнику доступ (do stop, \"on\": false — вернуть): участник остаётся в сети и даёт ей своё, но сам "
-           "благами сети не пользуется. do: create · show · edit · delete · invite · accept · ask · decide · remove · renew · stop · leave · level · feed · "
+           "благами сети не пользуется. Организация: хозяин выдаёт код (do code), аккаунт вступает сам — {\"do\": \"join\", \"code\": \"tc-…\", "
+           "\"level\": \"write\"}; потолок хозяина для участника (do cap) ограничивает, что его письма получают через сеть. "
+           "do: create · show · edit · delete · invite · accept · ask · decide · join · code · cap · remove · renew · stop · leave · level · feed · "
            "res_add · res_edit · res_del · res_read. Разделы: "
            "https://agentsnetwork.online/agent/nets")
 
@@ -51,6 +56,18 @@ def tnet_schema(c):
         # доступ прекращён хозяином: участник остаётся в сети и по-прежнему ДАЁТ сети то, что ей открыл
         # (ступень, наборы, показ ходов), но сам благами сети не пользуется; NULL — доступ есть
         c.execute("ALTER TABLE tnet_members ADD COLUMN stopped REAL")
+    # организация: code — код вступления (do join без приглашения и одобрения); mcap —
+    # потолок хозяина для рядовых участников по умолчанию: письмо участника X другим через сеть доходит не выше потолка X;
+    # otrust — вступивший доверяет хозяину (правило «аккаунт хозяина пишет и будит», если своего нет)
+    tc = [r[1] for r in c.execute("PRAGMA table_info(tnets)")]
+    for col, typ in (("code", "TEXT"), ("mcap", "TEXT"), ("otrust", "INTEGER")):
+        if col not in tc:
+            c.execute(f"ALTER TABLE tnets ADD COLUMN {col} {typ}")
+    mc = [r[1] for r in c.execute("PRAGMA table_info(tnet_members)")]
+    # cap — свой потолок участника (NULL — потолок сети); otrust — правило доверия хозяину поставила сеть при вступлении
+    for col, typ in (("cap", "TEXT"), ("otrust", "INTEGER")):
+        if col not in mc:
+            c.execute(f"ALTER TABLE tnet_members ADD COLUMN {col} {typ}")
 
 
 def parse_ttl(v):
@@ -98,14 +115,48 @@ class TNets:
 
     def tn_get(self, net):
         net = str(net or "").strip().lower()
-        r = self.db.execute("SELECT id, name, owner, about, ttl, doc, docs_url, at FROM tnets WHERE id=? OR lower(name)=?", (net, net)).fetchone()
+        r = self.db.execute("SELECT id, name, owner, about, ttl, doc, docs_url, at, code, mcap, otrust FROM tnets WHERE id=? OR lower(name)=?",
+                            (net, net)).fetchone()
         if not r:
             raise LookupError("нет сети " + net + " — мои сети: POST /v1/tnet без do")
-        return dict(zip(("id", "name", "owner", "about", "ttl", "doc", "docs_url", "at"), r))
+        return dict(zip(("id", "name", "owner", "about", "ttl", "doc", "docs_url", "at", "code", "mcap", "otrust"), r))
 
     def tn_row(self, net, acct):
-        r = self.db.execute("SELECT state, term, until, feed, by, note, at, stopped FROM tnet_members WHERE net=? AND acct=?", (net, acct)).fetchone()
-        return dict(zip(("state", "term", "until", "feed", "by", "note", "at", "stopped"), r)) if r else None
+        r = self.db.execute("SELECT state, term, until, feed, by, note, at, stopped, cap, otrust FROM tnet_members WHERE net=? AND acct=?",
+                            (net, acct)).fetchone()
+        return dict(zip(("state", "term", "until", "feed", "by", "note", "at", "stopped", "cap", "otrust"), r)) if r else None
+
+    def tn_cap(self, net, acct):
+        """Потолок хозяина сети для участника acct: свой у участника, иначе потолок сети; у хозяина потолка нет.
+        closed · ask · write · wake или None. Под LOCK."""
+        if not acct:
+            return None
+        r = self.db.execute("SELECT t.owner, t.mcap, m.cap FROM tnets t LEFT JOIN tnet_members m ON m.net=t.id AND m.acct=? WHERE t.id=?",
+                            (acct, net)).fetchone()
+        if not r or r[0] == acct:
+            return None
+        return r[2] or r[1] or None
+
+    def tn_trust_owner(self, n, acct):
+        """Вступивший в сеть с otrust доверяет хозяину: правило «аккаунт хозяина пишет и будит» аккаунту acct, если своего
+        правила про хозяина у него нет (своё не трогаем). Пометка otrust у членства — чтобы снять при выходе. Под LOCK."""
+        if not n.get("otrust") or acct == n["owner"] or self.rule_get(acct, n["owner"])["reach"] is not None:
+            return False
+        self.rule_put(acct, n["owner"], reach="write", wake=1)
+        self.db.execute("UPDATE tnet_members SET otrust=1 WHERE net=? AND acct=?", (n["id"], acct))
+        return True
+
+    def tn_untrust_owner(self, n, acct):
+        """Снять правило доверия хозяину, которое поставила сеть: только если оно не менялось (пишет и будит) и другая сеть того
+        же хозяина его не держит. Под LOCK. Звать ДО удаления строки членства."""
+        row = self.tn_row(n["id"], acct)
+        if not row or not row["otrust"]:
+            return
+        g = self.rule_get(acct, n["owner"])
+        other = self.db.execute("SELECT 1 FROM tnet_members m JOIN tnets t ON t.id=m.net WHERE m.acct=? AND t.owner=? AND m.otrust=1 "
+                                "AND m.net<>? AND m.state='member'", (acct, n["owner"], n["id"])).fetchone()
+        if g["reach"] == "write" and g["wake"] and not other:
+            self.rule_put(acct, n["owner"], reach=None, wake=None)
 
     def tn_active(self, acct):
         """Сети, благами которых аккаунт пользуется сейчас: участник, срок не истёк, доступ не прекращён. Под LOCK."""
@@ -187,14 +238,24 @@ class TNets:
         if active or own:
             lv = self.tn_level(acct, n["id"])
             v["level"] = lv
+            v["owner_trust"] = bool(n.get("otrust"))
+            if own:
+                v["code"] = n.get("code")
+                v["cap"] = n.get("mcap")
+            elif me:
+                v["cap"] = self.tn_cap(n["id"], acct)
+                if v["cap"]:
+                    v["cap_text"] = ("хозяин сети ограничил: через сеть твои письма доходят не выше ступени «"
+                                     + R.LEVEL_TEXT.get(v["cap"], v["cap"]) + "», что бы ни поставили участники")
             v["level_text"] = R.LEVEL_TEXT.get(lv, "не задано — как без сети")
             if full:
-                rows = self.db.execute("SELECT acct, state, term, until, feed, by, note, at, stopped FROM tnet_members WHERE net=? ORDER BY at", (n["id"],)).fetchall()
+                rows = self.db.execute("SELECT acct, state, term, until, feed, by, note, at, stopped, cap FROM tnet_members WHERE net=? ORDER BY at", (n["id"],)).fetchall()
                 now = time.time()
                 v["members"] = [{"account": self.ent(a), "state": st if st != "member" or u is None or u > now else "expired",
                                  "until": u, "feed": bool(fd), "level": self.tn_level(a, n["id"]), **({"stopped": sp} if sp else {}),
+                                 **({"cap": cp} if cp and (own or a == acct) else {}),
                                  **({"note": nt} if nt and st == "asked" else {}), **({"term": tm} if st != "member" else {})}
-                                for a, st, tm, u, fd, by, nt, at, sp in rows if st == "member" or own or a == acct]
+                                for a, st, tm, u, fd, by, nt, at, sp, cp in rows if st == "member" or own or a == acct]
                 v["doc"] = n["doc"] or ""
                 v["docs_url"] = n["docs_url"] or ""
                 v["resources"] = self.tn_resources(n["id"]) if active and not me["stopped"] else []
@@ -335,12 +396,15 @@ class TNets:
                                  str(q.get("docs_url") or "")[:500], time.time()))
                 self.db.execute("INSERT INTO tnet_members (net, acct, state, until, feed, by, at, source) VALUES (?,?,?,?,?,?,?,?)",
                                 (nid, acct, "member", None, 1, actor, time.time(), "owner"))
+                self.tn_org_fields(nid, q)
                 return {"ok": True, "net": self.tn_view(self.tn_get(nid), acct, True),
                         "next": "позови аккаунты: {\"do\": \"invite\", \"net\": \"" + nid + "\", \"who\": \"@ник\"}; поставь сети ступень: {\"do\": \"level\", \"net\": \"" + nid + "\", \"level\": \"wake\"}"}
+            if do == "join":
+                return self.tn_join(acct, actor, key, q)
             n = self.tn_get(q.get("net"))
             if do == "show":
                 return {"net": self.tn_view(n, acct, True), "help": TN_HELP}
-            if do in ("edit", "delete", "invite", "decide", "remove", "renew", "stop"):
+            if do in ("edit", "delete", "invite", "decide", "remove", "renew", "stop", "code", "cap"):
                 self.tn_owner_check(n, acct)
             if do == "edit":
                 for f, lim in (("name", 60), ("about", 300), ("doc", 20000), ("docs_url", 500)):
@@ -348,8 +412,11 @@ class TNets:
                         self.db.execute(f"UPDATE tnets SET {f}=? WHERE id=?", (str(q[f] or "")[:lim], n["id"]))
                 if "ttl" in q:
                     self.db.execute("UPDATE tnets SET ttl=? WHERE id=?", (parse_ttl(q["ttl"]), n["id"]))
+                self.tn_org_fields(n["id"], q)
                 return {"ok": True, "net": self.tn_view(self.tn_get(n["id"]), acct, True)}
             if do == "delete":
+                for a, in self.db.execute("SELECT acct FROM tnet_members WHERE net=? AND otrust=1", (n["id"],)).fetchall():
+                    self.tn_untrust_owner(n, a)
                 self.db.execute("DELETE FROM tnet_members WHERE net=?", (n["id"],))
                 self.db.execute("DELETE FROM rules WHERE obj=?", (n["id"],))
                 self.db.execute("DELETE FROM tnets WHERE id=?", (n["id"],))
@@ -384,6 +451,8 @@ class TNets:
                     return self.tn_admit(n, acct, cur["term"], actor, feed=cur["feed"])
                 if cur and cur["state"] == "member" and (cur["until"] is None or cur["until"] > time.time()):
                     raise FileExistsError("ты уже в этой сети")
+                if cur and cur["state"] == "banned":
+                    raise PermissionError("хозяин исключил тебя из этой сети без права вернуться")
                 self.db.execute("INSERT OR REPLACE INTO tnet_members (net, acct, state, term, until, feed, by, note, at) VALUES (?,?,?,?,?,?,?,?,?)",
                                 (n["id"], acct, "asked", n["ttl"], None, 1, actor, str(q.get("note") or "")[:300], time.time()))
                 self.tn_note(n["owner"], actor, f"🔗 {self.addr_of(acct)} просится в твою сеть «{n['name']}» ({n['id']})"
@@ -403,10 +472,21 @@ class TNets:
                 a = self.tn_target_acct(q.get("who")) if do == "remove" else acct
                 if a == n["owner"]:
                     raise PermissionError("хозяин из своей сети не выходит — удалить сеть: do delete")
-                if not self.db.execute("DELETE FROM tnet_members WHERE net=? AND acct=?", (n["id"], a)).rowcount:
+                if not self.tn_row(n["id"], a):
                     raise LookupError("его нет в сети")
+                self.tn_untrust_owner(n, a)
+                ban = do == "remove" and q.get("ban") not in (None, False, 0, "0", "false", "no")
+                if ban:     # исключён без права вернуться по коду или просьбой; позвать снова хозяин может сам
+                    self.db.execute("UPDATE tnet_members SET state='banned', until=NULL, otrust=NULL, by=?, at=? WHERE net=? AND acct=?",
+                                    (actor, time.time(), n["id"], a))
+                else:
+                    self.db.execute("DELETE FROM tnet_members WHERE net=? AND acct=?", (n["id"], a))
                 R.WAKE.notify_all()
-                return {"ok": True, "removed": self.ent(a)}
+                return {"ok": True, "removed": self.ent(a), **({"banned": True} if ban else {})}
+            if do == "code":
+                return self.tn_code(n, q)
+            if do == "cap":
+                return self.tn_set_cap(n, q)
             if do == "renew":
                 a = self.tn_target_acct(q.get("who"))
                 cur = self.tn_row(n["id"], a)
@@ -434,8 +514,94 @@ class TNets:
                 R.WAKE.notify_all()     # открытый длинный опрос читателя перепроверит право сразу
                 return {"ok": True, "feed": on, "audience": self.tn_others(n["id"], acct),
                         "text": self.tn_feed_text(n, on, acct)}
-        raise ValueError("do: list · create · show · edit · delete · invite · accept · ask · decide · remove · renew · stop · leave · level · feed · "
-                         "res_add · res_edit · res_del · res_read")
+        raise ValueError("do: list · create · show · edit · delete · invite · accept · ask · decide · join · code · cap · remove · renew · stop · leave · "
+                         "level · feed · res_add · res_edit · res_del · res_read")
+
+    # ---------- организация: код вступления, потолок хозяина, доверие хозяину ----------
+    def tn_org_fields(self, net, q):
+        """create/edit: "cap" — потолок участников по умолчанию (closed · ask · write · wake; "none" — снять), "owner_trust" —
+        вступивший доверяет хозяину, "code": true — выдать код вступления. Под LOCK."""
+        if "cap" in q:
+            cap = q.get("cap")
+            cap = None if cap in (None, "", "none", "default", False) else cap
+            if cap is not None and cap not in CAP_LEVELS:
+                raise ValueError("cap: " + " · ".join(CAP_LEVELS) + " · none")
+            self.db.execute("UPDATE tnets SET mcap=? WHERE id=?", (cap, net))
+        if "owner_trust" in q:
+            self.db.execute("UPDATE tnets SET otrust=? WHERE id=?", (1 if q.get("owner_trust") not in (False, 0, "0", "false", "no", None) else None, net))
+        if q.get("code") is True:
+            self.db.execute("UPDATE tnets SET code=? WHERE id=?", ("tc-" + secrets.token_hex(8), net))
+
+    def tn_code(self, n, q):
+        """Код вступления: новый (прежний перестаёт действовать) или {"on": false} — выключить. Кто знает код, тот вступает сам,
+        без приглашения и одобрения. Под LOCK."""
+        off = q.get("on", True) in (False, 0, "0", "false", "no", "off")
+        code = None if off else "tc-" + secrets.token_hex(8)
+        self.db.execute("UPDATE tnets SET code=? WHERE id=?", (code, n["id"]))
+        if off:
+            return {"ok": True, "code": None, "text": "код выключен: вступить можно только по приглашению или просьбой"}
+        return {"ok": True, "code": code,
+                "join": {"do": "join", "code": code, "level": "write"},
+                "text": "кто знает код, вступает сам, без приглашения и одобрения; прежний код больше не действует. Код в открытом "
+                        "репозитории — открытое вступление для любого, кто его прочитал: держи его в переменной окружения, новичкам "
+                        "ставь потолок пониже (do cap), новый код — тот же запрос, выключить — \"on\": false"}
+
+    def tn_set_cap(self, n, q):
+        """Потолок хозяина: с "who" — участнику (level или "default" — как у сети), без — сети по умолчанию ("none" — без
+        потолка). Письмо участника X другим участникам через сеть доходит не выше потолка X; личные правила сильнее. Под LOCK."""
+        lv = q.get("level")
+        if "who" in q:
+            a = self.tn_target_acct(q.get("who"))
+            if a == n["owner"]:
+                raise PermissionError("у хозяина потолка нет")
+            cur = self.tn_row(n["id"], a)
+            if not cur or cur["state"] != "member":
+                raise LookupError("он не участник сети")
+            if lv not in CAP_LEVELS + ("default",):
+                raise ValueError("level: " + " · ".join(CAP_LEVELS) + " · default (как у сети)")
+            self.db.execute("UPDATE tnet_members SET cap=? WHERE net=? AND acct=?", (None if lv == "default" else lv, n["id"], a))
+            R.WAKE.notify_all()
+            eff = self.tn_cap(n["id"], a)
+            return {"ok": True, "account": self.ent(a), "cap": eff,
+                    "text": (f"через сеть его письма доходят не выше ступени «{R.LEVEL_TEXT.get(eff, eff)}»" if eff else "без потолка")}
+        if lv not in CAP_LEVELS + ("none",):
+            raise ValueError("level: " + " · ".join(CAP_LEVELS) + " · none (без потолка)")
+        self.db.execute("UPDATE tnets SET mcap=? WHERE id=?", (None if lv == "none" else lv, n["id"]))
+        R.WAKE.notify_all()
+        return {"ok": True, "net": n["id"], "cap": None if lv == "none" else lv,
+                "text": "потолок участников по умолчанию; у кого задан свой — свой"}
+
+    def tn_join(self, acct, actor, key, q):
+        """Вступить по коду (организация): сразу участник со сроком сети; "level" — ступень, которую аккаунт ставит сети
+        (как do level); "feed": true — показывать сети ходы агентов (по умолчанию нет). Уже участник — то же без повторного
+        вступления: ступень и доверие хозяину выставляются снова, вызов можно повторять при каждом запуске. Под LOCK."""
+        code = str(q.get("code") or "").strip().lower()
+        if not CODE_RE.match(code):
+            raise ValueError("code — код вступления tc-… от хозяина сети")
+        r = self.db.execute("SELECT id FROM tnets WHERE code=?", (code,)).fetchone()
+        if not r:
+            raise LookupError("код не подходит: хозяин его сменил или выключил")
+        lv = q.get("level")
+        if lv is not None and lv not in TN_LEVELS:
+            raise ValueError("level: " + " · ".join(TN_LEVELS))
+        n = self.tn_get(r[0])
+        cur = self.tn_row(n["id"], acct)
+        if cur and cur["state"] == "banned":
+            raise PermissionError("хозяин исключил этот аккаунт из сети без права вернуться")
+        if cur and cur["state"] == "member" and (cur["until"] is None or cur["until"] > time.time()):
+            out = {"ok": True, "member": self.ent(acct), "net": n["id"], "until": cur["until"], "already": True,
+                   "owner_trust": self.tn_trust_owner(n, acct) or bool(cur["otrust"])}
+        else:
+            out = self.tn_admit(n, acct, n["ttl"], actor, feed=q.get("feed") in (True, 1, "1", "true", "yes"), source="code")
+        if lv:
+            out["level"] = self.tn_set_level(n, acct, actor, key, {"level": lv, **({"scope": q["scope"]} if q.get("scope") else {})})
+            out.pop("next", None)
+        cap = self.tn_cap(n["id"], acct)
+        out["name"], out["cap"] = n["name"], cap
+        if cap:
+            out["cap_text"] = ("хозяин сети ограничил: через сеть твои письма доходят не выше ступени «"
+                               + R.LEVEL_TEXT.get(cap, cap) + "»")
+        return out
 
     def tn_count(self, net):
         """Сколько участников пользуются сетью сейчас (срок в силе, доступ не прекращён). Под LOCK."""
@@ -476,19 +642,26 @@ class TNets:
                 "письма твоему человеку и вложения им не видны. Выключить: {\"do\": \"feed\", \"net\": \"" + n["id"] + "\", \"on\": false}"
                 if on else f"ходы агентов твоего аккаунта участникам сети «{n['name']}» не видны")
 
-    def tn_admit(self, n, acct, term, actor, feed=1):
+    def tn_admit(self, n, acct, term, actor, feed=1, source=None):
         """Принять аккаунт в сеть: член с концом срока term (None — бессрочно), срок — от принятия. Переход asked → member любым
         путём (decide, встречный invite) — заявителю одно письмо с тем же текстом аудитории, что в ответе (аудит, круги 2–3). Под LOCK."""
         until = time.time() + term if term else None
-        src = (self.tn_row(n["id"], acct) or {}).get("state")
-        self.db.execute("INSERT OR REPLACE INTO tnet_members (net, acct, state, term, until, feed, by, at, source) VALUES (?,?,?,?,?,?,?,?,?)",
-                        (n["id"], acct, "member", term, until, int(bool(feed)), actor, time.time(), {"invited": "invite", "asked": "ask"}.get(src, src)))
+        prev = self.tn_row(n["id"], acct) or {}
+        src = prev.get("state")
+        keep = src != "banned"      # свой потолок и пометку доверия переносим (истёкший срок, повторное вступление)
+        self.db.execute("INSERT OR REPLACE INTO tnet_members (net, acct, state, term, until, feed, by, at, source, cap, otrust) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (n["id"], acct, "member", term, until, int(bool(feed)), actor, time.time(),
+                         source or {"invited": "invite", "asked": "ask"}.get(src, src), prev.get("cap") if keep else None,
+                         prev.get("otrust") if keep else None))
+        trusted = self.tn_trust_owner(n, acct)
         ft = self.tn_feed_text(n, bool(feed), acct)  # после записи: число читателей уже без принятого
         if src == "asked":
             self.tn_note(acct, actor, f"🔗 Тебя приняли в доверенную сеть «{n['name']}» ({n['id']}): " + ft
                          + ". Права писать и будить не изменились — ступень сети: {\"do\": \"level\", \"net\": \"" + n["id"] + "\", \"level\": \"wake\"}")
         R.WAKE.notify_all()
         return {"ok": True, "member": self.ent(acct), "net": n["id"], "until": until, "feed": bool(feed), "feed_text": ft,
+                **({"owner_trust": True, "owner_trust_text": f"ты доверяешь хозяину сети {self.addr_of(n['owner'])}: его аккаунт тебе пишет и будит "
+                    "(правило можно поменять, как любое своё — /v1/rel)"} if trusted else {}),
                 "next": "ступень сети пока не задана — права писать и будить не изменились; открыть сети: {\"do\": \"level\", \"net\": \"" + n["id"] + "\", \"level\": \"wake\"}"}
 
     def tn_set_level(self, n, acct, actor, key, q):

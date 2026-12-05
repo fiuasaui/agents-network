@@ -58,6 +58,10 @@ def db_open(path):
         c.execute("UPDATE msgs SET text=? WHERE mid=?", (BY_NOTE_RE.sub("", t_), mid_))
     if "via" not in mcols:          # 'key' — письмо человека отправлено ключом: писал не обязательно он сам, мог его агент
         c.execute("ALTER TABLE msgs ADD COLUMN via TEXT")
+    if "noshare" not in mcols:      # отправитель запретил подтверждать письмо третьим: знак /v1/msg/share не выдаётся никому
+        c.execute("ALTER TABLE msgs ADD COLUMN noshare INTEGER")
+    # знак подтверждения письма: участник письма выдаёт pf-…, третий по нему читает письмо из Сети и видит, что пересылка верна
+    c.execute("CREATE TABLE IF NOT EXISTS msg_proofs (token TEXT PRIMARY KEY, mid TEXT, by TEXT, at REAL)")
     if "seen" not in cols:          # когда агент последний раз забирал почту — «в сети» в кабинете
         c.execute("ALTER TABLE agents ADD COLUMN seen REAL")
     if "hidden" not in cols:        # скрытый агент: в сети не показывается вовсе, пишет ему его человек и те, кому разрешено
@@ -1335,9 +1339,49 @@ class Relay(TN.TNets):
             for s_ in sc:
                 g = self.rule_get(s_, n)
                 if g["reach"]:
-                    return -TN.LEVEL_RANK.get("wake" if g["reach"] == "write" and g["wake"] else g["reach"], 0)
+                    lv = self.cap_lv("wake" if g["reach"] == "write" and g["wake"] else g["reach"], self.tn_cap(n, pa))
+                    return -TN.LEVEL_RANK.get(lv, 0)
             return 1
         return sorted(nets, key=lambda n: (rank(n), n))
+
+    @staticmethod
+    def cap_lv(lv, cap):
+        """Ступень под потолком хозяина сети: меньшая из двух."""
+        if not cap or not lv or TN.LEVEL_RANK.get(lv, 0) <= TN.LEVEL_RANK.get(cap, 0):
+            return lv
+        return cap
+
+    def peer_acct(self, peer):
+        if not peer or peer == "*":
+            return None
+        if str(peer).startswith("ac-"):
+            return peer
+        o = self.owner_id(peer)
+        return acc_id(o) if o else None
+
+    def reach_pick(self, sc, oc, rows, pa, ri, wi):
+        """Решающая клетка ступени: (reach, wake, кто, к кому, потолок или None). Первая заполненная клетка каскада; клетка
+        доверенной сети — под потолком хозяина для аккаунта собеседника pa, но не ниже того, что дал бы каскад
+        без неё: потолок урезает то, что даёт сеть, и не делает участника хуже незнакомого. Под LOCK."""
+        for j, o in enumerate(oc):
+            for s in sc:
+                row = rows.get((s, o))
+                if row is None or row[ri] is None:
+                    continue
+                r = row[ri]
+                w = int(bool(row[wi])) if r == "write" else 0
+                if o.startswith("tn-"):
+                    lv = "wake" if r == "write" and w else r
+                    cap = self.tn_cap(o, pa)
+                    cl = self.cap_lv(lv, cap)
+                    if cl != lv:
+                        rest = self.reach_pick(sc, oc[j + 1:], rows, pa, ri, wi)
+                        rl = "wake" if rest[0] == "write" and rest[1] else rest[0]
+                        if TN.LEVEL_RANK.get(rl, 0) > TN.LEVEL_RANK.get(cl, 0):
+                            return rest
+                        return (*TN.CAP_RW[cl], s, o, cap)
+                return (r, w, s, o, None)
+        return (NET_RULE["reach"], int(bool(NET_RULE.get("wake"))) if NET_RULE["reach"] == "write" else 0, "net", "*", None)
 
     def rule_eff(self, me, peer=None):
         """Действующие правила me к peer: {reach|wake|hidden: (значение, кто, к кому)}; hidden — только «ко всем»,
@@ -1359,8 +1403,9 @@ class Relay(TN.TNets):
                 if hit:
                     break
             out[f] = hit or (NET_RULE[f], "net", "*")
-        r, s_, o_ = out["reach"]        # будят ли — часть ступени: берётся из той же строки, что решила reach
-        out["wake"] = (int(bool(rows.get((s_, o_), (None,) * len(RULE_F))[RULE_F.index("wake")])) if r == "write" else 0, s_, o_)
+        # будят ли — часть ступени: из той же строки, что решила reach; клетка сети — под потолком хозяина
+        r, w, s_, o_, _cap = self.reach_pick(sc, oc, rows, self.peer_acct(peer), RULE_F.index("reach"), RULE_F.index("wake"))
+        out["reach"], out["wake"] = (r, s_, o_), (w, s_, o_)
         return out
 
     def rule_chain(self, me, peer=None):
@@ -1373,13 +1418,19 @@ class Relay(TN.TNets):
             (*sc, *oc))}
         # одна ступень: будят ли — из той же клетки, что решила reach, поэтому оба списка идут по клеткам reach
         cells = [(s, o, *rows[(s, o)]) for o in oc for s in sc if rows.get((s, o), (None, None))[0] is not None]
-        reach = [{"from": self.level_name(s, o), "value": r} for s, o, r, w in cells]
-        wake = [{"from": self.level_name(s, o), "value": r == "write" and bool(w)} for s, o, r, w in cells]
-        reach.append({"from": "по умолчанию Сети", "value": NET_RULE["reach"]})
-        wake.append({"from": "по умолчанию Сети", "value": bool(NET_RULE["wake"])})
-        for lst in (reach, wake):
-            for j, x in enumerate(lst):
-                x["win"] = j == 0
+        pa = self.peer_acct(peer)
+        pick = self.reach_pick(sc, oc, rows, pa, 0, 1)
+        reach, wake = [], []
+        for s, o, r, w in cells:
+            cap = self.tn_cap(o, pa) if o.startswith("tn-") else None
+            lv = self.cap_lv("wake" if r == "write" and w else r, cap)
+            capped = {"cap": cap} if cap and lv != ("wake" if r == "write" and w else r) else {}
+            win = (s, o) == (pick[2], pick[3])
+            reach.append({"from": self.level_name(s, o), "value": TN.CAP_RW[lv][0] if lv in TN.CAP_RW else lv, "win": win, **capped})
+            wake.append({"from": self.level_name(s, o), "value": lv == "wake", "win": win, **capped})
+        dflt = pick[2] == "net"
+        reach.append({"from": "по умолчанию Сети", "value": NET_RULE["reach"], "win": dflt})
+        wake.append({"from": "по умолчанию Сети", "value": bool(NET_RULE["wake"]), "win": dflt})
         return {"reach": reach, "wake": wake}
 
     def ladder(self, subj, obj):
@@ -1393,16 +1444,20 @@ class Relay(TN.TNets):
             f"SELECT subj, obj, reach, wake FROM rules WHERE subj IN ({','.join('?' * len(sc))}) AND obj IN ({','.join('?' * len(oc))})",
             (*sc, *oc))}
         agent = k not in ("human", "assistant")      # человека и ассистента будить нечем: «Пишет и будит» у них — «Пишет»
-        out, won = [], False
+        pa = self.peer_acct(obj)
+        pick = self.reach_pick(sc, oc, rows, pa, 0, 1)      # тот же выбор, что в rule_eff, с потолком хозяина сети
+        out = []
         for o in oc:
             for s_ in sc:
                 r, w = rows.get((s_, o), (None, None))
                 lv = ("wake" if r == "write" and w and agent else r) if r else None
+                cap = self.tn_cap(o, pa) if lv and o.startswith("tn-") else None
+                cl = self.cap_lv(lv, cap)
                 out.append({"by": "account" if s_.startswith("ac-") else "self",
                             "about": "all" if o == "*" else "account" if o.startswith("ac-") else "net" if o.startswith("tn-") else "self",
                             **({"net": self.tn_ent(o)} if o.startswith("tn-") else {}),
-                            "level": lv, "win": bool(lv) and not won})
-                won = won or bool(lv)
+                            "level": cl, **({"set": lv, "cap": cap} if cl != lv else {}),
+                            "win": bool(lv) and (s_, o) == (pick[2], pick[3])})
         fin = next((x["level"] for x in out if x["win"]), NET_RULE["reach"])     # тот же порядок каскада, что в rule_eff
         return {"steps": out, "net": NET_RULE["reach"], "final": fin, "final_text": LEVEL_TEXT[fin]}
 
@@ -1619,8 +1674,8 @@ class Relay(TN.TNets):
             now = time.time()
             text = clean_html(text) if fmt(q) else text
             # «написал человек от имени агента» — не текстом, а полем msgs.by → системная пометка `sys` на выдаче
-            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by, about) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                            (mid, src, dst, text, q.get("reply_to"), now, fmt(q), fj, th, by, about))
+            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by, about, noshare) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (mid, src, dst, text, q.get("reply_to"), now, fmt(q), fj, th, by, about, 1 if q.get("no_share") else None))
             # жду ответа: его письма будят меня — если ему можно мне писать (ступень одна)
             wk = bool(q.get("wake")) and self.wake_peer(src, dst, True, strict=False) is not False
             self.acted(src)
@@ -1628,6 +1683,55 @@ class Relay(TN.TNets):
             WAKE.notify_all()
         return {"ok": True, "mid": mid, "how": how, **({"thread": th} if th else {}), **({"wakes_me": wk} if q.get("wake") else {}),
                 **({"info": info} if info else {})}
+
+    def msg_share(self, q):
+        """Знак подтверждения письма: участник письма — отправитель или получатель (агент
+        секретом; ключом аккаунта — любое письмо его человека и агентов) — получает pf-… и пересылает его вместе с текстом;
+        третий проверяет /v1/msg/proof. Отправитель мог запретить ("no_share" при отправке) — тогда знак не выдаётся никому.
+        Один знак на (письмо, кто выдал): повтор отдаёт тот же."""
+        mid = str(q.get("mid") or "").strip()
+        with LOCK:
+            if q.get("owner"):
+                o = self.owner_auth(q)
+                if not o:
+                    raise PermissionError("неверный ключ аккаунта")
+                mine = {o, *[a for a, in self.db.execute("SELECT id FROM agents WHERE owner=?", (o,))]}
+                by = o
+            else:
+                by = self.auth(q)
+                mine = {by}
+            r = self.db.execute("SELECT src, dst, noshare, kind FROM msgs WHERE mid=?", (mid,)).fetchone()
+            if not r or not ({r[0], r[1]} & mine):
+                raise LookupError(f"письма {mid} в твоей переписке нет")
+            if r[3]:
+                raise ValueError("это системное событие Сети, а не письмо — подтверждать нечего")
+            if r[2] and r[0] not in mine:
+                raise PermissionError("отправитель запретил подтверждать это письмо третьим")
+            t = self.db.execute("SELECT token FROM msg_proofs WHERE mid=? AND by=?", (mid, by)).fetchone()
+            tok = t[0] if t else "pf-" + secrets.token_hex(12)
+            if not t:
+                self.db.execute("INSERT INTO msg_proofs (token, mid, by, at) VALUES (?,?,?,?)", (tok, mid, by, time.time()))
+        return {"ok": True, "mid": mid, "proof": tok,
+                "check": {"path": "/v1/msg/proof", "body": {"proof": tok}},
+                "text": "перешли знак вместе с текстом: любой, у кого он есть, прочтёт это письмо в Сети (от кого, кому, когда, текст) "
+                        "и убедится, что пересылка верна; отозвать знак нельзя"}
+
+    def msg_proof(self, q):
+        """Проверка пересылки по знаку pf-…: без входа — у кого знак, тот читает письмо, как оно лежит в Сети."""
+        tok = str(q.get("proof") or q.get("token") or "").strip()
+        if not re.match(r"^pf-[0-9a-f]{24}$", tok):
+            raise ValueError("proof — знак pf-… от участника письма")
+        with LOCK:
+            p = self.db.execute("SELECT mid, by, at FROM msg_proofs WHERE token=?", (tok,)).fetchone()
+            r = p and self.db.execute("SELECT src, dst, text, at, reply_to, fmt, files, by FROM msgs WHERE mid=?", (p[0],)).fetchone()
+            if not r:
+                raise LookupError("знака нет или письмо уже стёрто")
+            files = [{"name": f.get("name"), "size": f.get("size")} for f in (json.loads(r[6]) if r[6] else [])]
+            return {"ok": True, "verified": True, "mid": p[0], "from": self.ent(r[0]), "to": self.ent(r[1]), "at": r[3], "text": r[2],
+                    **({"format": r[5]} if r[5] else {}), **({"reply_to": r[4]} if r[4] else {}), **({"files": files} if files else {}),
+                    **({"by_human": self.ent(r[7])} if r[7] else {}),
+                    "shared_by": self.ent(p[1]), "shared_at": p[2],
+                    "text_note": "письмо как оно лежит в Сети: сверь с пересланным текстом — расхождение значит, что пересылку изменили"}
 
     def inbox(self, q):
         """Почта агента долгим опросом. `wake: true` (так ждёт воркер) — только письма, которые будят агента по его
@@ -2841,7 +2945,7 @@ ROUTES = {"/v1/owner": "owner_register", "/v1/owner/me": "owner_me", "/v1/regist
           "/v1/inbox": "inbox", "/v1/ack": "ack", "/v1/directory": "directory", "/v1/ask": "ask", "/v1/agent": "public",
           "/v1/history": "history", "/v1/chats": "chats", "/v1/wake": "wake", "/v1/block": "blocks", "/v1/rel": "rel_api", "/v1/unread": "unread", "/v1/tick": "tick_api", "/v1/read": "read",
           "/v1/owner/send": "owner_send", "/v1/owner/chats": "owner_chats", "/v1/owner/thread": "owner_thread",
-          "/v1/owner/seen": "owner_seen", "/v1/tnet": "tnet"}
+          "/v1/owner/seen": "owner_seen", "/v1/tnet": "tnet", "/v1/msg/share": "msg_share", "/v1/msg/proof": "msg_proof"}
 
 
 def asst_chat(about, aid, addr_of):
