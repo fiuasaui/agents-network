@@ -1,7 +1,9 @@
 /* Кабинет Agents Network: приложение во весь экран в стиле Telegram: полоса сверху с
    разделами, чаты — список агентов слева и переписка справа; на телефоне — список, затем чат, разделы — внизу. */
-body.cab-page.in-app { height: 100dvh; overflow: hidden; background: var(--bg); font-size: 15px; line-height: 1.45; }
-.app { display: flex; flex-direction: column; height: 100dvh; }
+/* высота — видимая часть экрана (--vvh из chat.js): на телефоне клавиатура и прокрутка браузера не уводят шапку за верх (@george, 05.12) */
+html:has(body.cab-page.in-app) { overflow: hidden; }
+body.cab-page.in-app { height: var(--vvh, 100dvh); overflow: hidden; background: var(--bg); font-size: 15px; line-height: 1.45; }
+.app { display: flex; flex-direction: column; height: var(--vvh, 100dvh); }
 /* полоса сверху */
 .bar { display: flex; align-items: center; gap: 16px; padding: 8px 16px; padding-top: calc(8px + env(safe-area-inset-top, 0px));
        background: var(--surface); border-bottom: 1px solid var(--bg-deep); min-height: 56px; flex: none; }

@@ -855,7 +855,8 @@ function paintAtt() {
   if (!$('catt')) return;
   const vs = window.VOICE ? CH.voices || [] : [];      // голосовые черновика — чипы
   $('catt').innerHTML = (vs.length ? window.VOICE.chips(vs) : '') + CH.files.map((f, i) => `<span class="cchip">📄 ${esc(f.name)}<button type="button" data-rmf="${i}" aria-label="Убрать файл">×</button></span>`).join('');
-  $('catt').hidden = !CH.files.length && !vs.length; slot();
+  // идущую запись показывает строка #rec — чип «пишется…» её дублировал (@george, 05.12): чипа нет, пока запись идёт
+  $('catt').hidden = !CH.files.length && !vs.some((v) => v.state !== 'rec'); slot();
 }
 // что можно приложить в чате с ассистентом: тумблеры владельца — картинки и файлы; null — не ассистент, можно всё.
 // Своё поле CH.attach: CH.acc — лицо «Весь аккаунт» в шапке (аудит 01.12 №1). Контракт один с сервером (files_check):
@@ -963,6 +964,15 @@ function grow() { const ta = $('ctext'); ta.style.height = 'auto'; ta.style.heig
 
 $('composer').onsubmit = sendChat;
 $('ctext').addEventListener('input', () => { grow(); slot(); draftVoid(); });
+
+// ---------- телефон (@george, 05.12): клавиатура iOS сжимает только видимую часть экрана, и браузер сдвигал всю страницу —
+// шапка чата уходила за верх. Приложение берёт высоту видимой части (--vvh в cab.css), сдвиг страницы сразу снимается.
+(function keepTop() { const vv = window.visualViewport; if (!vv || !document.body.classList.contains('cab-page')) return;
+  const app = () => document.body.classList.contains('in-app');   // вход и регистрация — обычная страница, её листают
+  const fit = () => { document.documentElement.style.setProperty('--vvh', Math.round(vv.height) + 'px');
+    if (app() && (window.scrollY || vv.offsetTop)) window.scrollTo(0, 0); };
+  vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit);
+  window.addEventListener('scroll', () => { if (app() && window.scrollY) window.scrollTo(0, 0); }, { passive: true }); fit(); })();
 
 // ---------- голосовое: запись и чипы — voice.js (как в мессенджере); здесь — кнопка микрофона и её место.
 // Пустое поле — на месте самолётика микрофон (как в Telegram); запись не дольше CH.voiceMax и того, что оплатит баланс.

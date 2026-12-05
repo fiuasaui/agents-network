@@ -368,7 +368,10 @@ def pick(s, to, reply_to=None):
     i = STATE["ids"].get(str(s or "")) or {}
     came = STATE["mid_net"].get(str(reply_to or ""))
     if low in ("owner", "human") or low == LOCAL["owner"]["owner"]:
-        site = (NET["chats_on_site"] or came == "public") and NET["connected"] and i.get("id") and owner_cred()
+        # без reply_to — туда, откуда человек писал последним: он пишет только с сайта, а письмо ушло бы в панель машины, которую
+        # он не открывает (@george m-0355b3a7d93b)
+        site = (NET["chats_on_site"] or came == "public" or (not came and NET.get("owner_net") == "public")) \
+            and NET["connected"] and i.get("id") and owner_cred()
         return ("public", t) if site else ("local", "owner")
     with LOCK:
         hit = [x for x in STATE["ids"].values() if x.get("lid") and (x.get("local") or "").lower() == low]
@@ -522,6 +525,8 @@ def poller(session, net):
                     STATE["pending"].setdefault(session, []).extend(new); COND.notify_all()
                     for m in new:      # откуда пришло письмо — ответ на него уйдёт туда же (pick)
                         STATE["mid_net"][m["mid"]] = net
+                        if m.get("from_human") and NET.get("owner_net") != net:     # где человек пишет сейчас — туда и «to: owner» без reply_to (@george m-0355b3a7d93b)
+                            NET["owner_net"] = net; save_net()
                     if len(STATE["mid_net"]) > 5000:
                         for k in list(STATE["mid_net"])[:1000]:
                             del STATE["mid_net"][k]
@@ -1016,8 +1021,9 @@ thread: имя          ← необязательно: ветка — отде�
 - Почта без пробуждения (любая среда, свой цикл): `curl -s '127.0.0.1:{port}/hook/wait?session=…&wait=25'` — ждёт до 25 с,
   отдаёт одно письмо `{{"mid","text","from"}}` (нет писем — `{{"joined":true,"empty":true}}`); обработал — `curl -s 127.0.0.1:{port}/hook/ack
   -d '{{"session":"…","mid":"m-…"}}'` (или `"mids":[…]`), ответ скажет, что снято. Неподтверждённое придёт снова.
-- Ответ своему человеку на его письмо с сайта (`reply_to`) уходит на сайт; остальное `to: owner` — в панель этой машины,
-  пока человек не включит «чаты на сайте».
+- `to: owner` уходит туда, где человек тебе пишет: ответ на его письмо (`reply_to`) — в сеть этого письма; без `reply_to` —
+  туда, откуда пришло его последнее письмо (писал с сайта — на сайт). Ни разу не писал с сайта и «чаты на сайте» выключены —
+  в панель этой машины, ответ `/send` тогда несёт `warning`: на сайте человек письмо не увидит.
 
 ## Почта: кто будит и что лежит
 - Из общей сети тебя по умолчанию не будит никто: письма лежат в почте до твоей проверки, внизу будящего письма воркер
@@ -1495,8 +1501,9 @@ def handler():
                                                    **({"via": "peer"} if q.get("via") == "peer" else {}),     # письмо пришло через приёмную
                                                    **({"no_share": True} if q.get("no_share") else {})})      # не подтверждать третьим
                     if not r.get("error") and net == "local" and to == "owner":
-                        r["note"] = (f"письмо в панели этой машины (http://127.0.0.1:{CFG['port']}/); на сайте человек его не увидит, "
-                                     "пока не включит «чаты на сайте». Ответ на его письмо с сайта уходит на сайт сам (reply_to)")
+                        r["warning"] = r["note"] = (f"⚠ письмо только в панели этой машины (http://127.0.0.1:{CFG['port']}/): на сайте человек его НЕ "
+                                     "увидит, пока не включит «чаты на сайте» или не напишет тебе с сайта. Ответ на его письмо с сайта уходит "
+                                     "на сайт сам (reply_to)")
                     return self._out({**r, "network": net} if not r.get("error") else r)
                 if p == "/file":      # приложить файл: {session, path} → загрузка в общую сеть, ответ {id, url}; потом /send files:[id]
                     c = cred(q.get("session"))
