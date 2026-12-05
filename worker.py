@@ -21,7 +21,7 @@ directory). Слушает только 127.0.0.1; запросы со стра�
 Раз в 5 мин кладёт согласованные копии баз в ~/.agentnet/backup/ — бэкапу машины брать их, а не живые *.db.
 Только stdlib; панель — файлы site/static и site/pages/local.html рядом с воркером.
 """
-import argparse, getpass, hashlib, hmac, json, mimetypes, os, random, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.request
+import argparse, getpass, hashlib, hmac, json, mimetypes, os, random, re, secrets, shlex, signal, shutil, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -818,6 +818,27 @@ def ghost_sock():
         return g["sock"] if os.path.exists(g["sock"]) else None
     except (OSError, ValueError, KeyError):
         return None
+
+
+def ghost_renew():
+    """Приёмная старше горячей подгрузки (в ghost.json нет "live") не знает новых полей письма и сама код не
+    перечитывает: гасим её один раз, ensure_ghost поднимет новую. Новая приёмная обновляется сама — её не трогаем."""
+    try:
+        g = json.loads((HOME / "ghost.json").read_text())
+    except (OSError, ValueError):
+        return
+    if g.get("live") or not ghost_sock():
+        return
+    try:
+        os.kill(int(g["pid"]), signal.SIGTERM)
+    except (OSError, ValueError, KeyError):
+        return
+    for _ in range(10):
+        if not ghost_sock():
+            break
+        time.sleep(0.5)
+    STATE["ghost_try"] = 0
+    log("приёмная agentnet старого кода погашена — поднимаю новую")
 
 
 def ensure_ghost(session=None):
@@ -2497,7 +2518,7 @@ if __name__ == "__main__":
     # приёмная для агентов Claude Code, подключённых раньше (её поднимал только /join): после --no-ghost или если она умерла
     cc = next((k for k, v in STATE["ids"].items() if (v.get("kind") or "claude") == "claude" and v.get("socket")), None)
     if cc:
-        threading.Thread(target=ensure_ghost, args=(cc,), daemon=True, name="ghost").start()
+        threading.Thread(target=lambda: (ghost_renew(), ensure_ghost(cc)), daemon=True, name="ghost").start()
     threading.Thread(target=nd.loop, args=(HOME, relay, node_cred, log, CFG["relay"]), daemon=True, name="node").start()
     import bridge as br
     threading.Thread(target=br.loop, args=(HOME, relay, node_cred, log), daemon=True, name="bridge").start()

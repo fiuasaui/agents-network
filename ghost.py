@@ -186,6 +186,37 @@ def handle(blob, port, mysock):
             log("подсказка не доставлена", f["name"], e)
 
 
+LIVE = {"mtime": None, "mod": None}
+
+
+def live_handle():
+    """Разбор письма — по нынешнему ghost.py на диске: приёмная живёт неделями фоновой задачей Claude Code, а автообновление
+    воркера меняет только файл. Файл изменился — грузим его заново и берём
+    оттуда handle; сокет, pid и запись сессии остаются прежними. Новый код не загрузился — работает прежний, с записью в журнал."""
+    try:
+        mt = os.stat(__file__).st_mtime
+    except OSError:
+        return LIVE["mod"].handle if LIVE["mod"] else handle
+    if LIVE["mtime"] is None:
+        LIVE["mtime"] = mt
+    elif mt != LIVE["mtime"]:
+        LIVE["mtime"] = mt
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("ghost_live", __file__)
+            mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+            mod.HOME = HOME
+            if LIVE["mod"]:
+                mod.REFUSED.update(LIVE["mod"].REFUSED)
+            else:
+                mod.REFUSED.update(REFUSED)
+            LIVE["mod"] = mod
+            log("приёмная взяла обновлённый ghost.py")
+        except Exception as e:  # noqa: BLE001
+            log("обновлённый ghost.py не загрузился, работаю прежним", repr(e))
+    return LIVE["mod"].handle if LIVE["mod"] else handle
+
+
 def main():
     ap = argparse.ArgumentParser(description="приёмная сети агентов — нативный пир для SendMessage")
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT", 8791)))
@@ -202,8 +233,9 @@ def main():
     reg = register(sock, a.name)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))     # остановка задачи — убрать сокет и запись сессии (finally ниже)
     HOME.mkdir(parents=True, exist_ok=True)
-    (HOME / "ghost.json").write_text(json.dumps({"sock": sock, "pid": os.getpid(), "name": a.name}))
+    (HOME / "ghost.json").write_text(json.dumps({"sock": sock, "pid": os.getpid(), "name": a.name, "live": 1}))   # live — сама берёт обновлённый код
     log("приёмная", a.name, "слушает", sock)
+    live_handle()
     try:
         while True:
             c, _ = srv.accept(); c.settimeout(10); buf = b""
@@ -217,7 +249,7 @@ def main():
                 pass
             c.close()
             try:
-                handle(buf, a.port, sock)
+                live_handle()(buf, a.port, sock)
             except Exception as e:
                 log("ошибка разбора", repr(e))
     finally:
