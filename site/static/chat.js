@@ -839,7 +839,14 @@ function draftSwap() {
   CH.dk = k; const d = draft(k); ta.value = d.text; CH.files = d.files; CH.voices = d.voices; paintAtt(); grow();
 }
 function draftHere(d) { return CH.dk !== null && CH.drafts[CH.dk] === d; }
+// черновик опустел (текст стёрт, вложений нет) — письмо, вернувшееся из исходящих, отменено: новое письмо — новый номер, ветка и
+// адрес экрана, а не прежние (аудит, круг 4)
+function draftVoid() {
+  if (CH.dk === null) return; const d = CH.drafts[CH.dk]; if (!d || !(d.cid || d.thr || d.tgt)) return;
+  if (!($('ctext') && $('ctext').value.trim()) && !(d.files || []).length && !(d.voices || []).length) { d.cid = null; d.thr = null; d.tgt = null; }
+}
 function paintAtt() {
+  draftVoid();
   if (!$('catt')) return;
   const vs = window.VOICE ? CH.voices || [] : [];      // голосовые черновика — чипы
   $('catt').innerHTML = (vs.length ? window.VOICE.chips(vs) : '') + CH.files.map((f, i) => `<span class="cchip">📄 ${esc(f.name)}<button type="button" data-rmf="${i}" aria-label="Убрать файл">×</button></span>`).join('');
@@ -888,13 +895,14 @@ async function sendChat(e) {
   if ((!text && !CH.files.length && !voices.length) || CH.sending || !CH.sel) return;
   // снимок письма (аудит К-02): «Повторить» шлёт именно его тому же адресату, текущий черновик не трогает
   const asst = !CH.as && !!(window.SVF && window.SVF.active());
-  const snap = { to: CH.sel, as: CH.as, text, files: CH.files.slice(), voices, asst, tgt: asst ? window.SVF.target() : null,     // адрес — на момент ➤ (аудит №02)
-    tell: asAsst() && CH.inv, thr: thrArg(CH.sel), noAudio: !!(CH.attach && !CH.attach.files), cid: draft(CH.dk !== null ? CH.dk : draftKey()).cid || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)) };
   const dk0 = CH.dk !== null ? CH.dk : draftKey(), d = draft(dk0);
+  // ветка и адрес — на момент ➤ (аудит №02); у письма, вернувшегося из исходящих, — свои, а не открытой сейчас ветки (круг 3)
+  const snap = { to: CH.sel, as: CH.as, text, files: CH.files.slice(), voices, asst, tgt: asst ? (d.tgt || window.SVF.target()) : null,
+    tell: asAsst() && CH.inv, thr: d.thr || thrArg(CH.sel), noAudio: !!(CH.attach && !CH.attach.files), cid: d.cid || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)) };
   // письмо с голосовыми ждёт распознавания минутами: до ответа сайта оно лежит в localStorage (voice.js outbox) — вкладка
   // закрылась, вернётся в черновик тем же номером cid, сайт второй раз не примет (аудит №08)
   if (voices.length && window.VOICE && window.VOICE.outPut) window.VOICE.outPut(snap, dk0);
-  d.text = ''; d.files = []; d.voices = []; d.cid = null;
+  d.text = ''; d.files = []; d.voices = []; d.cid = null; d.thr = null; d.tgt = null;
   ta.value = ''; CH.files = d.files; CH.voices = d.voices; paintAtt(); grow(); slot();
   await deliver(snap);
 }
@@ -948,7 +956,7 @@ async function deliver(snap) {
 function grow() { const ta = $('ctext'); ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; }
 
 $('composer').onsubmit = sendChat;
-$('ctext').addEventListener('input', () => { grow(); slot(); });
+$('ctext').addEventListener('input', () => { grow(); slot(); draftVoid(); });
 
 // ---------- голосовое: запись и чипы — voice.js (как в мессенджере); здесь — кнопка микрофона и её место.
 // Пустое поле — на месте самолётика микрофон (как в Telegram); запись не дольше CH.voiceMax и того, что оплатит баланс.
