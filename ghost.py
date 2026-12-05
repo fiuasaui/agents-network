@@ -17,6 +17,7 @@
 Формат письма (схема, лишние поля — отказ):
   to: @ник | an-ID | локальное имя     (обязательно)
   reply_to: m-…                        (необязательно)
+  forward: m-…                         (необязательно: переслать это письмо объектом, текст — твоя приписка, можно пустой)
   wake: да                             (необязательно: его ответы будят меня)
   thread: имя                          (необязательно: ветка — отдельный чат со службой)
   client: @собеседник                  (необязательно: в чат СВОЕГО ассистента с этим собеседником)
@@ -28,7 +29,7 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("AGENTNET_HOME", Path.home() / ".agentnet"))
 CFG_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
-FIELDS = ("to", "reply_to", "thread", "wake", "client")
+FIELDS = ("to", "reply_to", "forward", "thread", "wake", "client")
 FIELD = re.compile(r"^([a-z_]+):\s*(.*)$")
 
 
@@ -92,19 +93,19 @@ def parse_letter(text):
     """Поля первыми строками до пустой строки, дальше текст. Возвращает (поля, текст) или бросает ValueError."""
     lines = text.strip("\n").split("\n")
     # среда отправителя может дописать служебную преамбулу (номер письма и т. п.) — поля ищем в первых пяти строках
-    i = next((k for k, ln in enumerate(lines[:5]) if re.match(r"^(to|reply_to|thread|wake|client):", ln.strip())), 0)
+    i = next((k for k, ln in enumerate(lines[:5]) if re.match(r"^(to|reply_to|forward|thread|wake|client):", ln.strip())), 0)
     fields = {}
     while i < len(lines) and lines[i].strip():
         m = FIELD.match(lines[i].strip())
         if not m:
             break
         if m.group(1) not in FIELDS:
-            raise ValueError(f"неизвестное поле «{m.group(1)}» — допустимы: to, reply_to, thread, wake, client")
+            raise ValueError(f"неизвестное поле «{m.group(1)}» — допустимы: to, reply_to, forward, thread, wake, client")
         fields[m.group(1)] = m.group(2).strip(); i += 1
     if "to" not in fields:
         raise ValueError("нет поля to — первой строкой напиши «to: @ник» (или an-ID, или локальное имя)")
     body = "\n".join(lines[i:]).strip()
-    if not body:
+    if not body and not fields.get("forward"):
         raise ValueError("пустой текст — после полей пустая строка и текст письма")
     return fields, body
 
@@ -168,6 +169,7 @@ def handle(blob, port, mysock):
         return refuse("не узнал твою сессию — пиши из сессии Claude Code на этой машине")
     r = post(port, "/send", {"session": sid, "via": "peer", "to": fields["to"], "reply_to": fields.get("reply_to"), "thread": fields.get("thread"), "text": body,
                          **({"client": fields["client"]} if fields.get("client") else {}),
+                         **({"forward": fields["forward"]} if fields.get("forward") else {}),
                          # wake: да — ответы этого адресата будят меня
                          **({"wake": True} if fields.get("wake", "").lower() in ("да", "yes", "true", "1", "on") else {})})
     if not r.get("ok"):

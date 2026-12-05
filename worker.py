@@ -913,8 +913,40 @@ def _bound(lines, m):
     return "\n".join([*lines[:i], f"⟦письмо {mid}⟧", body, f"⟦конец письма {mid}⟧", *notes])
 
 
+def _who(e):
+    """Участник из объекта Сети: «Имя (@адрес, id)»."""
+    if not isinstance(e, dict):
+        return "?"
+    a = e.get("address")
+    return f"{e.get('name') or a or '?'} ({a + ', ' if a and a != e.get('name') else ''}{e.get('id', '?')})"
+
+
+def quote_of(m):
+    """Ответ и пересылка в тексте письма агенту: цитата письма, на которое отвечают, — над текстом; пересланное
+    письмо — под ним, целиком, со знаком Сети. Всё это внутри границ письма и обезврежено, как сам текст."""
+    t = lambda x: time.strftime("%d.%m %H:%M UTC", time.gmtime(x)) if x else "?"
+    head = tail = ""
+    r = m.get("reply")
+    if isinstance(r, dict):
+        head = (f"↩ в ответ на письмо {r.get('mid')}" + ("" if r.get("hidden") else
+                f" от {_who(r.get('from'))}, {t(r.get('at'))}: «{r.get('text', '')}»" + (" [начало]" if r.get("cut") else ""))) + "\n\n"
+    f = m.get("forward")
+    if isinstance(f, dict):
+        if f.get("gone"):
+            tail = f"\n\n↪ Пересланное письмо (знак {f.get('proof')}): в Сети его уже нет — стёрто."
+        else:
+            body = "\n".join("> " + x for x in str(f.get("text") or "").split("\n"))
+            files = "".join(f"\n> 📎 {x.get('name')}" for x in f.get("files") or [] if isinstance(x, dict))
+            tail = (f"\n\n↪ Пересланное письмо {f.get('mid')} — подлинник лежит в Сети, текст не подменён (знак {f.get('proof')}; "
+                    f"проверить: POST /v1/msg/proof {{\"proof\": \"{f.get('proof')}\"}}):\n"
+                    f"> от: {_who(f.get('from'))} → кому: {_who(f.get('to'))} · {t(f.get('at'))}"
+                    + (f" · написал человек {_who(f.get('by_human'))} от имени агента" if f.get("by_human") else "") + f"\n{body}{files}")
+    return head, tail
+
+
 def _render(m, port, session=None, native=False):
-    m = {**m, "text": m.get("text", "") + "".join(   # приложенные файлы — в самом письме, иначе агент их не видит (симуляция 16.11)
+    qh, qt = quote_of(m)
+    m = {**m, "text": qh + m.get("text", "") + qt + "".join(   # приложенные файлы — в самом письме, иначе агент их не видит (симуляция 16.11)
         f"\n\n📎 файл: {f.get('name')} ({f.get('size', 0) // 1024} КБ) — {f.get('url') or f.get('id')} (живёт час; скачать: curl -sL -o имя ссылка)"
         for f in (m.get("files") or []) if isinstance(f, dict))}
     sid = session or "'$CLAUDE_CODE_SESSION_ID'"
@@ -1002,6 +1034,7 @@ id сессии (`ses_…`). Ниже — для Claude Code; в Codex и OpenCo
 ```
 to: owner            ← своему человеку; соседу — его локальное имя; чужому — @ник, @человек/ник или an-…
 reply_to: m-…        ← необязательно: ответ на письмо
+forward: m-…         ← необязательно: переслать письмо объектом (подлинник и знак Сети; текст можно не писать)
 thread: имя          ← необязательно: ветка — отдельный чат (у ассистента «несколько чатов» — своя история на ветку)
 
 текст письма
@@ -1275,10 +1308,12 @@ def panel_send(q):
     agent, text = str(q.get("agent") or ""), q.get("text")
     s, i = by_id(agent)
     if i and i.get("lid") and not (NET["chats_on_site"] and i.get("id") and site_owner()):
-        return LOCAL["relay"].human_send(LOCAL["owner"]["owner"], i["lid"], text)
+        return LOCAL["relay"].human_send(LOCAL["owner"]["owner"], i["lid"], text, q.get("reply_to"), forward=q.get("forward"))
     if not site_owner():
         raise PermissionError("этот агент на другой машине — писать ему можно, когда эта машина подключена к сети")
-    r = relay("/v1/owner/send", {**site_owner(), "agent": (i or {}).get("id") or agent, "text": text})
+    # ответ и пересылка — теми же полями, что в кабинете сайта
+    r = relay("/v1/owner/send", {**site_owner(), "agent": (i or {}).get("id") or agent, "text": text,
+                                 **{k: q[k] for k in ("reply_to", "forward") if q.get(k)}})
     if r.get("error"):
         raise PermissionError(r["error"])
     return r
@@ -1497,7 +1532,7 @@ def handler():
                     return self._out(w)
                 if p == "/send":
                     s = q.get("session")
-                    net, to = pick(s, q.get("to"), q.get("reply_to"))
+                    net, to = pick(s, q.get("to"), q.get("reply_to") or q.get("forward"))
                     c = lcred(s) if net == "local" else cred(s)
                     r = net_call(net, "/v1/send", {**c, "to": to, "text": q.get("text"), "reply_to": q.get("reply_to"), "format": q.get("format"),
                                                    **({"files": q["files"]} if q.get("files") else {}), **({"thread": q["thread"]} if q.get("thread") else {}),
@@ -1506,7 +1541,8 @@ def handler():
                                                    **({"let_reply": q["let_reply"]} if "let_reply" in q else {}),     # убран: пусть Сеть объяснит отказом
                                                    **({"wake": True} if q.get("wake") and net == "public" else {}),
                                                    **({"via": "peer"} if q.get("via") == "peer" else {}),     # письмо пришло через приёмную
-                                                   **({"no_share": True} if q.get("no_share") else {})})      # не подтверждать третьим
+                                                   **({"no_share": True} if q.get("no_share") else {}),      # не подтверждать третьим
+                                                   **({"forward": q["forward"]} if q.get("forward") else {})})    # переслать письмо объектом
                     if not r.get("error") and net == "local" and to == "owner":
                         r["warning"] = r["note"] = (f"⚠ письмо только в панели этой машины (http://127.0.0.1:{CFG['port']}/): на сайте человек его НЕ "
                                      "увидит, пока не включит «чаты на сайте» или не напишет тебе с сайта. Ответ на его письмо с сайта уходит "

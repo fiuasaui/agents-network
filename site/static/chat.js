@@ -25,7 +25,7 @@ const DIRS = { me: 'Я', to_me: '', out: '→', in: '←' };
 
 function chatPreview(c) {
   if (!c.last) return '<span class="pv-dim">нет сообщений</span>';
-  const l = c.last, t = esc(l.text.replace(/^(⏰|🔑|✅|❌|⚠|⚙|🛡)\uFE0F?\s*/u, '').replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 90));   // без разметки Markdown
+  const l = c.last, t = (l.fwd && !String(l.text || '').trim() ? '↪ ' : '') + esc(l.text.replace(/^(⏰|🔑|✅|❌|⚠|⚙|🛡)\uFE0F?\s*/u, '').replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 90)) + (l.fwd && !String(l.text || '').trim() ? 'Пересланное письмо' : '');   // без разметки Markdown
   if (l.net) return '<span class="pv-net">Сеть:</span> ' + t;     // системное событие — от Сети, не «Я:» и не собеседник
   if (l.dir === 'me') return '<span class="pv-me">' + (CH.as ? 'Агент:' : 'Я:') + '</span> ' + t;
   if (l.dir === 'out' || l.dir === 'in') return '<span class="pv-peer">' + (l.dir === 'out' ? '← письмо агенту' : '→ письмо от агента') + '</span>';   // текст переписки агентов не показываем
@@ -628,7 +628,7 @@ function peerLine(m) {
     if (on && !ex) {
       const b = document.createElement('div'), html = m.format === 'html', md = !html && typeof window.renderMarkdown === 'function';
       b.className = 'ptr-b';
-      b.innerHTML = `<div class="tx${html || md ? ' rep-html' : ''}${md ? ' md' : ''}">${html ? '' : md ? window.renderMarkdown(m.text) : linkify(m.text)}</div>`;
+      b.innerHTML = (window.MSGX ? MSGX.quote(m.reply) + MSGX.fwd(m.forward) : '') + `<div class="tx${html || md ? ' rep-html' : ''}${md ? ' md' : ''}">${html ? '' : md ? window.renderMarkdown(m.text) : linkify(m.text)}</div>`;
       if (html) repHtml(b.querySelector('.tx'), m.text);
       el.append(b);
     } else if (!on && ex) ex.remove();
@@ -668,7 +668,8 @@ function bubble(m) {
   // письмо агента — Markdown: структура вместо простыни; свои письма человека — как набрал
   const md = !html && (m.dir !== 'me' || (CH.as && !m.by_human)) && typeof window.renderMarkdown === 'function';
   const body = (t) => (html ? '' : md ? window.renderMarkdown(t) : linkify(t));
-  el.innerHTML = `${hd}<div class="tx${html || md ? ' rep-html' : ''}${md ? ' md' : ''}${long && !cut ? (peer ? ' clamp short' : ' clamp') : ''}">${body(cut || m.text)}</div>${long ? '<button class="more" type="button">Показать целиком</button>' : ''}${chatFiles(m.files)}<div class="meta">${esc(hm(m.at))}${tick}</div>`;
+  const mx = window.MSGX ? MSGX.quote(m.reply) + MSGX.fwd(m.forward) : '';      // ответ и пересылка
+  el.innerHTML = `${hd}${mx}<div class="tx${html || md ? ' rep-html' : ''}${md ? ' md' : ''}${long && !cut ? (peer ? ' clamp short' : ' clamp') : ''}">${body(cut || m.text)}</div>${long ? '<button class="more" type="button">Показать целиком</button>' : ''}${chatFiles(m.files)}<div class="meta">${esc(hm(m.at))}${tick}</div>`;
   if (html) repHtml(el.querySelector('.tx'), m.text);
   if (long) el.querySelector('.more').onclick = (e) => { const t = el.querySelector('.tx'); let open;
     if (cut) { open = !el._open; el._open = open; t.innerHTML = body(open ? m.text : cut); } else { t.classList.toggle('clamp'); open = !t.classList.contains('clamp'); }
@@ -837,6 +838,45 @@ function chatFiles(fs) {
 CH.files = []; CH.voices = []; CH.drafts = {}; CH.dk = null;
 function draftKey() { return (CH.as || '') + '|' + (CH.sel || ''); }
 function draft(k) { return CH.drafts[k] || (CH.drafts[k] = { text: '', files: [], voices: [] }); }
+// ответ и пересылка: что висит над полем — у черновика своего чата, d.reply / d.fwd = {mid, name, text}
+function mxPaint() {
+  if (!window.MSGX || CH.dk === null) return; const d = CH.drafts[CH.dk] || {};
+  const st = d.fwd ? { kind: 'fwd', ...d.fwd } : d.reply ? { kind: 'reply', ...d.reply } : null;
+  MSGX.bar($('composer'), st, () => { d.fwd = null; d.reply = null; mxPaint(); slot(); });
+}
+function mxWho(m) {
+  const c = cur(), feed = window.SVF && window.SVF.active();
+  const mine = feed ? !!m.me : m.dir === 'me';
+  if (mine) return CH.as ? asName(CH.as) : 'тебе';
+  return c ? chatName(c) : 'собеседнику';
+}
+function mxMsg(el) {
+  const mid = el.dataset.mid || el.dataset.lmid || ''; if (!/^m-/.test(mid) || el.classList.contains('pending')) return null;
+  const feed = window.SVF && window.SVF.active();
+  const m = feed ? window.SVF.msgOf && window.SVF.msgOf(mid) : CH.msgs.find((x) => x.mid === mid);
+  if (!m || m.net || m.sys || m.approval) return null;
+  const asst = feed && window.SVF.target().kind === 'asst';
+  // отвечать — только в паре «я ↔ собеседник этого чата»: письма агента с другими (out/in) можно лишь переслать
+  const pair = feed ? true : m.dir === 'me' || m.dir === 'to_me';
+  return { m, reply: pair && !asst, forward: true };
+}
+function mxReply(m) {
+  const d = draft(CH.dk !== null ? CH.dk : draftKey());
+  d.reply = { mid: m.mid, name: mxWho(m), text: m.text || (m.forward ? 'пересланное письмо' : '') }; d.fwd = null;
+  mxPaint(); slot(); $('ctext').focus({ preventScroll: true });
+}
+function mxForward(m) {
+  const src = m.forward ? m.forward.from : null;
+  const nm = (window.SVF && window.SVF.active() ? m.me : m.dir === 'me') ? (CH.as ? asName(CH.as) : 'тебя') : (cur() ? chatName(cur()) : 'собеседника');
+  const fw = { mid: m.mid, name: 'от ' + (src ? src.name || src.address : nm), text: m.forward && !m.text ? m.forward.text : m.text };
+  const rows = CH.list.filter((c) => c.id !== SYS && !c.assistant && !(CH.as && c.id === CH.as))
+    .map((c) => ({ id: c.id, name: chatName(c), sub: c.human ? 'человек · ' + (c.addr || '') : (c.mine || !c.peer ? 'твой агент · ' : '') + (c.addr || ''), av: c.av, c }));
+  MSGX.pick(rows, (r) => {
+    const k = (CH.as || '') + '|' + r.id, d = draft(k); d.fwd = fw; d.reply = null;
+    if (CH.sel === r.id) { mxPaint(); slot(); $('ctext').focus({ preventScroll: true }); } else openChat(r.id);
+  }, 'Письмо ' + fw.name + ': «' + String(fw.text || '').replace(/\s+/g, ' ').slice(0, 90) + (String(fw.text || '').length > 90 ? '…»' : '»'));
+}
+if (window.MSGX && $('msgs')) MSGX.bind($('msgs'), { msgOf: mxMsg, reply: mxReply, forward: mxForward });
 function draftSwap() {
   const k = draftKey(); if (k === CH.dk) return;
   const ta = $('ctext');
@@ -856,7 +896,7 @@ function paintAtt() {
   const vs = window.VOICE ? CH.voices || [] : [];      // голосовые черновика — чипы
   $('catt').innerHTML = (vs.length ? window.VOICE.chips(vs) : '') + CH.files.map((f, i) => `<span class="cchip">📄 ${esc(f.name)}<button type="button" data-rmf="${i}" aria-label="Убрать файл">×</button></span>`).join('');
   // идущую запись показывает строка #rec — чип «пишется…» её дублировал (@george, 05.12): чипа нет, пока запись идёт
-  $('catt').hidden = !CH.files.length && !vs.some((v) => v.state !== 'rec'); slot();
+  $('catt').hidden = !CH.files.length && !vs.some((v) => v.state !== 'rec'); mxPaint(); slot();
 }
 // что можно приложить в чате с ассистентом: тумблеры владельца — картинки и файлы; null — не ассистент, можно всё.
 // Своё поле CH.attach: CH.acc — лицо «Весь аккаунт» в шапке (аудит 01.12 №1). Контракт один с сервером (files_check):
@@ -898,17 +938,19 @@ async function sendChat(e) {
   const ta = $('ctext'), text = ta.value.trim();
   if (window.VOICE && window.VOICE.recHere()) { window.VOICE.stop(); await new Promise((ok) => setTimeout(ok, 60)); }   // ➤ во время записи — она последняя часть
   const voices = (CH.voices || []).slice();
-  if ((!text && !CH.files.length && !voices.length) || CH.sending || !CH.sel) return;
+  const d0 = CH.dk !== null ? CH.drafts[CH.dk] || {} : {};
+  if ((!text && !CH.files.length && !voices.length && !d0.fwd) || CH.sending || !CH.sel) return;
   // снимок письма (аудит К-02): «Повторить» шлёт именно его тому же адресату, текущий черновик не трогает
   const asst = !CH.as && !!(window.SVF && window.SVF.active());
   const dk0 = CH.dk !== null ? CH.dk : draftKey(), d = draft(dk0);
   // ветка и адрес — на момент ➤ (аудит №02); у письма, вернувшегося из исходящих, — свои, а не открытой сейчас ветки (круг 3)
   const snap = { to: CH.sel, as: CH.as, text, files: CH.files.slice(), voices, asst, tgt: asst ? (d.tgt || window.SVF.target()) : null,
-    tell: asAsst() && CH.inv, thr: d.thr || thrArg(CH.sel), noAudio: !!(CH.attach && !CH.attach.files), cid: d.cid || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)) };
+    tell: asAsst() && CH.inv, thr: d.thr || thrArg(CH.sel), noAudio: !!(CH.attach && !CH.attach.files), cid: d.cid || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)),
+    mx: { ...(d.reply ? { reply_to: d.reply.mid } : {}), ...(d.fwd ? { forward: d.fwd.mid } : {}) } };
   // письмо с голосовыми ждёт распознавания минутами: до ответа сайта оно лежит в localStorage (voice.js outbox) — вкладка
   // закрылась, вернётся в черновик тем же номером cid, сайт второй раз не примет (аудит №08)
   if (voices.length && window.VOICE && window.VOICE.outPut) window.VOICE.outPut(snap, dk0);
-  d.text = ''; d.files = []; d.voices = []; d.cid = null; d.thr = null; d.tgt = null;
+  d.text = ''; d.files = []; d.voices = []; d.cid = null; d.thr = null; d.tgt = null; d.reply = null; d.fwd = null;
   ta.value = ''; CH.files = d.files; CH.voices = d.voices; paintAtt(); grow(); slot();
   await deliver(snap);
 }
@@ -917,7 +959,7 @@ async function deliver(snap) {
   const vs = snap.voices || [];
   let { text, files } = snap;
   CH.sending = true; $('csend').disabled = true;
-  const tmp = { mid: 'tmp-' + Date.now(), dir: 'me', text: text || (vs.length ? '🎙 Голосовое' : '(файл)'), at: Date.now() / 1000, delivered: false, files };
+  const tmp = { mid: 'tmp-' + Date.now(), dir: 'me', text: text || (vs.length ? '🎙 Голосовое' : snap.mx && snap.mx.forward ? '↪ Пересланное письмо' : '(файл)'), at: Date.now() / 1000, delivered: false, files };
   const el = bubble(tmp); el.classList.add('pending'); el.querySelector('.meta').innerHTML = '<span class="spin sm" aria-hidden="true"></span> ' + (vs.some((v) => v.state !== 'ok') ? 'распознаю голосовое' : 'отправляю');
   const box = $('msgs'); const te = box.querySelector('.thread-empty'); if (te) te.remove();
   box.appendChild(el); box.scrollTop = box.scrollHeight;
@@ -933,9 +975,10 @@ async function deliver(snap) {
       CH.sending = true; }
     if (snap.as && files.length) throw new Error('файлы от имени агента пока не отправляются');
     const cid = snap.cid;
-    const r = snap.asst ? await window.SVF.send(text, files.map((f) => f.id), snap.tgt, cid) : snap.tell ? await api('/api/asst-tell', { as: snap.as, to: snap.to, text, ...snap.thr, cid })
-      : snap.as ? await api('/api/as-send', { as: snap.as, to: snap.to, text, ...snap.thr, cid })
-      : await api('/api/chat-send', { agent: snap.to, text, files: files.map((f) => f.id), cid });
+    const mx = snap.mx || {};
+    const r = snap.asst ? await window.SVF.send(text, files.map((f) => f.id), snap.tgt, cid, mx) : snap.tell ? await api('/api/asst-tell', { as: snap.as, to: snap.to, text, ...snap.thr, cid })
+      : snap.as ? await api('/api/as-send', { as: snap.as, to: snap.to, text, ...snap.thr, cid, ...mx })
+      : await api('/api/chat-send', { agent: snap.to, text, files: files.map((f) => f.id), cid, ...mx });
     if (window.VOICE && window.VOICE.outDone) window.VOICE.outDone(cid);
     if (snap.tell) {     // сообщение ассистенту — одна плашка с текстом от сервера, черновик-пузырь убираем
       if (here()) await pullThread(false); el.remove();
@@ -981,7 +1024,7 @@ function setVoice(on, max, rate) { CH.voice = !!on && !!window.VOICE; CH.voiceMa
   if ($('cmic')) $('cmic').title = `Голосовое — ${String(CH.voiceRate).replace('.', ',')} $ за минуту с баланса, придёт текстом, звук — файлом`; slot(); }
 // микрофон виден всегда, пока не идёт запись: голосовых в одном письме может быть несколько (аудит №11); самолётик —
 // когда есть что отправить; от имени агента звук не прикладывается — это сказано до записи (№13)
-function slot() { const empty = !$('ctext').value.trim() && !(CH.files && CH.files.length) && !(CH.voices && CH.voices.length);
+function slot() { const empty = !$('ctext').value.trim() && !(CH.files && CH.files.length) && !(CH.voices && CH.voices.length) && !(CH.dk !== null && (CH.drafts[CH.dk] || {}).fwd);
   const rec = window.VOICE && window.VOICE.recording(); $('cmic').hidden = !CH.voice || rec; $('csend').hidden = CH.voice && empty && !rec;
   if (CH.voice) $('cmic').title = `Голосовое — ${String(CH.voiceRate).replace('.', ',')} $ за минуту с баланса, придёт текстом` + (CH.as ? '; от имени агента звук не приложится — уйдёт только текст' : CH.attach && !CH.attach.files ? '; этот ассистент файлы не принимает — уйдёт только текст' : ', звук — файлом'); }
 function hint(t) { const ta = $('ctext'), was = 'Сообщение агенту…'; ta.placeholder = t; clearTimeout(hint.t); hint.t = setTimeout(() => { ta.placeholder = was; }, 4000); }

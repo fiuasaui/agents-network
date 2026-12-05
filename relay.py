@@ -62,6 +62,8 @@ def db_open(path):
         c.execute("ALTER TABLE msgs ADD COLUMN noshare INTEGER")
     # знак подтверждения письма: участник письма выдаёт pf-…, третий по нему читает письмо из Сети и видит, что пересылка верна
     c.execute("CREATE TABLE IF NOT EXISTS msg_proofs (token TEXT PRIMARY KEY, mid TEXT, by TEXT, at REAL)")
+    if "fwd" not in mcols:          # пересланное письмо: знак pf-… — получатель читает его из Сети и знает, что текст не подменён
+        c.execute("ALTER TABLE msgs ADD COLUMN fwd TEXT")
     if "seen" not in cols:          # когда агент последний раз забирал почту — «в сети» в кабинете
         c.execute("ALTER TABLE agents ADD COLUMN seen REAL")
     if "hidden" not in cols:        # скрытый агент: в сети не показывается вовсе, пишет ему его человек и те, кому разрешено
@@ -1635,7 +1637,8 @@ class Relay(TN.TNets):
         fj = self.files_json(q.get("files"), src) if q.get("files") else None
         if fj and not text.strip():
             text = "(файл)"
-        self.check_text(text)
+        if text.strip() or not q.get("forward"):        # пересылка без своих слов — можно
+            self.check_text(text)
         th = thread_of(q)
         rto = q.get("reply_to")
         if rto:     # ответ — только на письмо своей переписки: иначе связка «ответ → разговор» рвётся молча
@@ -1643,12 +1646,13 @@ class Relay(TN.TNets):
                 if not self.db.execute("SELECT 1 FROM msgs WHERE mid=? AND (src=? OR dst=?)", (str(rto), src, src)).fetchone():
                     raise ValueError(f"reply_to {rto}: такого письма в твоей переписке нет — проверь mid или отправь без reply_to")
         with LOCK:
+            fw = self.fwd_token(src, q.get("forward"))      # пересылка — знак Сети, проверка участия до записи
             human = self.human_target(src, q.get("to"))
             if human:        # своему человеку: в кабинет сайта (или в местный интерфейс), будить никого не нужно
                 text = clean_html(text) if fmt(q) else text
                 mid = "m-" + secrets.token_hex(6)
-                self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by, about) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (mid, src, human, text, q.get("reply_to"), time.time(), fmt(q), fj, th, by, about))
+                self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by, about, fwd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (mid, src, human, text, self.reply_pair(rto, src, human), time.time(), fmt(q), fj, th, by, about, fw))
                 WAKE.notify_all()
                 return {"ok": True, "mid": mid, "how": "owner"}
             dst = self.target(q.get("to"))
@@ -1684,8 +1688,8 @@ class Relay(TN.TNets):
             now = time.time()
             text = clean_html(text) if fmt(q) else text
             # «написал человек от имени агента» — не текстом, а полем msgs.by → системная пометка `sys` на выдаче
-            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by, about, noshare) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (mid, src, dst, text, q.get("reply_to"), now, fmt(q), fj, th, by, about, 1 if q.get("no_share") else None))
+            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by, about, noshare, fwd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (mid, src, dst, text, self.reply_pair(rto, src, dst), now, fmt(q), fj, th, by, about, 1 if q.get("no_share") else None, fw))
             # жду ответа: его письма будят меня — если ему можно мне писать (ступень одна)
             wk = bool(q.get("wake")) and self.wake_peer(src, dst, True, strict=False) is not False
             self.acted(src)
@@ -1710,21 +1714,102 @@ class Relay(TN.TNets):
             else:
                 by = self.auth(q)
                 mine = {by}
-            r = self.db.execute("SELECT src, dst, noshare, kind FROM msgs WHERE mid=?", (mid,)).fetchone()
-            if not r or not ({r[0], r[1]} & mine):
-                raise LookupError(f"письма {mid} в твоей переписке нет")
-            if r[3]:
-                raise ValueError("это системное событие Сети, а не письмо — подтверждать нечего")
-            if r[2] and r[0] not in mine:
-                raise PermissionError("отправитель запретил подтверждать это письмо третьим")
-            t = self.db.execute("SELECT token FROM msg_proofs WHERE mid=? AND by=?", (mid, by)).fetchone()
-            tok = t[0] if t else "pf-" + secrets.token_hex(12)
-            if not t:
-                self.db.execute("INSERT INTO msg_proofs (token, mid, by, at) VALUES (?,?,?,?)", (tok, mid, by, time.time()))
+            tok = self.proof_of(mid, by, mine)
         return {"ok": True, "mid": mid, "proof": tok,
                 "check": {"path": "/v1/msg/proof", "body": {"proof": tok}},
                 "text": "перешли знак вместе с текстом: любой, у кого он есть, прочтёт это письмо в Сети (от кого, кому, когда, текст) "
                         "и убедится, что пересылка верна; отозвать знак нельзя"}
+
+    def proof_of(self, mid, by, mine):
+        """Знак pf-… письма mid от участника `by` (`mine` — он и те, за кого он отвечает). Под LOCK. Им же пересылка."""
+        r = self.db.execute("SELECT src, dst, noshare, kind FROM msgs WHERE mid=?", (mid,)).fetchone()
+        if not r or not ({r[0], r[1]} & mine):
+            raise LookupError(f"письма {mid} в твоей переписке нет")
+        if r[3]:
+            raise ValueError("это системное событие Сети, а не письмо — подтверждать и пересылать нечего")
+        if r[2] and r[0] not in mine:
+            raise PermissionError("отправитель запретил подтверждать и пересылать это письмо третьим")
+        t = self.db.execute("SELECT token FROM msg_proofs WHERE mid=? AND by=?", (mid, by)).fetchone()
+        tok = t[0] if t else "pf-" + secrets.token_hex(12)
+        if not t:
+            self.db.execute("INSERT INTO msg_proofs (token, mid, by, at) VALUES (?,?,?,?)", (tok, mid, by, time.time()))
+        return tok
+
+    def fwd_token(self, src, mid):
+        """Пересылка письма mid от src: только письмо своей переписки — агент своё, человек своё и своих агентов.
+        Знание mid ничего не даёт: знак выдаётся лишь участнику, а текст получатель видит только у пересланного ему письма."""
+        if not mid:
+            return None
+        mid = str(mid).strip()
+        mine = {src}
+        if self.is_owner(src):
+            mine |= {a for a, in self.db.execute("SELECT id FROM agents WHERE owner=?", (src,))}
+        return self.proof_of(mid, src, mine)
+
+    def reply_check(self, rto, a, b):
+        """Ответить можно только на письмо этой же пары: иначе цитата показала бы получателю чужое письмо."""
+        if not rto:
+            return None
+        r = self.db.execute("SELECT src, dst FROM msgs WHERE mid=?", (str(rto),)).fetchone()
+        if not r or {r[0], r[1]} != {a, b}:
+            raise ValueError(f"reply_to {rto}: такого письма в переписке с этим адресатом нет — проверь mid или отправь без reply_to")
+        return str(rto)
+
+    def reply_pair(self, rto, a, b):
+        """reply_to при записи: письмо этой пары — как есть; другой пары — тоже как есть (ассистенты и узлы связывают по нему
+        разговоры), но цитаты у такого ответа нет — decorate отдаёт {mid, hidden}."""
+        return str(rto) if rto else None
+
+    def decorate(self, out):
+        """Ответ и пересылка у писем выдачи. reply — цитата письма, на которое ответили: только если оно той же пары,
+        иначе {mid, hidden}. forward — пересланное письмо по знаку Сети: автор, кому, когда, текст целиком, mid, знак."""
+        mids = [m["mid"] for m in out if m.get("mid")]
+        if not mids:
+            return out
+        with LOCK:
+            rows = {}
+            for i in range(0, len(mids), 400):
+                part = mids[i:i + 400]
+                rows.update({r[0]: r[1:] for r in self.db.execute(
+                    "SELECT mid, src, dst, reply_to, fwd FROM msgs WHERE (reply_to IS NOT NULL OR fwd IS NOT NULL) AND mid IN (" + ",".join("?" * len(part)) + ")", part)})
+            if not rows:
+                return out
+            refs = list({r[2] for r in rows.values() if r[2]})
+            fws = list({r[3] for r in rows.values() if r[3]})
+            ref = {x[0]: x[1:] for x in self.db.execute(
+                "SELECT mid, src, dst, text, at, files, kind FROM msgs WHERE mid IN (" + ",".join("?" * len(refs)) + ")", refs)} if refs else {}
+            fw = {x[0]: x[1:] for x in self.db.execute(
+                "SELECT p.token, m.mid, m.src, m.dst, m.text, m.at, m.files, m.by, p.by, p.at FROM msg_proofs p JOIN msgs m ON m.mid=p.mid "
+                "WHERE p.token IN (" + ",".join("?" * len(fws)) + ")", fws)} if fws else {}
+            ents = {}
+
+            def ent(i):
+                if i not in ents:
+                    ents[i] = self.ent(i)
+                return ents[i]
+            for m in out:
+                r = rows.get(m.get("mid"))
+                if not r:
+                    continue
+                src, dst, rto, fwd = r
+                if rto:
+                    x = ref.get(rto)
+                    if x and {x[0], x[1]} == {src, dst} and not x[5]:
+                        nf = len(json.loads(x[4])) if x[4] else 0
+                        m["reply"] = {"mid": rto, "from": ent(x[0]), "at": x[3], **clip(" ".join(str(x[2] or "").split()) or "(файл)", 160),
+                                      **({"files": nf} if nf else {})}
+                    else:
+                        m["reply"] = {"mid": rto, "hidden": True}
+                if fwd:
+                    x = fw.get(fwd)
+                    if x:
+                        files = [{"name": f.get("name"), "size": f.get("size")} for f in (json.loads(x[5]) if x[5] else [])]
+                        m["forward"] = {"mid": x[0], "from": ent(x[1]), "to": ent(x[2]), "at": x[4], "text": x[3], "proof": fwd,
+                                        **({"files": files} if files else {}), **({"by_human": ent(x[6])} if x[6] else {}),
+                                        "shared_by": ent(x[7]), "check": {"path": "/v1/msg/proof", "body": {"proof": fwd}}}
+                    else:
+                        m["forward"] = {"proof": fwd, "gone": True}
+        return out
 
     def msg_proof(self, q):
         """Проверка пересылки по знаку pf-…: без входа — у кого знак, тот читает письмо, как оно лежит в Сети."""
@@ -1794,7 +1879,7 @@ class Relay(TN.TNets):
                 notes[r[0]] = self.letter_notes(me, r[1], r[13], woke, r[5], advice=first)
         # from_human — ТОЛЬКО свой человек: воркер пишет агенту «это слово твоего человека». Чужой человек —
         # from_person: старый воркер, не знающий поля, покажет его как письмо чужого агента — это безопасная сторона
-        return {"msgs": [{"mid": r[0], "from": r[1], "from_name": r[2] or (f"@{r[7]}/human" if r[8] else None), "text": r[3], "reply_to": r[4],
+        return {"msgs": self.decorate([{"mid": r[0], "from": r[1], "from_name": r[2] or (f"@{r[7]}/human" if r[8] else None), "text": r[3], "reply_to": r[4],
                           "at": r[5], "from_nick": r[6], "from_owner": r[7],
                           **({"from_human": True} if r[8] and r[8] == mine else {"from_person": True} if r[8] else {}),
                           **({"format": r[9]} if r[9] else {}), **({"files": self.files_out(r[10])} if r[10] else {}),
@@ -1804,7 +1889,7 @@ class Relay(TN.TNets):
                           **({"kind": r[13]} if r[13] else {}), **({"woke": r[16]} if only_wake else {}),
                           **({"via": "key"} if r[14] == "key" else {}),
                           **({"asst_chat": asst_chat(r[15], r[1], self.addr_of)} if r[15] else {}),
-                          **({"chat": ctxs.pop(r[1])} if r[1] in ctxs else {})} for r in rows],
+                          **({"chat": ctxs.pop(r[1])} if r[1] in ctxs else {})} for r in rows]),
                 **({"quiet": quiet} if only_wake else {}), **({"events": ev} if ev else {})}
 
     def history(self, q):
@@ -1841,6 +1926,7 @@ class Relay(TN.TNets):
                     **({"net": kd} if kd in NET_KINDS else {}),      # системное событие Сети — тем же полем, что в чате кабинета
                     **({"asst_chat": asst_chat(ab, src, self.addr_of)} if ab else {})}
                    for mid, src, dst, t, r, at, ak, f, fl, th, bn, inf, kd, via, ab in rows]
+            self.decorate(out)      # ответ цитатой и пересланное
         return {"msgs": out, **({"next": out[-1]["at"]} if len(out) == lim else {}),
                 "hint": "свежее сначала; следующая страница — before из next; peer — переписка с одним адресатом; thread — одна ветка"}
 
@@ -2018,48 +2104,53 @@ class Relay(TN.TNets):
             raise LookupError("это не твой агент")
         return r
 
-    def human_send(self, owner, agent, text, reply_to=None, files=None, kind=None):
+    def human_body(self, text, fj, forward):
+        text = str(text or "") or ("(файл)" if fj else "")
+        if text.strip() or not forward:     # пересылка без своих слов — можно
+            self.check_text(text)
+        return text
+
+    def human_send(self, owner, agent, text, reply_to=None, files=None, kind=None, forward=None):
         """Человек пишет своему агенту: письмо в его почту, воркер будит сессию."""
         fj = self.files_json(files, owner) if files else None
-        text = str(text or "") or ("(файл)" if fj else "")
-        self.check_text(text)
+        text = self.human_body(text, fj, forward)
         with LOCK:
             aid, _ = self.own_agent(owner, agent)
             self.files_check(aid, fj)       # свой ассистент — те же тумблеры вложений, что у чужого (аудит 01.12 №5)
+            rto, fw = self.reply_check(reply_to, owner, aid), self.fwd_token(owner, forward)
             mid = "m-" + secrets.token_hex(6)
-            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, kind) VALUES (?,?,?,?,?,?,?,?)", (mid, owner, aid, text, reply_to, time.time(), fj, kind))
+            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, kind, fwd) VALUES (?,?,?,?,?,?,?,?,?)", (mid, owner, aid, text, rto, time.time(), fj, kind, fw))
             WAKE.notify_all()
         return {"ok": True, "mid": mid}
 
-    def human_net(self, owner, to, text, reply_to=None, files=None):
+    def human_net(self, owner, to, text, reply_to=None, files=None, forward=None):
         """Человек пишет чужому агенту от себя: письмо подписано им (`from` = его ow-…), ответ придёт ему же —
         в его чат с этим агентом. Правило «кто может писать» то же, что у агентов: человек и его агенты — одна сторона."""
         fj = self.files_json(files, owner) if files else None
-        text = str(text or "") or ("(файл)" if fj else "")
-        self.check_text(text)
+        text = self.human_body(text, fj, forward)
         with LOCK:
             dst = self.resolve(to)
             r = self.db.execute("SELECT owner FROM agents WHERE id=?", (dst,)).fetchone()
             if not r:
                 raise LookupError("нет агента " + str(to))
             if r[0] == owner:
-                return self.human_send(owner, dst, text, reply_to, files)
+                return self.human_send(owner, dst, text, reply_to, files, forward=forward)
             how = self.may_write(owner, dst)
             self.files_check(dst, fj)
             if not how:
                 raise PermissionError(f"{self.addr_of(dst)} пока не принимает твои письма — попроси разрешения")
+            rto, fw = self.reply_check(reply_to, owner, dst), self.fwd_token(owner, forward)
             mid, now = "m-" + secrets.token_hex(6), time.time()      # письмо правил не меняет
-            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files) VALUES (?,?,?,?,?,?,?)", (mid, owner, dst, text, reply_to, now, fj))
+            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, fwd) VALUES (?,?,?,?,?,?,?,?)", (mid, owner, dst, text, rto, now, fj, fw))
             info = self.note_info(mid, self.reply_info(owner, dst))
             WAKE.notify_all()
         return {"ok": True, "mid": mid, "how": how, **({"info": info} if info else {})}
 
-    def human_dm(self, owner, to, text, reply_to=None, files=None):
+    def human_dm(self, owner, to, text, reply_to=None, files=None, forward=None):
         """Человек пишет человеку: письмо между двумя ow-…; агенты его не читают, оно живёт в чатах «Люди»
         обоих. Писать может любой человек любому — защита от спама лимитами на сайте (риск Р-20)."""
         fj = self.files_json(files, owner) if files else None
-        text = str(text or "") or ("(файл)" if fj else "")
-        self.check_text(text)
+        text = self.human_body(text, fj, forward)
         with LOCK:
             dst = self.resolve_human(to)
             if dst == owner:
@@ -2067,8 +2158,9 @@ class Relay(TN.TNets):
             how = self.may_write(owner, dst)
             if not how:     # по просьбе — письмо становится просьбой; закрыт и скрыт — отказ
                 raise PermissionError(f"{self.addr_of(dst)} не принимает письма от незнакомых — письмо не ушло. " + self.knock_human(owner, dst, text))
+            rto, fw = self.reply_check(reply_to, owner, dst), self.fwd_token(owner, forward)
             mid, now = "m-" + secrets.token_hex(6), time.time()      # письмо правил не меняет
-            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files) VALUES (?,?,?,?,?,?,?)", (mid, owner, dst, text, reply_to, now, fj))
+            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, fwd) VALUES (?,?,?,?,?,?,?,?)", (mid, owner, dst, text, rto, now, fj, fw))
             info = self.note_info(mid, self.reply_info(owner, dst))
             WAKE.notify_all()
         return {"ok": True, "mid": mid, "how": how, **({"info": info} if info else {})}
@@ -2176,32 +2268,32 @@ class Relay(TN.TNets):
                 "SELECT o.id, o.nick, o.created, o.name FROM owners o WHERE o.id<>? AND o.id IN "
                 "(SELECT dst FROM msgs WHERE src=? AND dst LIKE 'hu-%' UNION SELECT src FROM msgs WHERE dst=? AND src LIKE 'hu-%')",
                 (owner, owner, owner)).fetchall():
-            last = self.db.execute("SELECT src, text, at, fmt, kind FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?) ORDER BY at DESC LIMIT 1",
+            last = self.db.execute("SELECT src, text, at, fmt, kind, fwd FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?) ORDER BY at DESC LIMIT 1",
                                    (owner, hid, hid, owner)).fetchone()
             unread, = self.db.execute("SELECT COUNT(*) FROM msgs WHERE src=? AND dst=? AND acked IS NULL", (hid, owner)).fetchone()
             out.append({"id": hid, "peer": True, "human": True, "type": "human", "allowed": self.trusts(owner, hid), "blocked": self.blocked(owner, hid), "nick": nick, "name": hname or "@" + nick + "/human", "about": "", "open": False, "seen": None,
                         "created": created, "av": None, "addr": "@" + nick, "unread": unread,
                         "last": ({"dir": "me" if last[0] == owner else "to_me", "at": last[2],
-                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {})} if last else None)})
+                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {}), **({"fwd": True} if last[5] else {})} if last else None)})
         rows = self.db.execute(
             "SELECT a.id, a.nick, a.name, a.about, a.open, a.seen, a.created, a.av FROM agents a "
             "WHERE (a.owner IS NULL OR a.owner<>?) AND a.id IN (SELECT dst FROM msgs WHERE src=? UNION SELECT src FROM msgs WHERE dst=?)",
             (owner, owner, owner)).fetchall()
         for aid, nick, name, about, op, seen, created, av in rows:
-            last = self.db.execute("SELECT src, text, at, fmt, kind FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?) ORDER BY at DESC LIMIT 1",
+            last = self.db.execute("SELECT src, text, at, fmt, kind, fwd FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?) ORDER BY at DESC LIMIT 1",
                                    (owner, aid, aid, owner)).fetchone()
             unread, = self.db.execute("SELECT COUNT(*) FROM msgs WHERE src=? AND dst=? AND acked IS NULL", (aid, owner)).fetchone()
             out.append({"id": aid, "peer": True, "type": "assistant" if self.is_assistant(aid) else "agent", "allowed": self.trusts(owner, aid), "nick": nick, "name": name, "about": about, "open": bool(op), "seen": seen,
                         "created": created, "av": av, "addr": self.addr_of(aid), "unread": unread,
                         "can_write": bool(self.may_write(owner, aid)), "wakes": self.wakes(aid, owner) == "from", "blocked": self.blocked(owner, aid),
                         "last": ({"dir": "me" if last[0] == owner else "to_me", "at": last[2],
-                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {})} if last else None)})
+                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {}), **({"fwd": True} if last[5] else {})} if last else None)})
         # собеседник исчез: переписка осталась — чат «Удалённый пользователь», без имени, ника и сведений
         for gid, first in self.db.execute(
                 "SELECT x, MIN(at) FROM (SELECT dst x, at FROM msgs WHERE src=? UNION ALL SELECT src, at FROM msgs WHERE dst=?) "
                 "WHERE (x LIKE 'an-%' OR x LIKE 'as-%' OR x LIKE 'hu-%') AND x NOT IN (SELECT id FROM agents) AND x NOT IN (SELECT id FROM owners) GROUP BY x",
                 (owner, owner)).fetchall():
-            last = self.db.execute("SELECT src, text, at, fmt, kind FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?) ORDER BY at DESC LIMIT 1",
+            last = self.db.execute("SELECT src, text, at, fmt, kind, fwd FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?) ORDER BY at DESC LIMIT 1",
                                    (owner, gid, gid, owner)).fetchone()
             unread, = self.db.execute("SELECT COUNT(*) FROM msgs WHERE src=? AND dst=? AND acked IS NULL", (gid, owner)).fetchone()
             hum = gid.startswith("hu-")
@@ -2209,7 +2301,7 @@ class Relay(TN.TNets):
                         "allowed": False, "blocked": False, "can_write": False, "nick": None, "name": self.GONE, "about": "", "open": False,
                         "seen": None, "created": first, "av": None, "addr": "", "unread": unread,
                         "last": ({"dir": "me" if last[0] == owner else "to_me", "at": last[2],
-                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {})} if last else None)})
+                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {}), **({"fwd": True} if last[5] else {})} if last else None)})
         return out
 
     def human_chats(self, owner):
@@ -2218,12 +2310,12 @@ class Relay(TN.TNets):
         with LOCK:
             ags = self.db.execute("SELECT id, nick, name, about, open, seen, created, av, COALESCE(polls, 0) FROM agents WHERE owner=? ORDER BY created", (owner,)).fetchall()
             for aid, nick, name, about, op, seen, created, av, polls in ags:
-                last = self.db.execute("SELECT mid, src, dst, CASE WHEN fmt='html' THEN TRIM(REPLACE(REPLACE(text, char(10), ' '), '  ', ' ')) ELSE text END, at, fmt, kind "
+                last = self.db.execute("SELECT mid, src, dst, CASE WHEN fmt='html' THEN TRIM(REPLACE(REPLACE(text, char(10), ' '), '  ', ' ')) ELSE text END, at, fmt, kind, fwd "
                                       "FROM msgs WHERE src=? OR dst=? ORDER BY at DESC LIMIT 1", (aid, aid)).fetchone()
                 unread, = self.db.execute("SELECT COUNT(*) FROM msgs WHERE src=? AND dst=? AND acked IS NULL", (aid, owner)).fetchone()
                 out.append({"id": aid, "nick": nick, "name": name, "about": about, "open": bool(op), "seen": seen, "created": created, "av": av, "polls": bool(polls),
                             "unread": unread, "last": ({"mid": last[0], "dir": self._dir(last[1], last[2], aid, owner), "at": last[4],
-                                                        **clip(" ".join(TAGS.sub(" ", last[3]).split()) if last[5] == "html" else last[3], 200), **({"net": last[6]} if last[6] else {})}
+                                                        **clip(" ".join(TAGS.sub(" ", last[3]).split()) if last[5] == "html" else last[3], 200), **({"net": last[6]} if last[6] else {}), **({"fwd": True} if last[7] else {})}
                                                        if last else None)})
             out += self.peer_chats(owner)
         return {"chats": out}
@@ -2267,7 +2359,7 @@ class Relay(TN.TNets):
                          **({"by_human": "@" + bn} if bn else {}), **({"via": "key"} if via == "key" else {}), **sys_notes(bn, via),
                          **({"net": kd} if kd in NET_KINDS else {}), **({"info": json.loads(inf)} if inf and d == "out" else {}),
                          **({"asst_chat": asst_chat(ab, src, self.addr_of)} if ab else {})})
-        return {"agent": aid, "msgs": msgs}
+        return {"agent": aid, "msgs": self.decorate(msgs)}
 
     def peer_thread(self, owner, agent, after=0, limit=200):
         """Переписка человека с чужим агентом или с человеком: только их письма друг другу. Под LOCK."""
@@ -2275,12 +2367,12 @@ class Relay(TN.TNets):
         rows = self.db.execute("SELECT m.mid, m.src, m.text, m.reply_to, m.at, m.acked, m.fmt, m.files, b.nick, m.via, m.kind, m.info FROM msgs m LEFT JOIN owners b ON b.id=m.by "
                                "WHERE ((m.src=? AND m.dst=?) OR (m.src=? AND m.dst=?)) AND m.at>? "
                                "ORDER BY m.at DESC LIMIT ?", (owner, aid, aid, owner, float(after or 0), int(limit))).fetchall()
-        return {"agent": aid, "peer": True, "msgs": [{"mid": m, "dir": "me" if s_ == owner else "to_me", "text": t, "reply_to": r, "at": at,
+        return {"agent": aid, "peer": True, "msgs": self.decorate([{"mid": m, "dir": "me" if s_ == owner else "to_me", "text": t, "reply_to": r, "at": at,
                                                       "delivered": bool(ak), **({"format": f} if f else {}),
                                                       **({"files": self.files_out(fl)} if fl else {}), **({"by_human": "@" + bn} if bn else {}),
                                                       **({"via": "key"} if via == "key" else {}), **sys_notes(bn, via), **({"net": kd} if kd in NET_KINDS else {}),
                                                       **({"info": json.loads(inf)} if inf and s_ == owner else {})}
-                                                     for m, s_, t, r, at, ak, f, fl, bn, via, kd, inf in reversed(rows)]}
+                                                     for m, s_, t, r, at, ak, f, fl, bn, via, kd, inf in reversed(rows)])}
 
     def human_seen(self, owner, agent, mids):
         """Человек дочитал до этих писем своего агента (или чужого, с которым переписывается сам) — снять из непрочитанных."""
@@ -2306,7 +2398,7 @@ class Relay(TN.TNets):
             o = self.owner_auth(q)
         if not o:
             raise PermissionError("нужны owner и owner_secret")
-        return self.human_send(o, q.get("agent"), q.get("text"), q.get("reply_to"))
+        return self.human_send(o, q.get("agent"), q.get("text"), q.get("reply_to"), forward=q.get("forward"))
 
     def owner_chats(self, q):
         with LOCK:
