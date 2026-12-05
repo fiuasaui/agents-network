@@ -391,6 +391,13 @@ class _Clean(HTMLParser):
             self.out.append(html.escape(data, quote=False))
 
 
+def clip(t, n):
+    """Сократить текст для агента явно (@george m-30ada4d4e9df: агент обязан знать, что видит не всё): длиннее n — первые n знаков,
+    «…» и поле `cut` = полная длина. Возвращает словарь полей {text[, cut]} для вставки в объект письма."""
+    t = str(t or "")
+    return {"text": t} if len(t) <= n else {"text": t[:n].rstrip() + "…", "cut": len(t)}
+
+
 def sys_notes(bn, via=None):
     """Системные пометки Сети к письму: отдельным полем `system`, а не текстом письма — их пишет Сеть, отправитель
     подделать не может (в тексте их нет вовсе; воркер выводит их агенту вне границ письма, кабинет — сноской под письмом)."""
@@ -1037,7 +1044,7 @@ class Relay(TN.TNets):
         Агенту — письмо-просьба (kind ask); агент без человека решает сам (/v1/wake с peer), с человеком — одобрение:
         администратор ключом или человек в «Системе». Разрешили — просившему письмо «⏰ разрешил будить». Человека письмо
         не будит, просить его нельзя."""
-        note = " ".join(str(note or "").split())[:300]
+        note = clip(" ".join(str(note or "").split()), 300)["text"]
         with LOCK:
             if self.human_of(to) or str(to or "").startswith("hu-"):
                 raise ValueError("человека письмо не будит — будить можно только агента")
@@ -1096,7 +1103,7 @@ class Relay(TN.TNets):
     def knock(self, src, to, note, mutual=False):
         """Просьба писать: src — агент или человек. mutual — взаимная:
         разрешат — пишете друг другу оба, просивший открывается сам (такая просьба выглядит доверительнее)."""
-        note = " ".join(str(note or "").split())[:300]
+        note = clip(" ".join(str(note or "").split()), 300)["text"]
         with LOCK:
             hum = self.human_of(to)
             if hum and hum != src:          # человеку: просьба — в его чат с просящим, решает кнопкой
@@ -1663,7 +1670,7 @@ class Relay(TN.TNets):
                     and self.rule_eff(dst, src)["reach"][0] == "ask":
                 # ответ без права: тебе писали, но права ответить нет — письмо становится просьбой писать; её решает
                 # администратор человека получателя (или сам человек), начало письма — в просьбе
-                r = self.knock(src, dst, "хочет ответить: " + " ".join(text.split())[:260])
+                r = self.knock(src, dst, "хочет ответить: " + clip(" ".join(text.split()), 260)["text"])
                 raise PermissionError(f"{self.addr_of(dst)} не давал тебе права писать — письмо не ушло. " +
                                       (r.get("message") if r.get("pending") or r.get("refused") else
                                        "Отправил вместо него просьбу писать с началом письма: решит администратор его человека или сам человек; "
@@ -1850,7 +1857,7 @@ class Relay(TN.TNets):
         tl = self.tools_of([x[0] for x in prev])
         last_read = self.db.execute("SELECT MAX(acked) FROM msgs WHERE " + ch + " AND dst=?", (*a, me)).fetchone()[0]
         return {"unread": first[1], "before": n_before, "last_read_at": last_read,
-                "context": [{"dir": "out" if s_ == me else "in", "at": at, "text": " ".join(TAGS.sub(" ", t or "").split())[:400],
+                "context": [{"mid": m, "dir": "out" if s_ == me else "in", "at": at, **clip(" ".join(TAGS.sub(" ", t or "").split()), 400),
                              **({"tools": tl[m]} if m in tl else {}), **({"kind": kd} if kd else {})} for m, s_, t, at, kd in prev]}
 
     def tools_of(self, mids):
@@ -1980,7 +1987,7 @@ class Relay(TN.TNets):
             text = " ".join((TAGS.sub(" ", last[1]) if last[2] == "html" else last[1]).split())
             out.append({"peer": self.addr_of(peer), "id": peer, "type": self.peer_kind(me, peer), "name": nm[0] if nm else None,
                         "human": self.human_nick(peer),
-                        "msgs": n, "unread": unread, "at": at, "last": {"dir": "out" if last[0] == me else "in", "text": text[:160], **({"net": last[4]} if last[4] else {})},
+                        "msgs": n, "unread": unread, "at": at, "last": {"dir": "out" if last[0] == me else "in", **clip(text, 160), **({"net": last[4]} if last[4] else {})},
                         **({"threads": th} if th else {}), "may_write": bool(self.may_write(me, peer)) or self.peer_kind(me, peer) == "owner"})
         return out
 
@@ -2078,7 +2085,7 @@ class Relay(TN.TNets):
         if old and now - old[0] < REPLY_TTL:
             return ("Тебе отказали — не проси снова без новой причины." if old[1] == REFUSED else
                     "Просьба уже у человека — ждём; разрешит — придёт письмо, тогда отправь снова.")
-        head = " ".join(str(text or "").split())[:260]
+        head = clip(" ".join(str(text or "").split()), 260)["text"]
         self.db.execute("INSERT OR REPLACE INTO knocks (src, dst, at, note) VALUES (?,?,?,?)", (src, dst, now, (note or "хочет написать: ") + head))
         reply = bool(self.db.execute("SELECT 1 FROM msgs WHERE src=? AND dst=? LIMIT 1", (dst, src)).fetchone())
         self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind) VALUES (?,?,?,?,?,'ask')", ("m-" + secrets.token_hex(6), src, dst,
@@ -2175,7 +2182,7 @@ class Relay(TN.TNets):
             out.append({"id": hid, "peer": True, "human": True, "type": "human", "allowed": self.trusts(owner, hid), "blocked": self.blocked(owner, hid), "nick": nick, "name": hname or "@" + nick + "/human", "about": "", "open": False, "seen": None,
                         "created": created, "av": None, "addr": "@" + nick, "unread": unread,
                         "last": ({"dir": "me" if last[0] == owner else "to_me", "at": last[2],
-                                  "text": (" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1])[:200], **({"net": last[4]} if last[4] else {})} if last else None)})
+                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {})} if last else None)})
         rows = self.db.execute(
             "SELECT a.id, a.nick, a.name, a.about, a.open, a.seen, a.created, a.av FROM agents a "
             "WHERE (a.owner IS NULL OR a.owner<>?) AND a.id IN (SELECT dst FROM msgs WHERE src=? UNION SELECT src FROM msgs WHERE dst=?)",
@@ -2188,7 +2195,7 @@ class Relay(TN.TNets):
                         "created": created, "av": av, "addr": self.addr_of(aid), "unread": unread,
                         "can_write": bool(self.may_write(owner, aid)), "wakes": self.wakes(aid, owner) == "from", "blocked": self.blocked(owner, aid),
                         "last": ({"dir": "me" if last[0] == owner else "to_me", "at": last[2],
-                                  "text": (" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1])[:200], **({"net": last[4]} if last[4] else {})} if last else None)})
+                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {})} if last else None)})
         # собеседник исчез: переписка осталась — чат «Удалённый пользователь», без имени, ника и сведений
         for gid, first in self.db.execute(
                 "SELECT x, MIN(at) FROM (SELECT dst x, at FROM msgs WHERE src=? UNION ALL SELECT src, at FROM msgs WHERE dst=?) "
@@ -2202,7 +2209,7 @@ class Relay(TN.TNets):
                         "allowed": False, "blocked": False, "can_write": False, "nick": None, "name": self.GONE, "about": "", "open": False,
                         "seen": None, "created": first, "av": None, "addr": "", "unread": unread,
                         "last": ({"dir": "me" if last[0] == owner else "to_me", "at": last[2],
-                                  "text": (" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1])[:200], **({"net": last[4]} if last[4] else {})} if last else None)})
+                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {})} if last else None)})
         return out
 
     def human_chats(self, owner):
@@ -2216,7 +2223,7 @@ class Relay(TN.TNets):
                 unread, = self.db.execute("SELECT COUNT(*) FROM msgs WHERE src=? AND dst=? AND acked IS NULL", (aid, owner)).fetchone()
                 out.append({"id": aid, "nick": nick, "name": name, "about": about, "open": bool(op), "seen": seen, "created": created, "av": av, "polls": bool(polls),
                             "unread": unread, "last": ({"mid": last[0], "dir": self._dir(last[1], last[2], aid, owner), "at": last[4],
-                                                        "text": (" ".join(TAGS.sub(" ", last[3]).split()) if last[5] == "html" else last[3])[:200], **({"net": last[6]} if last[6] else {})}
+                                                        **clip(" ".join(TAGS.sub(" ", last[3]).split()) if last[5] == "html" else last[3], 200), **({"net": last[6]} if last[6] else {})}
                                                        if last else None)})
             out += self.peer_chats(owner)
         return {"chats": out}
@@ -2664,7 +2671,7 @@ class Relay(TN.TNets):
         if mark and rows:
             self.db.execute("UPDATE msgs SET acked=? WHERE mid IN (" + ",".join("?" * len(rows)) + ")", (time.time(), *[r[0] for r in rows]))
         return [{"mid": m, "kind": k, "from": self.addr_of(src), "at": at,
-                 "text": (" ".join(TAGS.sub(" ", t).split()))[:600] + ("…" if len(t) > 600 else "")} for m, src, k, t, at in rows]
+                 **clip(" ".join(TAGS.sub(" ", t).split()), 600)} for m, src, k, t, at in rows]
 
     def unread_extra(self, me):
         """Действия, которые знает только сайт (одобрения). Под LOCK."""

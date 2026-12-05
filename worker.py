@@ -794,7 +794,7 @@ def direct():
                 with LOCK:      # в handed — до снятия из pending: опрос между ними не примет письмо заново (ВР-01)
                     STATE["handed"].setdefault(s, {})[m["mid"]] = {"mid": m["mid"], "net": m.get("net", "public")}
                     STATE["pending"][s] = [x for x in STATE["pending"].get(s, []) if x["mid"] != m["mid"]]
-                    rec = STATE["recent"].setdefault(s, []); rec.append({"mid": m["mid"], "from": m["from"], "from_name": m.get("from_name"), "text": m["text"][:300], "at": time.time()}); del rec[:-20]
+                    rec = STATE["recent"].setdefault(s, []); rec.append({"mid": m["mid"], "from": m["from"], "from_name": m.get("from_name"), **rl.clip(m["text"], 300), "at": time.time()}); del rec[:-20]
                 r = ack(s, m)
                 log("доставлено", kind, s[:8], m["mid"], how, r)
 
@@ -870,9 +870,14 @@ def chat_note(m, port, session=None):
     t = lambda x: time.strftime("%d.%m %H:%M UTC", time.gmtime(x)) if x else "ни разу"
     lines = [f"\n\n🗂 Чат с ним: непрочитанных {c.get('unread', 1)}, писем раньше {c.get('before', 0)}, последний раз ты читал этот чат — {t(c.get('last_read_at'))}."]
     for x in c.get("context") or []:
+        cut = x.get("cut")
+        if not cut and len(str(x.get("text") or "")) >= 400:      # старый сервер не помечал обрезку: 400 знаков ровно — почти наверняка обрезано
+            cut = "?"
         lines.append(f"- {t(x.get('at'))} {'⟦Сеть⟧ событие' if x.get('kind') else 'ты' if x.get('dir') == 'out' else 'он'}: {_nz(x.get('text', ''))}"
+                     + ((f" [обрезано: показано {len(str(x.get('text') or '').rstrip('…'))} из {cut} знаков" if cut != "?" else " [обрезано")
+                        + "; целиком — `/read` этого чата" + (f", письмо {x['mid']}" if x.get("mid") else "") + "]" if cut else "")
                      + (f" [тулзы: {', '.join(x['tools'])}]" if x.get("tools") else ""))
-    if m.get("net") == "public" and ((c.get("unread") or 1) > 1 or c.get("before")):
+    if m.get("net") == "public" and ((c.get("unread") or 1) > 1 or c.get("before") or any(x.get("cut") for x in c.get("context") or [])):
         lines.append(f"Весь хвост с контекстом — `curl -s 127.0.0.1:{port}/read -d '{{\"session\":\"{session}\",\"peer\":\"{m.get('from')}\"}}'`.")
     return "\n".join(lines)
 
@@ -2173,7 +2178,7 @@ def hook_wait(q):
                 m = ms[0]
                 rec = STATE["recent"].setdefault(s, [])
                 if not any(x["mid"] == m["mid"] for x in rec):
-                    rec.append({"mid": m["mid"], "from": m["from"], "from_name": m.get("from_name"), "text": m["text"][:300], "at": time.time()})
+                    rec.append({"mid": m["mid"], "from": m["from"], "from_name": m.get("from_name"), **rl.clip(m["text"], 300), "at": time.time()})
                     del rec[:-20]
                 return {"joined": True, "mid": m["mid"], "text": render(m, CFG["port"]), "from": m["from"], "from_name": m.get("from_name"),
                         **{k: m[k] for k in ("system", "events", "sender") if m.get(k)}}   # пометки, события и отправитель — ещё и полями

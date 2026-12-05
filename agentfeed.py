@@ -63,13 +63,16 @@ def api_letter(cmd):
     c = str(cmd or "")
     if not SEND_RE.search(c):
         return None
-    to = re.search(r'\\?"to\\?"\s*:\s*\\?"([^"\\]{1,120})', c)
-    tx = re.search(r'\\?"text\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"]){0,600})', c)
-    if not to:              # без адресата — не письмо Сети (у чужих служб на localhost тоже бывает /send)
+    tos = list(re.finditer(r'\\?"to\\?"\s*:\s*\\?"([^"\\]{1,120})', c))
+    if not tos:             # без адресата — не письмо Сети (у чужих служб на localhost тоже бывает /send)
         return None
-    dst = to.group(1)
-    if dst in ("owner", "human"):
+    # одна команда бывает с несколькими письмами (своему человеку и в Сеть): карточка — по первому письму не своему человеку
+    to = next((m for m in tos if m.group(1) not in ("owner", "human")), None)
+    if not to:
         return ()
+    dst = to.group(1)
+    tx = re.compile(r'\\?"text\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"]){0,600})').search(c, to.end())
+    tx = tx or re.search(r'\\?"text\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"]){0,600})', c)
     body = tx.group(1) if tx else ""
     try:
         body = json.loads(f'"{body}"') if "\\" in body else body
@@ -174,6 +177,7 @@ class Reader:
         self.path, self.pos, self.since = Path(path), pos, since
         self.turns = {}          # ход → {turn, at, upd, done, text, blocks}
         self.cur = None          # текущий ход
+        self.closed = set()      # ходы, закрытые началом следующего: отдать в этом чтении
         self.calls = {}          # id вызова → (ход, пункт)
         self.gen = None          # с какого момента модель генерирует следующий блок: запрос к модели или прошлый блок ответа
         self.ended = False       # последняя запись модели — end_turn: модель встала, ход кончится письмом или тишиной
@@ -214,11 +218,16 @@ class Reader:
             t = self.eat(d)
             if t:
                 changed.add(t)
+        changed |= self.closed
+        self.closed = set()
         return [self.turns[t] for t in changed if t in self.turns]
 
     def _turn(self, d, why=None):
         at = ts_of(d.get("timestamp")) or time.time()
         tid = "tu-" + str(d.get("uuid") or at)[:36]
+        prev = self._close()          # новый ход начался, а конца прежнего в журнале не было (сжатие, прерывание) — прежний закончен
+        if prev:
+            self.closed.add(prev)
         self.cur = {"turn": tid, "at": at, "upd": at, "done": False, "text": "", "blocks": [], "req": -1, "mid": None}
         if why:
             lt = letter_in(d)
