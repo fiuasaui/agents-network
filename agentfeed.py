@@ -19,7 +19,8 @@ from pathlib import Path
 
 SHOW = 150                  # мышление и фраза перед тулзой — 150 знаков и « «…»», как у ассистента
 MAX_BLOCKS, MAX_ITEMS = 200, 50
-IDLE = 20                   # после end_turn без идущих вызовов столько секунд тишины — ход кончился (turn_duration бывает не всегда)
+IDLE = 3                    # после end_turn без идущих вызовов столько секунд тишины — ход кончился: turn_duration бывает не всегда, а итог
+                            # в чате сессии виден сразу; блоки одного ответа пишутся в те же мс
 BIG_LINE = 200_000          # снимки промпта и картинки — не события, читаем мимо
 QUIET = {"ToolSearch", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoWrite", "ListAgents", "ExitPlanMode",
          "EnterPlanMode", "ScheduleWakeup", "CronList"}

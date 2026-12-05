@@ -825,23 +825,25 @@ async function refreshTicks(id) {
 function chatFiles(fs) {
   if (!fs || !fs.length) return '';
   const sz = (n) => n > 2 ** 20 ? (n / 2 ** 20).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
-  return '<div class="cfiles">' + fs.map((f) => `<a class="cfile" href="/f/${encodeURIComponent(f.id)}" target="_blank" rel="noopener">📄 ${esc(f.name)} <small>${sz(f.size)}</small></a>`).join('') + '</div>';
+  const vs = fs.filter((f) => f.voice && window.VOICE), rest = fs.filter((f) => !(f.voice && window.VOICE));   // голосовое — плеер
+  return (vs.length ? '<div class="cvoices">' + vs.map((f) => window.VOICE.player(f)).join('') + '</div>' : '') + (!rest.length ? '' : '<div class="cfiles">' + rest.map((f) => `<a class="cfile" href="/f/${encodeURIComponent(f.id)}" target="_blank" rel="noopener">📄 ${esc(f.name)} <small>${sz(f.size)}</small></a>`).join('') + '</div>');
 }
 // черновик — свой у каждой пары «лицо · собеседник» (аудит К-01): текст, файлы и загрузки не переходят в другой чат
-CH.files = []; CH.drafts = {}; CH.dk = null;
+CH.files = []; CH.voices = []; CH.drafts = {}; CH.dk = null;
 function draftKey() { return (CH.as || '') + '|' + (CH.sel || ''); }
-function draft(k) { return CH.drafts[k] || (CH.drafts[k] = { text: '', files: [] }); }
+function draft(k) { return CH.drafts[k] || (CH.drafts[k] = { text: '', files: [], voices: [] }); }
 function draftSwap() {
   const k = draftKey(); if (k === CH.dk) return;
   const ta = $('ctext');
   if (CH.dk !== null) draft(CH.dk).text = ta.value;
-  CH.dk = k; const d = draft(k); ta.value = d.text; CH.files = d.files; paintAtt(); grow();
+  CH.dk = k; const d = draft(k); ta.value = d.text; CH.files = d.files; CH.voices = d.voices; paintAtt(); grow();
 }
 function draftHere(d) { return CH.dk !== null && CH.drafts[CH.dk] === d; }
 function paintAtt() {
   if (!$('catt')) return;
-  $('catt').innerHTML = CH.files.map((f, i) => `<span class="cchip">📄 ${esc(f.name)}<button type="button" data-rmf="${i}" aria-label="Убрать файл">×</button></span>`).join('');
-  $('catt').hidden = !CH.files.length; slot();
+  const vs = window.VOICE ? CH.voices || [] : [];      // голосовые черновика — чипы
+  $('catt').innerHTML = (vs.length ? window.VOICE.chips(vs) : '') + CH.files.map((f, i) => `<span class="cchip">📄 ${esc(f.name)}<button type="button" data-rmf="${i}" aria-label="Убрать файл">×</button></span>`).join('');
+  $('catt').hidden = !CH.files.length && !vs.length; slot();
 }
 // что можно приложить в чате с ассистентом: тумблеры владельца — картинки и файлы; null — не ассистент, можно всё.
 // Своё поле CH.attach: CH.acc — лицо «Весь аккаунт» в шапке (аудит 01.12 №1). Контракт один с сервером (files_check):
@@ -876,33 +878,51 @@ if ($('ctext')) $('ctext').addEventListener('paste', (e) => {     // карти�
   const fs = [...((e.clipboardData && e.clipboardData.files) || [])]; if (!fs.length) return;
   e.preventDefault(); for (const f of fs.slice(0, 5)) upFile(f);
 });
-if ($('catt')) $('catt').addEventListener('click', (e) => { const b = e.target.closest('[data-rmf]'); if (b) { CH.files.splice(+b.dataset.rmf, 1); paintAtt(); } });
+if ($('catt')) $('catt').addEventListener('click', async (e) => { if (window.VOICE && await window.VOICE.click(e)) return; const b = e.target.closest('[data-rmf]'); if (b) { CH.files.splice(+b.dataset.rmf, 1); paintAtt(); } });
 
 async function sendChat(e) {
   e.preventDefault();
   const ta = $('ctext'), text = ta.value.trim();
-  if ((!text && !CH.files.length) || CH.sending || !CH.sel) return;
+  if (window.VOICE && window.VOICE.recHere()) { window.VOICE.stop(); await new Promise((ok) => setTimeout(ok, 60)); }   // ➤ во время записи — она последняя часть
+  const voices = (CH.voices || []).slice();
+  if ((!text && !CH.files.length && !voices.length) || CH.sending || !CH.sel) return;
   // снимок письма (аудит К-02): «Повторить» шлёт именно его тому же адресату, текущий черновик не трогает
-  const snap = { to: CH.sel, as: CH.as, text, files: CH.files.slice(), asst: !CH.as && !!(window.SVF && window.SVF.active()),
-    tell: asAsst() && CH.inv, thr: thrArg(CH.sel) };
-  const d = draft(CH.dk !== null ? CH.dk : draftKey()); d.text = ''; d.files = [];
-  ta.value = ''; CH.files = d.files; paintAtt(); grow(); slot();
+  const asst = !CH.as && !!(window.SVF && window.SVF.active());
+  const snap = { to: CH.sel, as: CH.as, text, files: CH.files.slice(), voices, asst, tgt: asst ? window.SVF.target() : null,     // адрес — на момент ➤ (аудит №02)
+    tell: asAsst() && CH.inv, thr: thrArg(CH.sel), noAudio: !!(CH.attach && !CH.attach.files), cid: draft(CH.dk !== null ? CH.dk : draftKey()).cid || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)) };
+  const dk0 = CH.dk !== null ? CH.dk : draftKey(), d = draft(dk0);
+  // письмо с голосовыми ждёт распознавания минутами: до ответа сайта оно лежит в localStorage (voice.js outbox) — вкладка
+  // закрылась, вернётся в черновик тем же номером cid, сайт второй раз не примет (аудит №08)
+  if (voices.length && window.VOICE && window.VOICE.outPut) window.VOICE.outPut(snap, dk0);
+  d.text = ''; d.files = []; d.voices = []; d.cid = null;
+  ta.value = ''; CH.files = d.files; CH.voices = d.voices; paintAtt(); grow(); slot();
   await deliver(snap);
 }
 
 async function deliver(snap) {
-  const { text, files } = snap;
+  const vs = snap.voices || [];
+  let { text, files } = snap;
   CH.sending = true; $('csend').disabled = true;
-  const tmp = { mid: 'tmp-' + Date.now(), dir: 'me', text: text || '(файл)', at: Date.now() / 1000, delivered: false, files };
-  const el = bubble(tmp); el.classList.add('pending'); el.querySelector('.meta').innerHTML = '<span class="spin sm" aria-hidden="true"></span> отправляю';
+  const tmp = { mid: 'tmp-' + Date.now(), dir: 'me', text: text || (vs.length ? '🎙 Голосовое' : '(файл)'), at: Date.now() / 1000, delivered: false, files };
+  const el = bubble(tmp); el.classList.add('pending'); el.querySelector('.meta').innerHTML = '<span class="spin sm" aria-hidden="true"></span> ' + (vs.some((v) => v.state !== 'ok') ? 'распознаю голосовое' : 'отправляю');
   const box = $('msgs'); const te = box.querySelector('.thread-empty'); if (te) te.remove();
   box.appendChild(el); box.scrollTop = box.scrollHeight;
   const here = () => CH.sel === snap.to && (CH.as || null) === (snap.as || null);
   try {
+    if (vs.length) {     // письмо из частей: ждёт распознавания каждого голосового, звук — файлом письма
+      CH.sending = false; $('csend').disabled = false;      // пока распознаётся, поле свободно для следующего письма
+      await Promise.all(vs.map((v) => v.ready));
+      const bad = vs.find((v) => v.state !== 'ok'); if (bad) throw new Error('голосовое не распознано: ' + (bad.err || ''));
+      text = window.VOICE.compose(text, vs, files.length);
+      if (!snap.as && !snap.noAudio) files = [...files, ...vs.filter((v) => v.file).map((v) => v.file)];   // ассистент без файлов — голосовое текстом (№13)
+      el.querySelector('.meta').innerHTML = '<span class="spin sm" aria-hidden="true"></span> отправляю';
+      CH.sending = true; }
     if (snap.as && files.length) throw new Error('файлы от имени агента пока не отправляются');
-    const r = snap.asst ? await window.SVF.send(text, files.map((f) => f.id)) : snap.tell ? await api('/api/asst-tell', { as: snap.as, to: snap.to, text, ...snap.thr })
-      : snap.as ? await api('/api/as-send', { as: snap.as, to: snap.to, text, ...snap.thr })
-      : await api('/api/chat-send', { agent: snap.to, text, files: files.map((f) => f.id) });
+    const cid = snap.cid;
+    const r = snap.asst ? await window.SVF.send(text, files.map((f) => f.id), snap.tgt, cid) : snap.tell ? await api('/api/asst-tell', { as: snap.as, to: snap.to, text, ...snap.thr, cid })
+      : snap.as ? await api('/api/as-send', { as: snap.as, to: snap.to, text, ...snap.thr, cid })
+      : await api('/api/chat-send', { agent: snap.to, text, files: files.map((f) => f.id), cid });
+    if (window.VOICE && window.VOICE.outDone) window.VOICE.outDone(cid);
     if (snap.tell) {     // сообщение ассистенту — одна плашка с текстом от сервера, черновик-пузырь убираем
       if (here()) await pullThread(false); el.remove();
       CH.sending = false; $('csend').disabled = false; return; }
@@ -912,6 +932,7 @@ async function deliver(snap) {
       CH.sending = false; $('csend').disabled = false; return;
     }
     el.dataset.mid = r.mid;
+    if (vs.length) window.VOICE.sent(vs);
     if (snap.asst) {         // письмо ассистенту рисует лента (afeed.js); черновик уходит, как только она его покажет
       if (window.SVF.has && window.SVF.has(r.mid)) el.remove();
       CH.sending = false; $('csend').disabled = false; return; }
@@ -929,91 +950,17 @@ function grow() { const ta = $('ctext'); ta.style.height = 'auto'; ta.style.heig
 $('composer').onsubmit = sendChat;
 $('ctext').addEventListener('input', () => { grow(); slot(); });
 
-// ---------- голосовое: запись в браузере → расшифровка на сайте → текст в поле ----------
-// Пустое поле — на месте самолётика микрофон (как в Telegram). Запись не дольше CH.voiceMax; × — отменить, ■ — текст в
-// поле, ➤ — сразу отправить. Тишину и записи короче секунды не шлём: модель на тишине выдумывает текст.
-CH.voice = false; CH.voiceMax = 120;
-function setVoice(on, max) { CH.voice = !!on; CH.voiceMax = max || 120; $('rec-max').textContent = ' / ' + Math.floor(CH.voiceMax / 60) + ':' + String(CH.voiceMax % 60).padStart(2, '0'); slot(); }
-function slot() { const empty = !$('ctext').value.trim() && !(CH.files && CH.files.length); $('cmic').hidden = !(CH.voice && empty); $('csend').hidden = CH.voice && empty; }
+// ---------- голосовое: запись и чипы — voice.js (как в мессенджере); здесь — кнопка микрофона и её место.
+// Пустое поле — на месте самолётика микрофон (как в Telegram); запись не дольше CH.voiceMax и того, что оплатит баланс.
+CH.voice = false; CH.voiceMax = 3600; CH.voiceRate = 0.02;
+function setVoice(on, max, rate) { CH.voice = !!on && !!window.VOICE; CH.voiceMax = max || 3600; if (rate) CH.voiceRate = Number(rate);
+  if ($('cmic')) $('cmic').title = `Голосовое — ${String(CH.voiceRate).replace('.', ',')} $ за минуту с баланса, придёт текстом, звук — файлом`; slot(); }
+// микрофон виден всегда, пока не идёт запись: голосовых в одном письме может быть несколько (аудит №11); самолётик —
+// когда есть что отправить; от имени агента звук не прикладывается — это сказано до записи (№13)
+function slot() { const empty = !$('ctext').value.trim() && !(CH.files && CH.files.length) && !(CH.voices && CH.voices.length);
+  const rec = window.VOICE && window.VOICE.recording(); $('cmic').hidden = !CH.voice || rec; $('csend').hidden = CH.voice && empty && !rec;
+  if (CH.voice) $('cmic').title = `Голосовое — ${String(CH.voiceRate).replace('.', ',')} $ за минуту с баланса, придёт текстом` + (CH.as ? '; от имени агента звук не приложится — уйдёт только текст' : CH.attach && !CH.attach.files ? '; этот ассистент файлы не принимает — уйдёт только текст' : ', звук — файлом'); }
 function hint(t) { const ta = $('ctext'), was = 'Сообщение агенту…'; ta.placeholder = t; clearTimeout(hint.t); hint.t = setTimeout(() => { ta.placeholder = was; }, 4000); }
-const REC = { mr: null, chunks: [], t0: 0, timer: null, stream: null, cancel: false, send: false, ctx: null, an: null, levels: [], n: 0, step: 100, top: 0 };
-$('cmic').onclick = async () => {
-  if (REC.mr) return;
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { hint('Браузер не умеет записывать звук'); return; }
-  try { REC.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { hint('Нет доступа к микрофону — разреши его в браузере'); return; }
-  const type = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
-  REC.mr = new MediaRecorder(REC.stream, type ? { mimeType: type } : {});
-  REC.chunks = []; REC.dk = CH.dk; REC.cancel = false; REC.send = false; REC.t0 = Date.now(); REC.top = 0;
-  REC.mr.ondataavailable = (e) => { if (e.data.size) REC.chunks.push(e.data); };
-  REC.mr.onstop = recStopped;
-  REC.mr.start(1000);
-  $('rec').hidden = false; $('rec').classList.remove('busy'); $('composer').classList.add('recording');
-  const cv = $('rec-wave'), dpr = window.devicePixelRatio || 1;
-  cv.width = Math.max(1, Math.round(cv.clientWidth * dpr)); cv.height = Math.round(32 * dpr);
-  REC.n = Math.max(20, Math.floor(cv.clientWidth / 4)); REC.step = 30000 / REC.n; REC.levels = []; REC.peak = 0; REC.last = performance.now();
-  recTick(); REC.timer = setInterval(recTick, 250);
-  try { REC.ctx = new AudioContext(); REC.an = REC.ctx.createAnalyser(); REC.an.fftSize = 256; REC.ctx.createMediaStreamSource(REC.stream).connect(REC.an); } catch (e) { REC.an = null; }
-  REC.raf = requestAnimationFrame(recFrame);
-};
-function recTick() {
-  const sec = Math.floor((Date.now() - REC.t0) / 1000);
-  $('rec-t').textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
-  if (sec >= CH.voiceMax) recStop(false);
-}
-function recFrame(now) {
-  if (!REC.mr) return;
-  if (REC.an) {
-    const d = new Uint8Array(REC.an.fftSize); REC.an.getByteTimeDomainData(d);
-    let sum = 0; for (const v of d) sum += (v - 128) * (v - 128);
-    REC.peak = Math.max(REC.peak, Math.min(1, Math.sqrt(sum / d.length) / 40)); REC.top = Math.max(REC.top, REC.peak);
-  }
-  while (now - REC.last >= REC.step) { REC.levels.push(REC.peak); REC.peak = 0; REC.last += REC.step; if (REC.levels.length > REC.n) REC.levels.shift(); }
-  recDraw(Math.min(1, (now - REC.last) / REC.step));
-  REC.raf = requestAnimationFrame(recFrame);
-}
-function recDraw(frac) {
-  const cv = $('rec-wave'), g = cv.getContext('2d'), dpr = window.devicePixelRatio || 1, W = cv.width, H = cv.height;
-  g.clearRect(0, 0, W, H);
-  const bw = 2 * dpr, step = 4 * dpr, shift = frac * step, empty = REC.n - REC.levels.length;
-  const bar = (x, l) => { const h = Math.max(2 * dpr, l * (H - 2 * dpr)); g.beginPath(); g.roundRect ? g.roundRect(x, (H - h) / 2, bw, h, bw / 2) : g.rect(x, (H - h) / 2, bw, h); g.fill(); };
-  g.fillStyle = '#6c7883'; g.globalAlpha = .45;
-  for (let i = 0; i < empty; i++) g.fillRect(W - (REC.n - i) * step - shift, H / 2 - dpr / 2, bw, dpr);
-  g.fillStyle = '#e4ecf2'; g.globalAlpha = 1;
-  for (let i = empty; i < REC.n; i++) bar(W - (REC.n - i) * step - shift, REC.levels[i - empty]);
-  bar(W - shift, REC.peak);
-}
-function recStop(cancel, sendNow) {
-  if (!REC.mr) return;
-  REC.cancel = cancel; REC.send = !!sendNow; clearInterval(REC.timer); cancelAnimationFrame(REC.raf);
-  if (REC.mr.state !== 'inactive') REC.mr.stop();
-  REC.stream.getTracks().forEach((t) => t.stop());
-  try { REC.ctx && REC.ctx.close(); } catch (e) {}
-}
-$('rec-x').onclick = () => recStop(true);
-$('rec-stop').onclick = () => recStop(false);
-$('rec-send').onclick = () => recStop(false, true);
-function recClose() { $('rec').hidden = true; $('rec').classList.remove('busy'); $('composer').classList.remove('recording'); }
-async function recStopped() {
-  const type = (REC.mr.mimeType || 'audio/webm').split(';')[0], blob = new Blob(REC.chunks, { type });
-  const dur = (Date.now() - REC.t0) / 1000; REC.mr = null;
-  if (REC.cancel || !blob.size) { recClose(); return; }
-  if (dur < 1 || (REC.an && REC.top < 0.05)) { recClose(); hint('Речь не услышали — попробуй ещё раз'); return; }
-  $('rec-t').textContent = 'Расшифровываю…'; $('rec-max').hidden = true; $('rec').classList.add('busy');
-  let text = '';
-  try {
-    const r = await fetch('/api/transcribe', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': type }, body: blob });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.error || 'ошибка ' + r.status);
-    text = (d.text || '').trim();
-    if (!text) hint('Не удалось расшифровать — попробуй ещё раз');
-  } catch (e) { hint(e.message || 'Не удалось расшифровать'); }
-  recClose(); $('rec-max').hidden = false;
-  const ta = $('ctext');
-  if (text && REC.dk !== undefined && REC.dk !== CH.dk) { const o = draft(REC.dk); o.text = (o.text.trim() ? o.text.trimEnd() + ' ' : '') + text; hint('Расшифровка легла в черновик чата, где начата запись'); return; }
-  if (text) ta.value = (ta.value.trim() ? ta.value.trimEnd() + ' ' : '') + text;
-  grow(); slot(); ta.focus();
-  if (REC.send && text && !CH.sending) $('composer').requestSubmit();
-}
 function cmdsHere() { const c = cur(); return c && c.assistant && !CH.as ? ASST_CMDS : null; }
 slashMenu($('ctext'), cmdsHere, $('c-cmd'));   // команды ассистенту
 $('ctext').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('composer').requestSubmit(); } });
