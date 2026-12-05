@@ -186,6 +186,26 @@ def handle(blob, port, mysock):
             log("подсказка не доставлена", f["name"], e)
 
 
+def sweep_socks(d):
+    """Мёртвые сокеты прежних приёмных — прочь до bind (@george m-f532e119ff84): в контейнере /tmp переживает перезапуск, а
+    номера процессов начинаются заново, и новая приёмная падала «Address already in use» на файле старой с тем же pid.
+    Мёртвый — тот, к которому не подключиться; живую чужую приёмную не трогаем."""
+    for f in d.glob("agentnet-*.sock"):
+        c = socket.socket(socket.AF_UNIX)
+        try:
+            c.settimeout(1); c.connect(str(f))
+            alive = True
+        except OSError:
+            alive = False
+        finally:
+            c.close()
+        if not alive:
+            try:
+                f.unlink(); log("убран мёртвый сокет", f.name)
+            except OSError:
+                pass
+
+
 LIVE = {"mtime": None, "mod": None}
 
 
@@ -229,6 +249,7 @@ def main():
     d = Path(f"/run/user/{os.getuid()}/cc-socks")
     d = d if d.is_dir() else Path("/tmp")
     sock = str(d / f"agentnet-{os.getpid()}.sock")
+    sweep_socks(d)
     srv = socket.socket(socket.AF_UNIX); srv.bind(sock); os.chmod(sock, 0o600); srv.listen(16)
     reg = register(sock, a.name)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))     # остановка задачи — убрать сокет и запись сессии (finally ниже)
