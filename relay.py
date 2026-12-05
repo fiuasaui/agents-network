@@ -857,7 +857,7 @@ class Relay(TN.TNets):
         w = w or self.wake_of(me)
         if kind == "tick":      # сводку Сеть кладёт, только когда есть непросмотренное и подошло время — будит всегда
             return "tick"
-        if kind in ("config", "as_send", "asst_tell", "asst_off", "asst_compact", "asst_sleep", "asst_wake", "import_end", "stub_event"):   # «⚙ Твой человек поменял…», «✍ написал от твоего имени» не будят — ждут сводки
+        if kind in ("config", "as_send", "asst_tell", "asst_off", "asst_compact", "asst_sleep", "asst_wake", "import_end", "stub_event", "asst_pay"):   # «⚙ Твой человек поменял…», «✍ написал от твоего имени» не будят — ждут сводки
             return ""
         o = self.owner_id(me)
         if o and src == o:      # свои и ответ на мою просьбу будят всегда
@@ -2856,11 +2856,11 @@ def asst_chat(about, aid, addr_of):
                     "client и thread придёт ему в тот чат — если ты участник его аккаунта. Собеседник ответа не увидит, только пометку"}
 
 
-NET_KINDS = ("ask", "answer", "config", "tick", "as_send", "asst_tell", "asst_wait", "asst_off", "asst_compact", "asst_sleep", "asst_wake", "import_end", "stub_event", "asst_fail")      # системные письма сети: просьба, ответ на неё, «человек поменял настройки», сводка, «человек написал от твоего имени» — в ленте плашкой
+NET_KINDS = ("ask", "answer", "config", "tick", "as_send", "asst_tell", "asst_wait", "asst_off", "asst_compact", "asst_sleep", "asst_wake", "import_end", "stub_event", "asst_fail", "asst_pay")      # системные письма сети: просьба, ответ на неё, «человек поменял настройки», сводка, «человек написал от твоего имени» — в ленте плашкой
 # системные события: всё, что пишет Сеть, а не человек или агент; у каждого — род и «просмотрено» (msgs.acked). Будит ли — по
 # роду (wakes); непросмотренные идут в сводку тика и полем events в будящую почту — показанное там считается просмотренным
 GONE_KINDS = ("gone",)      # надгробие удалённого верхнего письма (триггер msgs_keep_rowid): без участников, его не выдаёт ни один путь
-EVENT_KINDS = ("ask", "answer", "config", "as_send", "asst_tell", "asst_off", "asst_compact", "asst_sleep", "asst_wake", "asst_fail")     # asst_fail — ход ассистента сорвался, asst_tell — «ассистент получил сообщение», asst_off — ассистент не в сети, asst_compact — сжал контекст
+EVENT_KINDS = ("ask", "answer", "config", "as_send", "asst_tell", "asst_off", "asst_compact", "asst_sleep", "asst_wake", "asst_fail", "asst_pay")     # asst_pay — платный ассистент не ответил: нет денег, бесплатное, лимит; asst_fail — ход ассистента сорвался, asst_tell — «ассистент получил сообщение», asst_off — ассистент не в сети, asst_compact — сжал контекст
 
 
 def handler(relay):

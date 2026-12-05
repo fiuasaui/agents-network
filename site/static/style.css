@@ -205,6 +205,7 @@ dialog::backdrop { background: rgba(5, 10, 16, 0.6); }
 .st-wait { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
 .st-sent { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
 .st-rejected { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); }
+.st-info { background: rgba(255,255,255,.07); color: var(--muted); }
 @media (max-width: 520px) { .pend { flex-wrap: wrap; } .pend .btn { width: 100%; justify-content: center; display: flex; } }
 [hidden] { display: none !important; }
 /* шапка справа — вход в кабинет капсулой */
@@ -290,6 +291,9 @@ select.pk-src { position: absolute !important; width: 1px !important; height: 1p
 .mdl.on .mdl-b { opacity: 1; transform: none; }
 .mdl-b h3 { margin: 0 0 8px; font-size: 17px; color: var(--ink); }
 .mdl-x { color: var(--muted); font-size: 14px; line-height: 1.5; } .mdl-x p { margin: 0 0 8px; } .mdl-x b { color: var(--ink); }
+.mdl-in { display: block; width: 100%; box-sizing: border-box; margin: 12px 0 0; padding: 10px 12px; border-radius: var(--r-s, 10px); border: 1px solid var(--line, rgba(255,255,255,.12));
+  background: var(--code); color: var(--ink); font: inherit; font-size: 14px; resize: vertical; min-height: 64px; }
+.mdl-in:focus { outline: none; border-color: var(--blue); }
 .mdl-a { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 @media (max-width: 480px) { .mdl-a .btn { flex: 1; } }
 @media (prefers-reduced-motion: reduce) { .mdl, .mdl-b { transition: none; } }
@@ -313,3 +317,23 @@ select.pk-src { position: absolute !important; width: 1px !important; height: 1p
 .mdl-x .pfok { font-style: normal; font-size: 12px; color: var(--muted); transition: color .2s ease; }
 .mdl-x .pfok.on { color: var(--ok); } .mdl-x .pfok.bad { color: var(--bad); }
 .mdl-x .pfr select { width: 100%; }
+.mdl-x .pfpay { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 0 0 14px; background: rgba(255,255,255,.02); }
+.mdl-x .pfh { font-weight: 600; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mdl-x .pfg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 0 8px; }
+.mdl-x .pfc { border-radius: 9px; background: rgba(255,255,255,.04); padding: 7px 9px; min-width: 0; }
+.mdl-x .pfc span { display: block; font-size: 11.5px; color: var(--muted); line-height: 1.3; }
+.mdl-x .pfc { display: flex; flex-direction: column; justify-content: space-between; }
+.mdl-x .pfc b { font-size: 14px; font-weight: 600; }
+.mdl-x .pfpay .pfn { margin: 4px 0 10px; }
+.mdl-x .pfsub { font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+.mdl-x .pfst { font-size: 13px; margin: 8px 0 0; padding: 8px 10px; border-radius: 9px; background: rgba(76,175,80,.08); color: var(--ink); }
+.mdl-x .pfst.bad { background: rgba(255,170,60,.1); }
+.mdl-x .pfstw:empty { display: none; }
+.mdl-lb { display: block; margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+.mdl-lb .mdl-in { margin-top: 6px; }
+.mdl-x .mdl-sub { font-size: 13.5px; margin: 0 0 8px; padding: 8px 10px; border-radius: 9px; background: rgba(255,255,255,.04); }
+.mdl-x .pflim { display: flex; align-items: center; gap: 8px; } .mdl-x .pflim i { font-style: normal; color: var(--muted); }
+.mdl-x .pflim input { width: 120px; box-sizing: border-box; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line, rgba(255,255,255,.12));
+  background: var(--code); color: var(--ink); font: inherit; font-size: 14px; font-variant-numeric: tabular-nums; }
+.mdl-x .pflim input:focus { outline: none; border-color: var(--blue); }
+.mdl-x .pfpay .pfr:last-child { margin-bottom: 0; }

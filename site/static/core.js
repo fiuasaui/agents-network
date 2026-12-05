@@ -397,6 +397,9 @@ function askBox(o) {
       <div class="mdl-a"><button class="btn ghost" type="button" data-no></button><button class="btn${o.danger ? ' bad' : ''}" type="button" data-ok></button></div></div>`;
     w.querySelector('h3').textContent = o.title || 'Точно?';
     const x = w.querySelector('.mdl-x'); if (o.html) x.innerHTML = o.html; else x.textContent = o.text || '';
+    let ta = null;      // o.input — поле пояснения: «Да» отдаёт текст (пусто — true)
+    if (o.input) { ta = document.createElement('textarea'); ta.className = 'mdl-in'; ta.rows = 3; ta.maxLength = 300; ta.placeholder = o.placeholder || '';
+      if (o.label) { const lb = document.createElement('label'); lb.className = 'mdl-lb'; lb.textContent = o.label; lb.appendChild(ta); x.after(lb); } else x.after(ta); }
     w.querySelector('[data-no]').textContent = o.no || 'Отмена';
     w.querySelector('[data-ok]').textContent = o.ok || (o.info ? 'Понятно' : 'Да');
     if (o.info) w.querySelector('[data-no]').remove();
@@ -407,18 +410,40 @@ function askBox(o) {
       else if (e.key === 'Tab') { const b = [...w.querySelectorAll('button')], i = b.indexOf(document.activeElement); e.preventDefault(); b[(i + (e.shiftKey ? b.length - 1 : 1)) % b.length].focus(); } };
     w.addEventListener('mousedown', (e) => { if (e.target === w) end(false); });
     if (!o.info) w.querySelector('[data-no]').onclick = () => end(false);
-    w.querySelector('[data-ok]').onclick = () => end(true);
+    w.querySelector('[data-ok]').onclick = () => end(ta ? (ta.value.trim() || true) : true);
     document.addEventListener('keydown', key, true);
     onTop(w);
     requestAnimationFrame(() => requestAnimationFrame(() => w.classList.add('on')));
-    w.querySelector(o.danger && !o.info ? '[data-no]' : '[data-ok]').focus({ preventScroll: true });
+    (ta || w.querySelector(o.danger && !o.info ? '[data-no]' : '[data-ok]')).focus({ preventScroll: true });
   });
 }
 
 // настройки чата собеседника с ассистентом: только то, что разрешил владелец; каждое поле сохраняется сразу,
 // выбор действует только в этом чате. call(body) → ответ /asv/prefs (или /v1/assistant/prefs): {allowed, prefs, options, labels}.
 const PF_EFFORT = { low: 'Низкое', medium: 'Среднее', high: 'Высокое', xhigh: 'Очень высокое', max: 'Максимальное' };
-const pfAny = (r) => !!(r && r.allowed && Object.values(r.allowed).some(Boolean));
+const pfAny = (r) => !!(r && ((r.allowed && Object.values(r.allowed).some(Boolean)) || (r.pay && r.pay.paid)));
+// оплата этого ассистента: цена за 1 млн токенов, бесплатное по уровню, потрачено, свой лимит — если ассистент платный
+const pfUsd = (v) => (v >= 1 || v === 0 ? v.toFixed(2) : v >= 0.01 ? v.toFixed(3) : v.toFixed(4)).replace(/\.?0+$/, '') + ' $';
+// состояние лимита — с сервера (p.block — та же плашка, что получит чат): лимит и баланс проверяются перед ответом, поэтому последний
+// ответ может немного выйти за лимит, а следующий уже не пойдёт (замечание аудитора UX)
+function pfState(p) {
+  if (p.block) return `<p class="pfst bad">${esc(p.block.replace(/^💳\s*/, '').replace(' в «Настройках чата»', ' полем выше'))}</p>`;
+  if (p.kind !== 'real') return '';
+  return `<p class="pfst">Следующий ответ пройдёт: потрачено ${esc(pfUsd(p.spent_usd))} из лимита ${esc(pfUsd(p.limit_usd))}. Лимит проверяется перед ответом, поэтому последний ответ может немного выйти за него.</p>`;
+}
+function pfPay(p) {
+  if (!p || !p.paid) return '';
+  const pr = p.price, cell = (t, v, h) => `<div class="pfc"${h ? ` data-tip-h="${esc(t)}" data-tip="${esc(h)}"` : ''}><span>${esc(t)}</span><b>${esc(v)}</b></div>`;
+  const lim = p.kind === 'real' ? `<label class="pfr"><span class="pfl">Мой лимит на этого ассистента, за всё время<i class="pfok" data-pfok="limit"></i></span>
+    <span class="pflim"><input type="number" min="0" max="1000" step="0.5" data-pf="limit" value="${esc(p.limit_usd)}"><i>$</i></span></label>` : '';
+  const who = p.kind === 'guest' ? 'Вы гость: доступно только бесплатное. Чтобы платить дальше, войдите в аккаунт Сети.'
+    : p.kind === 'fict' ? 'Условный счёт локального пользователя: настоящие деньги не тратятся.' : 'Списывается с вашего баланса после каждого ответа; владельцу доходит через сутки, до этого оплату можно оспорить в кошельке.';
+  return `<div class="pfpay"><div class="pfh">Ассистент платный <span class="tag">${esc(p.level_title)}</span></div>
+    <div class="pfsub">Цена за 1 млн токенов</div>
+    <div class="pfg">${cell('Вход', pfUsd(pr.input), 'токены, которые модель читает: история чата, промпт')}${cell('Кэш', pfUsd(pr.cached), 'токены из кэша — повтор той же истории дешевле')}${cell('Выход', pfUsd(pr.output), 'токены ответа')}</div>
+    <div class="pfg">${cell('Осталось бесплатно', pfUsd(p.free_left_usd).replace(' $', '') + ' из ' + pfUsd(p.free_usd), 'бесплатное, которое владелец даёт новому собеседнику вашего уровня, — один раз на этого ассистента')}${cell('Потрачено', pfUsd(p.spent_usd), 'всего на этого ассистента, без возвращённого')}${p.balance_usd != null ? cell('Баланс', pfUsd(p.balance_usd)) : ''}</div>
+    <p class="pfn">${esc(who)}</p>${lim}<div class="pfstw">${pfState(p)}</div></div>`;
+}
 async function prefsBox(call) {
   let r; try { r = await call({}); } catch (e) { askBox({ info: true, title: 'Настройки чата', text: e.message }); return; }
   const keys = Object.keys(r.allowed).filter((k) => r.allowed[k]);
@@ -426,11 +451,12 @@ async function prefsBox(call) {
     : r.options.window.map((w) => [String(w), Math.round(w / 1000) + ' тыс. токенов']);
   const row = (k) => `<label class="pfr"><span class="pfl">${esc(r.labels[k] || k)}<i class="pfok" data-pfok="${k}"></i></span><select data-pf="${k}">
     <option value="">Как у владельца</option>${optsOf(k).map(([v, t]) => `<option value="${esc(v)}"${String(r.prefs[k] ?? '') === v ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
-  const done = askBox({ info: true, ok: 'Готово', title: 'Настройки чата', html: `<p class="pfn">Действуют только в этом чате, с ближайшего ответа. Остальное задаёт владелец ассистента.</p>${keys.map(row).join('')}` });
+  const done = askBox({ info: true, ok: 'Закрыть', title: 'Настройки чата', html: pfPay(r.pay) + (keys.length ? `<p class="pfn">Действуют только в этом чате, с ближайшего ответа. Остальное задаёт владелец ассистента.</p>${keys.map(row).join('')}` : '') });
   const box = [...document.querySelectorAll('.mdl-x')].pop();
   if (box) for (const sel of box.querySelectorAll('[data-pf]')) sel.addEventListener('change', async () => {
     const k = sel.dataset.pf, mark = box.querySelector(`[data-pfok="${k}"]`); mark.className = 'pfok'; mark.textContent = 'Сохраняю…';
-    try { await call({ [k]: sel.value === '' ? null : (k === 'window' ? +sel.value : sel.value) }); mark.textContent = 'Сохранено'; mark.classList.add('on'); }
+    try { const a = await call({ [k]: sel.value === '' ? null : (k === 'window' || k === 'limit' ? +sel.value : sel.value) }); mark.textContent = 'Сохранено'; mark.classList.add('on');
+      const sw = box.querySelector('.pfstw'); if (sw && a && a.pay) sw.innerHTML = pfState(a.pay); }
     catch (e) { mark.textContent = e.message; mark.classList.add('bad'); }
   });
   return done;
@@ -495,6 +521,7 @@ const NET_IC = {
   warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.2v.3"/>',
   moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
   play: '<path d="M8 5l11 7-11 7z"/>',
+  coin: '<circle cx="12" cy="12" r="8"/><path d="M14.5 9.5c-.6-.8-1.5-1.2-2.5-1.2-1.4 0-2.5.8-2.5 1.9 0 2.6 5 1.4 5 4 0 1.1-1.1 1.9-2.5 1.9-1 0-1.9-.4-2.5-1.2M12 6.5v1.8M12 15.7v1.8"/>',
   stub: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 12h8"/>',
 };
 function netKind(m, t) {
@@ -502,7 +529,8 @@ function netKind(m, t) {
   if (m.net === 'asst_tell') return ['pen', 'info'];   // «ассистент получил сообщение от …» — собеседник видит пометку без текста
   if (m.net === 'asst_off') return ['off', 'wait'];   // машина владельца выключена — письмо ждёт
   if (m.net === 'asst_compact') return ['fold', 'info'];   // контекст ассистента сжат
-  if (m.net === 'asst_fail') return ['warn', 'no'];   // ход ассистента сорвался: лимит, ошибка модели
+  if (m.net === 'asst_fail') return ['warn', 'no'];
+  if (m.net === 'asst_pay') return ['coin', 'no'];    // платный ассистент не ответил: нет денег, кончилось бесплатное, лимит   // ход ассистента сорвался: лимит, ошибка модели
   if (m.net === 'stub_event') return ['stub', 'info'];   // событие стороннего сервиса через мост: оплатил, заказал
   if (m.net === 'asst_sleep') return ['moon', 'wait'];   // ассистент спит до…
   if (m.net === 'asst_wake') return ['play', 'yes'];     // проснулся

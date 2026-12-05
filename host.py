@@ -915,7 +915,8 @@ class Host:
         c = self.cred() or {}
         return llm_stream(self.relay_url + "/v1/node/llm", {"X-Owner": c.get("owner", ""), "X-Owner-Secret": c.get("owner_secret", ""),
                                                              "X-Assistant": a["assistant"]["id"],
-                                                             "X-Agentnet-Client": str((a.get("client") or {}).get("id") or "")}, body, on_delta)
+                                                             "X-Agentnet-Client": str((a.get("client") or {}).get("id") or ""),
+                                                             "X-Agentnet-Turn": str(a.get("_turn") or "")}, body, on_delta)     # ход — оплата собеседником
 
     # ---------- ход ----------
     @staticmethod
@@ -1060,6 +1061,7 @@ class Host:
 
     def turn(self, call, a, ctx):
         aid, client = a["assistant"]["id"], a["client"]["id"]
+        a["_turn"] = call       # номер хода — заголовком к модели Сети: Сеть сверяет токены хода для оплаты собеседником
         chat = self.chat_key(client, a.get("thread"))
         c = db(self.home)
         if a.get("seed"):       # правка настройки, ждавшая узла (или переезд: промпт и модель, жившие в Сети), — на узел

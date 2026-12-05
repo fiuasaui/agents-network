@@ -1132,6 +1132,13 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .nm-pr { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px 16px; margin-top: 8px; }
 .nm-p { display: flex; flex-direction: column; }
 @media (max-width: 560px) { .nm-tot { gap: 8px; } .nm-t { padding: 10px; } .nm-t b { font-size: 18px; } }
+/* оплата ассистентам: четыре итога, плашки статуса и источника в строке, кнопка «Оспорить» справа */
+.ap-tot { grid-template-columns: repeat(4, 1fr); margin: 0 0 12px; }
+#ap .tx-m b .tag, #ap .tx-m b .st { white-space: nowrap; margin-left: 6px; min-height: 0; font-size: 12px; padding: 1px 8px; vertical-align: 1px; }
+#ap .tx li .btn.sm { margin-left: 10px; flex: none; }
+@media (max-width: 760px) { .ap-tot { grid-template-columns: repeat(2, 1fr); }
+  #ap .tx li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 12px; row-gap: 6px; }     /* «Оспорить» — строкой ниже, текст не сжимается */
+  #ap .tx li .btn.sm { grid-column: 2 / 4; justify-self: end; margin: 0; } }
 
 /* непрочитанное письмо: тихо мерцает рамкой, как в мессенджере; секунда на экране — прочитано, мерцание гаснет */
 .bub.unread { animation: unGlow 2.4s ease-in-out infinite; }
@@ -1191,6 +1198,7 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 }
 /* секция «Модель для всех собеседников»: три поля в ряд, отметка «Сохранено» у поля, галочки выбора собеседника строкой */
 .asstf .asstg.ms3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.asstf .asstg.ms4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .asstf .msf label { position: relative; }
 .asstf .msok { margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--ok); transition: opacity .5s ease; }
 .asstf .msok.bad { color: var(--bad); }
@@ -1199,3 +1207,10 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .asstf .msch .msl { color: var(--muted); margin-right: 4px; }
 .asstf .msch label.ck { margin: 0; }
 @media (max-width: 760px) { .asstf .asstg.ms3 { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .asstf .asstg.ms4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* оплата собеседниками: кнопка «Как у модели Сети» — справа в заголовке секции */
+.asstf .payf legend { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; }
+.asstf .payf .paysub { font-size: 14px; color: var(--muted); margin: 14px 0 6px; }
+.asstf .payf .payfr { align-items: end; }
+.asstf .payf .payfr label { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+.asstf .payf #pay-net { margin-left: auto; font-size: 13px; padding: 3px 10px; min-height: 0; }
