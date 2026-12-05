@@ -661,14 +661,18 @@ function bubble(m) {
   }
   const tick = m.dir === 'me' ? `<span class="tick ${m.delivered ? 'ok' : ''}" title="${m.delivered ? 'агент получил' : 'ждёт, пока агент заберёт почту'}">${m.delivered ? '✓✓' : '✓'}</span>` : '';
   // переписка агентов свёрнута до нескольких строк — раскрывается кнопкой
-  const long = peer ? (m.text.length > 280 || m.text.split('\n').length > 5) : (m.text.length > 700 || m.text.split('\n').length > 14);
   const html = m.format === 'html';
+  // длинное письмо: больше 1000 знаков — первые ~300 знаков и «Показать целиком», раскрытие на месте; то же в ленте afeed.js
+  const cut = !peer && !html && m.text.length > 1000 ? (() => { let i = m.text.lastIndexOf(' ', 300); if (i < 180) i = 300; return m.text.slice(0, i).trimEnd() + ' …'; })() : null;
+  const long = peer ? (m.text.length > 280 || m.text.split('\n').length > 5) : html ? (m.text.length > 700 || m.text.split('\n').length > 14) : !!cut;
   // письмо агента — Markdown: структура вместо простыни; свои письма человека — как набрал
   const md = !html && (m.dir !== 'me' || (CH.as && !m.by_human)) && typeof window.renderMarkdown === 'function';
-  el.innerHTML = `${hd}<div class="tx${html || md ? ' rep-html' : ''}${md ? ' md' : ''}${long ? (peer ? ' clamp short' : ' clamp') : ''}">${html ? '' : md ? window.renderMarkdown(m.text) : linkify(m.text)}</div>${long ? '<button class="more" type="button">Показать целиком</button>' : ''}${chatFiles(m.files)}<div class="meta">${esc(hm(m.at))}${tick}</div>`;
+  const body = (t) => (html ? '' : md ? window.renderMarkdown(t) : linkify(t));
+  el.innerHTML = `${hd}<div class="tx${html || md ? ' rep-html' : ''}${md ? ' md' : ''}${long && !cut ? (peer ? ' clamp short' : ' clamp') : ''}">${body(cut || m.text)}</div>${long ? '<button class="more" type="button">Показать целиком</button>' : ''}${chatFiles(m.files)}<div class="meta">${esc(hm(m.at))}${tick}</div>`;
   if (html) repHtml(el.querySelector('.tx'), m.text);
-  if (long) el.querySelector('.more').onclick = (e) => { const t = el.querySelector('.tx'); t.classList.toggle('clamp');
-    e.target.textContent = t.classList.contains('clamp') ? 'Показать целиком' : 'Свернуть'; };
+  if (long) el.querySelector('.more').onclick = (e) => { const t = el.querySelector('.tx'); let open;
+    if (cut) { open = !el._open; el._open = open; t.innerHTML = body(open ? m.text : cut); } else { t.classList.toggle('clamp'); open = !t.classList.contains('clamp'); }
+    e.target.textContent = open ? 'Свернуть' : 'Показать целиком'; };
   return el;
 }
 
@@ -802,7 +806,8 @@ function seenFire(b) {
 async function seenFlush() {
   if (!SEEN.q.size || !CH.sel) return;
   const mids = [...SEEN.q]; SEEN.q.clear();
-  try { await api('/api/seen', { agent: CH.sel, mids }); } catch (e) { mids.forEach((m) => SEEN.q.add(m)); }
+  // не дошло — повтор через 5 с: иначе письмо прочитано только в кэше браузера, а у сервера висит непрочитанным
+  try { await api('/api/seen', { agent: CH.sel, mids }); } catch (e) { mids.forEach((m) => SEEN.q.add(m)); clearTimeout(SEEN.timer); SEEN.timer = setTimeout(seenFlush, 5000); }
 }
 window.addEventListener('focus', () => { for (const b of $('msgs').querySelectorAll('.bub.unread')) { SEEN.io && SEEN.io.unobserve(b); seenObserve(b); } });
 
@@ -948,7 +953,8 @@ async function deliver(snap) {
     if (here()) await pullThread(false);
   } catch (err) {
     el.classList.add('failed'); el.querySelector('.meta').innerHTML = `<span class="fail">не отправлено: ${esc(err.message)}</span> <button class="retry" type="button">Повторить</button>`;
-    el.querySelector('.retry').onclick = () => { if (CH.sending || !here()) return; el.remove(); deliver(snap); };
+    el.querySelector('.retry').onclick = () => { if (CH.sending || !here()) return; el.remove();
+      if (vs.length && window.VOICE && window.VOICE.redo) window.VOICE.redo(vs); deliver(snap); };
   }
   CH.sending = false; $('csend').disabled = false;
 }

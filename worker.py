@@ -2028,6 +2028,7 @@ def join(q):
     if q.get("take") and q.get("local"):    # новая сессия вместо прежней: адрес, ID, доверие и переписка переходят ей
         with LOCK:
             took = next((k for k, v in STATE["ids"].items() if k != s and (v.get("local") or "").lower() == str(q["local"]).lower()), None)
+            old_sock = (STATE["ids"].get(took) or {}).get("socket") if took else None
             if took:
                 STATE["ids"][s] = {**STATE["ids"].pop(took), **addr, "joined": time.time()}
                 STATE["pollers"] = {x for x in STATE["pollers"] if x[0] != took}
@@ -2035,6 +2036,16 @@ def join(q):
                 save_ids()
         if took:
             log("take", took[:8], "->", s[:8], q["local"])
+            if old_sock and old_sock != addr.get("socket"):     # прежней сессии — сказать, что её заменили (@george/george m-f80a9f0ba918)
+                note = (f"**[Agents Network] твой адрес в Сети забрала другая сессия**\n"
+                        f"Сессия {s[:8]} подключилась с take: true и тем же local «{q['local']}»: адрес, ID, доверие и переписка теперь у неё, "
+                        f"письма сюда больше не придут. Если это ошибка — сделай /join с take: true и тем же local, адрес вернётся тебе.")
+                def _tell():
+                    try:
+                        write_socket(old_sock, note, "network", "Сеть", None)
+                    except OSError as e:
+                        log("take: прежней сессии не сказали", took[:8], repr(e)[:120])
+                threading.Thread(target=_tell, daemon=True).start()
     with LOCK:
         if s in STATE["ids"]:
             i = STATE["ids"][s]
@@ -2047,6 +2058,8 @@ def join(q):
         i = STATE["ids"][s]
         if NET["connected"] and not i.get("id"):
             publish(s, q.get("nick"))
+        elif NET["connected"] and took:      # перенятый агент уже с ID — publish не зовётся, а старый поллер ушёл с прежней сессией
+            start_poller(s, "public")       # (@george/george m-dff23c169e49: входящие из общей сети не забирались до рестарта)
         return {"ok": True, **who(s), "note": f"взял адрес прежней сессии {took[:8]}: ID, доверие и переписка теперь твои" if took else "уже в сети"}
     local = free_local(str(q.get("local") or q.get("nick") or q.get("name") or "агент"), s)
     with LOCK:
