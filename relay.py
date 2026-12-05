@@ -22,13 +22,14 @@ import tnets as TN       # доверенные сети: примесь TNets �
 MAX_TEXT = 100_000          # знаков в сообщении
 REPLY_TTL = 24 * 3600       # сколько получатель может ответить без обмена ID
 KEEP = 7 * 24 * 3600        # сколько хранится неподтверждённое сообщение
-REFUSED = "\x00refused"     # пометка в knocks: просьбу отклонили (держится сутки)
+REFUSED = "\x1frefused"     # пометка в knocks: просьбу отклонили (держится сутки); не \x00 — PostgreSQL не хранит нулевой байт в тексте
 LOCK = threading.RLock()     # одно соединение SQLite на все потоки — любое обращение под замком
 WAKE = threading.Condition(LOCK)
 
 
 def db_open(path):
-    c = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    """path — файл SQLite или готовое соединение с повадками sqlite3 (сайт на PostgreSQL даёт его из site/dbpg.py)."""
+    c = sqlite3.connect(path, check_same_thread=False, isolation_level=None) if isinstance(path, str) else path
     # нижний регистр для поиска: встроенный LOWER/LIKE в SQLite сворачивает только латиницу — «Вика» не находилась (приёмка us)
     c.create_function("ulower", 1, lambda s: s.lower() if isinstance(s, str) else s, deterministic=True)
     c.executescript("""

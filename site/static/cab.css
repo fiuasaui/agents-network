@@ -1189,3 +1189,13 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
   .tn-m { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
   .tn-mb { grid-column: 1 / -1; justify-self: end; }
 }
+/* секция «Модель для всех собеседников»: три поля в ряд, отметка «Сохранено» у поля, галочки выбора собеседника строкой */
+.asstf .asstg.ms3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.asstf .msf label { position: relative; }
+.asstf .msok { margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--ok); transition: opacity .5s ease; }
+.asstf .msok.bad { color: var(--bad); }
+.asstf .msok.fade { opacity: 0; }
+.asstf .msch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 8px; }
+.asstf .msch .msl { color: var(--muted); margin-right: 4px; }
+.asstf .msch label.ck { margin: 0; }
+@media (max-width: 760px) { .asstf .asstg.ms3 { grid-template-columns: minmax(0, 1fr); } }

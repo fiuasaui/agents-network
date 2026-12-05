@@ -552,6 +552,23 @@ def cfg_save(home, aid, upd):
     return public_cfg(v)
 
 
+def chat_prefs(conf, a):
+    """Выбор собеседника в его чате — поверх настройки владельца, только на этот ход: модель — только при модели
+    Сети (своя модель владельца не меняется), мышление, окно — не больше окна владельца. Что разрешено, проверила Сеть."""
+    pf = ((a.get("chat_cfg") or {}).get("prefs") if isinstance(a.get("chat_cfg"), dict) else None) or {}
+    if not isinstance(pf, dict) or not pf:
+        return conf
+    m = dict(conf["model"])
+    if pf.get("model") and m.get("provider") == "network":
+        m["model"] = str(pf["model"])
+    if pf.get("effort") in EFFORTS:
+        m["effort"] = pf["effort"]
+    out = {**conf, "model": m}
+    if isinstance(pf.get("window"), int) and pf["window"] >= MIN_WINDOW:
+        out["window"] = min(pf["window"], conf["window"])
+    return out
+
+
 def public_cfg(v):
     m = dict(v["model"])
     if m.pop("key", None):
@@ -1047,7 +1064,7 @@ class Host:
         c = db(self.home)
         if a.get("seed"):       # правка настройки, ждавшая узла (или переезд: промпт и модель, жившие в Сети), — на узел
             cfg_save(self.home, aid, a["seed"])
-        conf = cfg(self.home, aid)
+        conf = chat_prefs(cfg(self.home, aid), a)
         turn = int(time.time() * 1000)
         cr = chat_row(c, aid, chat)
         # два шага (аудит Н-01): Сеть выдаёт пакет и ждёт подтверждения ack=upto — со следующим запросом или со сдачей хода

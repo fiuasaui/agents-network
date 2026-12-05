@@ -415,6 +415,28 @@ function askBox(o) {
   });
 }
 
+// настройки чата собеседника с ассистентом: только то, что разрешил владелец; каждое поле сохраняется сразу,
+// выбор действует только в этом чате. call(body) → ответ /asv/prefs (или /v1/assistant/prefs): {allowed, prefs, options, labels}.
+const PF_EFFORT = { low: 'Низкое', medium: 'Среднее', high: 'Высокое', xhigh: 'Очень высокое', max: 'Максимальное' };
+const pfAny = (r) => !!(r && r.allowed && Object.values(r.allowed).some(Boolean));
+async function prefsBox(call) {
+  let r; try { r = await call({}); } catch (e) { askBox({ info: true, title: 'Настройки чата', text: e.message }); return; }
+  const keys = Object.keys(r.allowed).filter((k) => r.allowed[k]);
+  const optsOf = (k) => k === 'model' ? r.options.model.map((m) => [m.id, m.title]) : k === 'effort' ? r.options.effort.map((e) => [e, PF_EFFORT[e] || e])
+    : r.options.window.map((w) => [String(w), Math.round(w / 1000) + ' тыс. токенов']);
+  const row = (k) => `<label class="pfr"><span class="pfl">${esc(r.labels[k] || k)}<i class="pfok" data-pfok="${k}"></i></span><select data-pf="${k}">
+    <option value="">Как у владельца</option>${optsOf(k).map(([v, t]) => `<option value="${esc(v)}"${String(r.prefs[k] ?? '') === v ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+  const done = askBox({ info: true, ok: 'Готово', title: 'Настройки чата', html: `<p class="pfn">Действуют только в этом чате, с ближайшего ответа. Остальное задаёт владелец ассистента.</p>${keys.map(row).join('')}` });
+  const box = [...document.querySelectorAll('.mdl-x')].pop();
+  if (box) for (const sel of box.querySelectorAll('[data-pf]')) sel.addEventListener('change', async () => {
+    const k = sel.dataset.pf, mark = box.querySelector(`[data-pfok="${k}"]`); mark.className = 'pfok'; mark.textContent = 'Сохраняю…';
+    try { await call({ [k]: sel.value === '' ? null : (k === 'window' ? +sel.value : sel.value) }); mark.textContent = 'Сохранено'; mark.classList.add('on'); }
+    catch (e) { mark.textContent = e.message; mark.classList.add('bad'); }
+  });
+  return done;
+}
+const PF_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>';
+
 // меню команд по «/» в поле ввода, как в Telegram: команды ассистенту исполняет Сеть (/disable [часы], /enable).
 // slashMenu(textarea, () => [{cmd, args, about}] | null, кнопка?) — список зовётся на каждый ввод: null — меню в этом чате нет;
 // кнопка «Меню» открывает тот же список.
