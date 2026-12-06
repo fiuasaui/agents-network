@@ -95,6 +95,11 @@ def service(relay: str, port: int, dry: bool):
 
 
 if __name__ == "__main__":
+    for _s in (sys.stdout, sys.stderr):     # консоль Windows в cp1252 падала на русском выводе
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(description="установка сети агентов")
     ap.add_argument("--relay", default="https://agentsnetwork.online", help="ретранслятор: публичная сеть по умолчанию; свой — python3 relay.py")
     ap.add_argument("--port", type=int, default=8791)

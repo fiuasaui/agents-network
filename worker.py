@@ -761,6 +761,17 @@ def find_session(s, agents):
     a = next((x for x in agents if x.get("sessionId") == s), None)
     sock = STATE["ids"].get(s, {}).get("socket", "")
     sock = sock[4:] if sock.startswith("uds:") else sock
+    if a and a.get("pid") and os.name == "nt":     # Windows: инбокс сессии — именованный канал \\.\pipe\LOCAL\cc-msg-…
+        pipe = a.get("messagingSocketPath") or ""
+        if not pipe:        # канал меняется с каждым процессом: свежий — в реестре сессий Claude Code <pid>.json
+            try:
+                d = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+                pipe = json.loads((d / f"{a['pid']}.json").read_text(encoding="utf-8")).get("messagingSocketPath") or ""
+            except (OSError, ValueError):
+                pipe = sock
+        if pipe.startswith("\\\\.\\pipe\\") and win_peer_token(a["pid"]):
+            return a["pid"], pipe, a
+        return None, None, a
     if a and a.get("pid"):
         # папка сокетов меняется между версиями и запусками Claude Code (/tmp/cc-socks → $XDG_RUNTIME_DIR/cc-socks): сокет
         # перезапущенной сессии ищем во всех известных, иначе воркер перезапускает живую сессию по кругу и письмо не доходит
@@ -773,13 +784,71 @@ def find_session(s, agents):
     return None, None, a
 
 
-def write_socket(path, text, frm, name, mode):
+def win_proc_start(pid):
+    """FILETIME создания процесса строкой — как procStartFt в .key сессии; None — процесса нет."""
+    import ctypes, ctypes.wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = w.HANDLE
+    h = k.OpenProcess(0x1000, False, int(pid))
+    if not h:
+        return None
+    try:
+        c, e, kk, u = w.FILETIME(), w.FILETIME(), w.FILETIME(), w.FILETIME()
+        if not k.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(kk), ctypes.byref(u)):
+            return None
+        return str((c.dwHighDateTime << 32) | c.dwLowDateTime)
+    finally:
+        k.CloseHandle(h)
+
+
+def win_peer_token(pid):
+    """peerToken сессии из ~/.claude/sessions/<pid>.<hash>.key: на Windows канал без него молча закрывается. Windows
+    переиспользует pid, старые .key остаются — берём ключ, чей procStartFt совпал с живым процессом."""
+    live = win_proc_start(pid)
+    if not live:
+        return None
+    d = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+    for kf in d.glob(f"{pid}.*.key"):
+        try:
+            b = json.loads(kf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if str(b.get("procStartFt") or "") == live:
+            return b.get("peerToken")
+    return None
+
+
+def win_pipe_send(path, blob):
+    import ctypes, ctypes.wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = w.HANDLE
+    k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
+    h = k.CreateFileW(path, 0xC0000000, 0, None, 3, 0, None)
+    if h in (None, ctypes.c_void_p(-1).value):
+        raise OSError(f"канал {path}: WinErr {ctypes.get_last_error()}")
+    try:
+        k.WriteFile.argtypes = [w.HANDLE, ctypes.c_char_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p]
+        n = w.DWORD(0)
+        if not k.WriteFile(h, blob, len(blob), ctypes.byref(n), None):
+            raise OSError(f"канал {path}: WinErr {ctypes.get_last_error()}")
+        k.FlushFileBuffers(h)
+    finally:
+        k.CloseHandle(h)
+
+
+def write_socket(path, text, frm, name, mode, pid=None):
     attr = f' from-mode="{mode}"' if mode else ""
     g = ghost_sock()
     src, label = (f"uds:{g}", "agentnet") if g else (f"agentnet:{frm}", f"agentnet · {name}")
     body = f'<cross-session-message from="{src}" from-name="{label}"{attr}>\n{text}\n</cross-session-message>'
     fr = {"msgV": 1, "msg_id": __import__("uuid").uuid4().hex, "type": "user", "message": {"role": "user", "content": body},
           "priority": "next", "from": src}
+    if os.name == "nt":     # первой строкой — auth с peerToken сессии, иначе канал молча закрывается
+        tok = win_peer_token(pid) if pid else None
+        if not tok:
+            raise OSError("нет peerToken сессии — она не на связи")
+        win_pipe_send(path, (json.dumps({"type": "auth", "token": tok}) + "\n" + json.dumps(fr, ensure_ascii=False) + "\n").encode())
+        return
     import socket as _s
     c = _s.socket(_s.AF_UNIX); c.settimeout(10); c.connect(path)
     c.sendall((json.dumps(fr, ensure_ascii=False) + "\n").encode()); c.close()
@@ -867,6 +936,11 @@ def claude_target(s, agents):
     if not a:
         STATE["miss_at"][s] = time.time()    # сессии нет на машине — не дёргать список каждый проход
     if not sock:
+        if os.name == "nt" and a and a.get("pid") and win_proc_start(a["pid"]):    # живую не перезапускаем
+            if STATE["respawn_at"].get(s) != -1:
+                STATE["respawn_at"][s] = -1
+                log("сессия жива, но канала или peerToken нет — письмо ждёт", s[:8])
+            return None
         if a and a.get("kind") == "background" and a.get("id") and time.time() - STATE["respawn_at"].get(s, 0) > 120:
             STATE["respawn_at"][s] = time.time()
             r = subprocess.run([shutil.which("claude") or "claude", "respawn", a["id"]], capture_output=True, text=True, timeout=60)
@@ -874,7 +948,7 @@ def claude_target(s, agents):
         return None
     mode = proc_mode(pid, a.get("id") if a and a.get("kind") == "background" else None)
     def send(s_, i_, m):
-        write_socket(sock, render(m, CFG["port"], s_, native=bool(ghost_sock())), m["from"], m.get("from_name") or "агент", mode)
+        write_socket(sock, render(m, CFG["port"], s_, native=bool(ghost_sock())), m["from"], m.get("from_name") or "агент", mode, pid)
         return "сокет, режим " + (mode or "с подтверждениями")
     return send
 
