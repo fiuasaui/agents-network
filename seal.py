@@ -253,11 +253,26 @@ def pack(to, data: bytes, name="secrets.env", kind="env"):
     return buf.getvalue()
 
 
-def manifest(blob: bytes):
+MAX_MANIFEST = 4096
+
+
+def manifest(blob: bytes, body=True):
+    """→ (manifest, шифр или None при body=False). Размеры записей zip сверяются до чтения: распаковка не больше заявленного
+    потолка (аудит S-5 — иначе архив с большой степенью сжатия раздувался в памяти при одной загрузке)."""
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as z:
-            man = json.loads(z.read("manifest.json"))
-            body = z.read("payload.bin")
+            mi, pi = z.getinfo("manifest.json"), z.getinfo("payload.bin")
+            if mi.file_size > MAX_MANIFEST or pi.file_size > MAX_PLAIN + 64:
+                raise ValueError("записи посылки больше допустимого — это не посылка Agents Network")
+            with z.open(mi) as f:
+                man = json.loads(f.read(MAX_MANIFEST + 1)[:MAX_MANIFEST])
+            if body:
+                with z.open(pi) as f:
+                    body = f.read(MAX_PLAIN + 65)
+                if len(body) > MAX_PLAIN + 64:
+                    raise ValueError("шифр посылки больше 1 МБ")
+            else:
+                body = None
     except (zipfile.BadZipFile, KeyError, ValueError):
         raise ValueError("это не посылка Agents Network (нет manifest.json и payload.bin в zip)")
     if man.get("format") != FORMAT:

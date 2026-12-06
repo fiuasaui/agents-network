@@ -1282,14 +1282,21 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .fw-h svg, .rq svg, .mxbar-i svg, .mx-menu svg, .fw-ok svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .fw-h .ent { font-size: 12.5px; } .fw-h .fw-to { opacity: .7; }
 .fw-t { font-size: 14px; } .fw-t > :last-child { margin-bottom: 0; }
-.fw.fw-long:not(.open) .fw-t { max-height: 6.2em; overflow: hidden; cursor: pointer; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
 .fw-fs { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; opacity: .85; margin-top: 3px; }
 .fw-m { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 3px; }
-.fw-more { appearance: none; border: 0; background: none; color: var(--hue2); font: inherit; font-size: 12.5px; padding: 0; cursor: pointer; }
 .fw-ok { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; font-size: 11.5px; color: #8fbf7c; white-space: nowrap; cursor: help; }
 .fw-ok svg { width: 13px; height: 13px; }
 .fw.fw-off { border-left-color: #6c7f93; background: rgba(255, 255, 255, .04); } .fw.fw-off .fw-h { color: #9fb0c2; margin: 0; }
 .bub.mine .fw { background: rgba(0, 0, 0, .14); }
+.fw-c { cursor: pointer; padding: 5px 10px; transition: background .15s; } .fw-c:hover { background: rgba(123, 200, 98, .13); }
+.fw-c .fw-h { margin-bottom: 1px; } .fw-c .fw-h b { font-weight: 600; color: #b5dfa3; } .fw-c .fw-w { opacity: .65; margin-left: auto; font-size: 11.5px; }
+.fw-l { font-size: 13.5px; opacity: .88; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .fw-n { opacity: .7; }
+.mx-fwd { width: min(560px, calc(100vw - 24px)); max-height: min(84vh, 760px); }
+.mx-fwd-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 2px 14px 8px; font-size: 13px; border-bottom: 1px solid rgba(255, 255, 255, .06); }
+.mx-fwd-who .fw-to { opacity: .6; }
+.mx-fwd-t { flex: 1; overflow-y: auto; padding: 10px 14px; font-size: 14.5px; min-height: 60px; } .mx-fwd-t > :last-child { margin-bottom: 0; }
+.mx-fwd-fs { padding: 0 14px 6px; } .mx-fwd-fs a { color: inherit; }
+.mx-fwd-m { display: flex; padding: 8px 14px 12px; border-top: 1px solid rgba(255, 255, 255, .06); }
 .bub .tx:empty { display: none; }
 .bub.mx-flash, .af-step.mx-flash { animation: mxFlash 1.6s ease-out; }
 @keyframes mxFlash { 0%, 35% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 75%, transparent); filter: brightness(1.18); } 100% { box-shadow: 0 0 0 3px transparent; filter: none; } }

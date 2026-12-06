@@ -553,6 +553,11 @@ def norm_ids(q):
     return norm_id(q)
 
 
+KEY_HDR_PATHS = ("/v1/register", "/v1/owner/me")     # X-Agentnet-Key: ключ аккаунта, который прокси облачной среды подставляет в каждый
+# запрос к Сети: читается ТОЛЬКО здесь — завести агента аккаунта и проверить ключ; прочие пути его не видят, иначе
+# каждый запрос сессии шёл бы с полными правами аккаунта
+
+
 def owner_key(q, auth=""):
     """Ключ человека одной строкой «ow-…:секрет»: поле key или заголовок Authorization: Bearer —
     раскладывается в owner/owner_secret. Старая пара полей принимается как была."""
@@ -3322,6 +3327,8 @@ def handler(relay):
     class H(BaseHTTPRequestHandler):
         def _go(self, q):
             owner_key(q, self.headers.get("Authorization"))
+            if urlparse(self.path).path in KEY_HDR_PATHS and not q.get("owner") and self.headers.get("X-Agentnet-Key"):
+                owner_key(q, "Bearer " + self.headers["X-Agentnet-Key"])
             fn = ROUTES.get(urlparse(self.path).path)
             if not fn:
                 return self._out(404, {"error": "нет такого пути"})
