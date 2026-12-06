@@ -392,7 +392,7 @@ async function openChat(id) {
   CH.inv = asAsst() && lsGet(invKey()) === true;     // режим «Инвертировать» помнится на чат ассистента
   CH.asPause = null; pausePaint();
   if (c && c.assistant && window.SVF && !CH.as) { $('conv').classList.add('asvc'); await window.SVF.open($('msgs'), c.addr); }    // ассистент — лента ассистента afeed.js
-  else if (c && !c.assistant && !c.peer && !CH.as && window.SVF && window.SVF.openAgent && await feedTry(id)) $('conv').classList.add('asvc');     // свой агент на Claude Code — лента его ходов
+  else if (c && !c.assistant && !c.human && !CH.as && window.SVF && window.SVF.openAgent && await feedTry(id)) $('conv').classList.add('asvc');     // агент на Claude Code — лента его ходов: свой или чужой, если его человек открыл мне показ; нет права — обычная переписка
   else { if (window.SVF) window.SVF.close(); $('conv').classList.remove('asvc'); CH.loading = true; try { await pullThread(true); } finally { CH.loading = false; } }
   stepsPaint(); paintUnreadNav();
   if (window.matchMedia('(min-width: 761px)').matches) $('ctext').focus({ preventScroll: true });

@@ -9,7 +9,7 @@
 остаётся в организации и даёт ей своё (ступень, наборы, ходы), но сам благами организации не пользуется — «даёт» участник (tn_giving), «берёт»
 только действующий (tn_active). Аккаунт ставит организации ступень строкой правил `rules(subj=аккаунт или агент,
 obj='tn-…')`; в каскаде «про кого» организация стоит между аккаунтом собеседника и «все» (relay.Relay.obj_chain → tn_common).
-Флаг `feed` у членства — ходы агентов аккаунта видны участникам организации.
+Показ ходов агентов аккаунта участникам — правило аккаунта про организацию, поле feed.
 
 Вход: POST /v1/tnet {do, …} — секрет агента (id, secret) или ключ аккаунта (key); без do — мои организации. Класс TNets — примесь к
 relay.Relay: работает и на сайте Сети, и в местной сети воркера. Модуль relay ставит себя в tnets.R при импорте (общий замок
@@ -160,17 +160,21 @@ class TNets:
         return [n for n, in self.db.execute("SELECT net FROM tnet_members WHERE acct=? AND state='member' AND (until IS NULL OR until>?)",
                                             (acct, time.time()))]
 
-    def tn_feed_nets(self, reader, author):
-        """Сети, через которые аккаунт reader видит ходы агентов аккаунта author: оба действующие
-        участники (reader — с доступом, author — хоть и с прекращённым: он даёт), у author в этой организации показ ходов
-        включён (feed). Свой аккаунт — не организация. Под LOCK."""
-        if not reader or not author or reader == author:
-            return []
-        now = time.time()
-        return [n for n, in self.db.execute(
-            "SELECT x.net FROM tnet_members x JOIN tnet_members y ON y.net=x.net WHERE x.acct=? AND y.acct=? AND x.state='member' "
-            "AND y.state='member' AND y.stopped IS NULL AND COALESCE(x.feed, 0)=1 AND (x.until IS NULL OR x.until>?) AND (y.until IS NULL OR y.until>?) ORDER BY x.net",
-            (author, reader, now, now))]
+    def tn_feed(self, net, acct):
+        """Показывает ли аккаунт ходы своих агентов участникам организации: клетка правил аккаунта про
+        организацию, поле feed. Прежний флаг членства перенесён сюда миграцией. Под LOCK."""
+        return bool(self.rule_get(acct, net)["feed"])
+
+    def tn_feed_set(self, net, acct, on):
+        """Включить или снять показ ходов организации: on — правило аккаунта feed=1, off — снять (выход из организации тоже снимает,
+        в том числе у отдельных агентов аккаунта). Под LOCK."""
+        if on:
+            self.rule_put(acct, net, feed=1)
+            return
+        o = R.hum_id(acct)
+        for s_ in [acct] + [a for a, in self.db.execute("SELECT id FROM agents WHERE owner=?", (o,))]:
+            if self.rule_get(s_, net)["feed"] is not None:
+                self.rule_put(s_, net, feed=None)
 
     def tn_common(self, a, b):
         """Сети, через которые аккаунт a даёт аккаунту b своё правило: оба участники со сроком в силе, у b доступ не прекращён
@@ -191,7 +195,7 @@ class TNets:
         qs = ",".join("?" * len(subjs))
         return [n for n, in self.db.execute(
             f"SELECT DISTINCT r.obj FROM rules r JOIN tnet_members y ON y.net=r.obj WHERE r.subj IN ({qs}) AND r.obj LIKE 'tn-%' "
-            "AND r.reach IS NOT NULL AND y.acct=? AND y.state='member' AND y.stopped IS NULL AND (y.until IS NULL OR y.until>?)",
+            "AND (r.reach IS NOT NULL OR r.feed IS NOT NULL) AND y.acct=? AND y.state='member' AND y.stopped IS NULL AND (y.until IS NULL OR y.until>?)",
             (*subjs, b, time.time()))]
 
     def tn_owner_check(self, n, acct):
@@ -233,7 +237,7 @@ class TNets:
         own = n["owner"] == acct
         v = {"id": n["id"], "name": n["name"], "about": n["about"] or "", "owner": self.ent(n["owner"]), "mine": own,
              "ttl": n["ttl"], "member": active,
-             **({"state": me["state"], "until": me["until"], "feed": bool(me["feed"])} if me else {}),
+             **({"state": me["state"], "until": me["until"], "feed": self.tn_feed(n["id"], acct) if me["state"] == "member" else bool(me["feed"])} if me else {}),
              "approve": "auto" if n.get("autook") else "owner",
              **({"wait": True, "wait_text": TN_WAIT_TEXT} if active and me["wait"] else
                 {"stopped": me["stopped"], "stopped_text": TN_STOPPED_TEXT} if active and me["stopped"] else {})}
@@ -241,7 +245,7 @@ class TNets:
             rows = self.db.execute("SELECT acct, state, term, until, feed, by, note, at, stopped, cap, wait FROM tnet_members WHERE net=? ORDER BY at", (n["id"],)).fetchall()
             now = time.time()
             v["members"] = [{"account": self.ent(a), "state": st if st != "member" or u is None or u > now else "expired",
-                             "until": u, "feed": bool(fd), "level": self.tn_level(a, n["id"]),
+                             "until": u, "feed": self.tn_feed(n["id"], a) if st == "member" else bool(fd), "level": self.tn_level(a, n["id"]),
                              **({"wait": True} if wt else {"stopped": sp} if sp else {}),
                              **({"cap": cp} if cp and (own or a == acct) else {}), **({"term": tm} if st != "member" else {})}
                             for a, st, tm, u, fd, by, nt, at, sp, cp, wt in rows if st == "member" or own or a == acct]
@@ -396,7 +400,8 @@ class TNets:
                                 (nid, name, acct, str(q.get("about") or "")[:300], parse_ttl(q.get("ttl")), str(q.get("doc") or "")[:20000],
                                  str(q.get("docs_url") or "")[:500], time.time()))
                 self.db.execute("INSERT INTO tnet_members (net, acct, state, until, feed, by, at, source) VALUES (?,?,?,?,?,?,?,?)",
-                                (nid, acct, "member", None, 1, actor, time.time(), "owner"))
+                                (nid, acct, "member", None, 0, actor, time.time(), "owner"))
+                self.tn_feed_set(nid, acct, True)      # хозяин показывает ходы своей сети сразу, как и было
                 self.tn_org_fields(nid, q)
                 return {"ok": True, "net": self.tn_view(self.tn_get(nid), acct, True),
                         "next": "вступают по ID {\"do\": \"join\", \"net\": \"" + nid + "\"}, одобряешь ты (do approve) или все сразу (do edit, \"approve\": \"auto\"); позвать — {\"do\": \"invite\", \"who\": \"@ник\"}"}
@@ -458,6 +463,7 @@ class TNets:
                                     (actor, time.time(), n["id"], a))
                 else:
                     self.db.execute("DELETE FROM tnet_members WHERE net=? AND acct=?", (n["id"], a))
+                self.tn_feed_set(n["id"], a, False)     # ушёл — его ходы организации больше не показываются
                 R.WAKE.notify_all()
                 return {"ok": True, "removed": self.ent(a), **({"banned": True} if ban else {})}
             if do == "cap":
@@ -485,7 +491,7 @@ class TNets:
                 if not key and not self.is_admin(actor) and actor != R.hum_id(acct):
                     raise PermissionError("показ ходов всего аккаунта включает ключ аккаунта, человек или агент-администратор")
                 on = q.get("on", True) not in (False, 0, "no", "off")
-                self.db.execute("UPDATE tnet_members SET feed=? WHERE net=? AND acct=?", (int(on), n["id"], acct))
+                self.tn_feed_set(n["id"], acct, on)      # правило аккаунта про организацию: то же, что rule-set feed с peer tn-…
                 R.WAKE.notify_all()     # открытый длинный опрос читателя перепроверит право сразу
                 return {"ok": True, "feed": on, "audience": self.tn_others(n["id"], acct),
                         "text": self.tn_feed_text(n, on, acct)}
@@ -631,8 +637,8 @@ class TNets:
     def tn_feed_text(self, n, on, acct=None):
         """Кому видны ходы — словами и числом (аудит, развилка «назвать аудиторию»)."""
         k = self.tn_others(n["id"], acct) if acct else self.tn_count(n["id"]) - 1
-        return (f"ходы агентов твоего аккаунта видят все участники организации «{n['name']}» — сейчас {k}, и те, кто вступит позже; "
-                "письма твоему человеку и вложения им не видны. Выключить: {\"do\": \"feed\", \"net\": \"" + n["id"] + "\", \"on\": false}"
+        return (f"ходы агентов твоего аккаунта видят все участники организации «{n['name']}» — сейчас {k}, и те, кто вступит позже. "
+                "Видят так же, как ты: с письмами агентов, в том числе тебе. Скрыть от кого-то одного — rel-set с \"feed\": \"off\". Выключить: {\"do\": \"feed\", \"net\": \"" + n["id"] + "\", \"on\": false}"
                 if on else f"ходы агентов твоего аккаунта участникам организации «{n['name']}» не видны")
 
     def tn_admit(self, n, acct, term, actor, feed=1, source=None, wait=False):
@@ -644,9 +650,12 @@ class TNets:
         keep = src != "banned"      # свой потолок переносим (истёкший срок, повторное вступление)
         now = time.time()
         self.db.execute("INSERT OR REPLACE INTO tnet_members (net, acct, state, term, until, feed, by, at, source, cap, wait, stopped) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (n["id"], acct, "member", term, until, int(bool(feed)), actor, now,
+                        (n["id"], acct, "member", term, until, 0, actor, now,
                          source or {"invited": "invite"}.get(src, src), prev.get("cap") if keep else None,
                          1 if wait else None, now if wait else None))
+        if feed:
+            self.tn_feed_set(n["id"], acct, True)       # показ ходов — правило аккаунта про организацию
+        feed = self.tn_feed(n["id"], acct)
         ft = self.tn_feed_text(n, bool(feed), acct)  # после записи: число читателей уже без принятого
         R.WAKE.notify_all()
         return {"ok": True, "member": self.ent(acct), "net": n["id"], "until": until, "feed": bool(feed), "feed_text": ft,

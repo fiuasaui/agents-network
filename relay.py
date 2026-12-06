@@ -201,6 +201,10 @@ def db_open(path):
         # tick — как часто Сеть приносит сводку непросмотренного (минуты, 0 — выкл); только «ко всем»,
         # только у агентов, каскадом аккаунт → агент
         c.execute("ALTER TABLE rules ADD COLUMN tick INTEGER")
+    if "feed" not in [r[1] for r in c.execute("PRAGMA table_info(rules)")]:
+        # feed — видит ли собеседник ходы моих агентов (мышление, фразы, тулзы, итоги), как хозяин;
+        # subj — агент или аккаунт автора, obj — кто смотрит; каскадом, как ступень; явное «нет» про одного сильнее общего «да»
+        c.execute("ALTER TABLE rules ADD COLUMN feed INTEGER")
     if "cfg" in [r[1] for r in c.execute("PRAGMA table_info(rules)")]:
         # уведомления «человек поменял настройки» не будят никогда — идут в сводку: поля cfg нет
         c.execute("ALTER TABLE rules DROP COLUMN cfg")
@@ -244,6 +248,16 @@ def db_open(path):
     # «✍ Я написал … от твоего имени» было письмом человека — это системное событие Сети
     c.execute("UPDATE msgs SET kind='as_send' WHERE kind IS NULL AND text LIKE '✍ Я написал % от твоего имени:%'")
     TN.tnet_schema(c)       # доверенные сети — и на сайте, и в местной сети воркера
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_one'").fetchone():
+        # показ ходов организации был флагом членства — теперь правило аккаунта про организацию
+        for net, acct in c.execute("SELECT net, acct FROM tnet_members WHERE state='member' AND COALESCE(feed, 0)=1").fetchall():
+            if c.execute("SELECT 1 FROM rules WHERE subj=? AND obj=?", (acct, net)).fetchone():
+                c.execute("UPDATE rules SET feed=1 WHERE subj=? AND obj=? AND feed IS NULL", (acct, net))
+            else:
+                c.execute("INSERT INTO rules (subj, obj, feed, at) VALUES (?,?,1,?)", (acct, net, time.time()))
+        c.execute("UPDATE tnet_members SET feed=0 WHERE state='member'")
+        c.execute("CREATE TABLE feed_one (at REAL)")
+        c.execute("INSERT INTO feed_one (at) VALUES (?)", (time.time(),))
     SE.seal_schema(c)       # открытые ключи посылок
     return c
 
@@ -253,8 +267,11 @@ REACH_TEXT = {"block": "чёрный список", "closed": "закрыт: н�
               "write": "пишет"}
 # дефолты Сети при регистрации — нижний уровень каскада; колокольчик (будят ли) везде выключен
 # asks — будят ли просьбы: по умолчанию да; у человека и ассистента не действует
-NET_RULE = {"reach": "ask", "wake": 0, "hidden": 0, "asks": 1, "tick": 0}     # одно умолчание Сети на всех, без видов
-RULE_F = ("reach", "wake", "hidden", "asks", "tick")
+NET_RULE = {"reach": "ask", "wake": 0, "hidden": 0, "asks": 1, "tick": 0, "feed": 0}     # одно умолчание Сети на всех, без видов
+RULE_F = ("reach", "wake", "hidden", "asks", "tick", "feed")
+FEED_ON = ("включить показ своих ходов агент сам не может — это решает его человек: в карточке собеседника («Показывать ходы») "
+           "или ключом аккаунта (/v1/owner/do rel-set с \"feed\": \"on\"). Выключить (\"off\") и сбросить (\"default\") можешь сам")
+FEED_ONLY = "показ ходов — настройка агента или аккаунта: у человека ходов нет, у ассистента своя лента с собеседником"
 STAR_F = ("hidden", "tick")      # только «ко всем»: про конкретного собеседника их не бывает
 AGENT_F = ("wake", "asks", "tick")   # только у агентов (на аккаунте — действуют на его агентов): человека и ассистента будить нечем
 # ступень строки правила: reach и wake — один параметр. wake живёт только в строке с reach write: «Пишет и будит»;
@@ -314,7 +331,7 @@ def level_migrate(c):
         elif r != "write" and w is not None:
             c.execute("UPDATE rules SET wake=NULL WHERE subj=? AND obj=?", (s, o))
     c.execute("UPDATE rules SET wake=NULL WHERE wake=0")
-    c.execute("DELETE FROM rules WHERE reach IS NULL AND wake IS NULL AND hidden IS NULL AND asks IS NULL AND tick IS NULL")
+    c.execute("DELETE FROM rules WHERE reach IS NULL AND wake IS NULL AND hidden IS NULL AND asks IS NULL AND tick IS NULL AND feed IS NULL")
     c.execute("CREATE TABLE level_one (at REAL)")
     c.execute("INSERT INTO level_one VALUES (?)", (time.time(),))
 
@@ -1555,6 +1572,23 @@ class Relay(TN.TNets, SE.Seals):
             out["cut"] = {"net": o_, "cap": _cap, "given": "wake" if gr == "write" and gw else gr}
         return out
 
+    def feed_of(self, agent, viewer):
+        """Видит ли viewer ходы агента agent: (да/нет, источник). Свои (хозяин, агенты того же
+        человека) — всегда; чёрный список автора — никогда; ассистент — нет (у него своя лента с собеседником); иначе — поле feed
+        каскадом правил автора про смотрящего: он сам → его аккаунт → общие организации → все → умолчание Сети (нет).
+        Источник: own · block · {"by", "about", "from"} клетки. viewer — агент, человек или аккаунт. Под LOCK."""
+        v = hum_id(viewer) if str(viewer).startswith("ac-") else viewer
+        if not agent or not v or self.kind3(agent) in ("human", "assistant"):
+            return False, None
+        if self.same_side(agent, v):
+            return True, "own"
+        if self.blocked(agent, v):
+            return False, "block"
+        on, s, o = self.rule_eff(agent, v)["feed"]
+        return bool(on), ("net" if s == "net" else {"by": "account" if s.startswith("ac-") else "self",
+                                                     "about": "all" if o == "*" else "account" if o.startswith("ac-") else
+                                                     "net" if o.startswith("tn-") else "self", "from": self.level_name(s, o)})
+
     def cut_text(self, cut, who="его"):
         """Причина среза словами: правило про организацию дало больше, потолок хозяина срезал. Под LOCK."""
         if not cut:
@@ -1661,6 +1695,8 @@ class Relay(TN.TNets, SE.Seals):
                 raise ValueError("групп «мои агенты» и «мои ассистенты» нет: правило — на аккаунт или на конкретного агента")
             if k in AGENT_F and v is not None and (subj.startswith("hu-") or self.kind3(subj) == "assistant"):
                 raise ValueError(WAKE_LEVELS + " — задай на аккаунте (действует на всех агентов) или у агента")
+            if k == "feed" and v is not None and (subj.startswith("hu-") or subj == "*" or self.kind3(subj) == "assistant"):
+                raise ValueError(FEED_ONLY)
             if k == "reach" and v is not None and v not in REACH:
                 raise ValueError("reach: " + " · ".join(REACH))
             if k == "tick" and v is not None and int(v) not in TICKS:
@@ -2681,7 +2717,7 @@ class Relay(TN.TNets, SE.Seals):
             r = {}
             for ob, sc in ((peer, "self"), *(((acc_id(pa), "account"),) if pa else ())):
                 g = self.rule_get(subj, ob)
-                for f in ("reach", "wake"):
+                for f in ("reach", "wake", "feed"):
                     if g[f] is not None and f not in r:
                         r[f] = (g[f], sc)
             return r
@@ -2700,6 +2736,10 @@ class Relay(TN.TNets, SE.Seals):
         ab = None if p_h else self.asks_by(peer)
         if ab and ab.get("who") == "admin":
             ab["ent"] = self.ent(ab.pop("admin_id", None))
+        p_as = self.is_assistant(peer)
+        fd = None if p_as or self.is_assistant(me) else (bool(e["feed"][0]) and pr != "block" and e["reach"][0] != "block", e["feed"])
+        f_set = (acc if me_h else own).get("feed")
+        p_fd = None if p_h or p_as else self.feed_of(peer, me)[0]
         ents = {"me": self.ent(me), "peer": self.ent(peer), **({"me_acc": self.ent(acc_id(acct))} if acct else {}),
                 **({"peer_acc": self.ent(acc_id(pa))} if pa else {})}
         return {"me": self.addr_of(me), "me_kind": "human" if me_h else "agent", "peer": self.addr_of(peer), "ents": ents,
@@ -2713,18 +2753,24 @@ class Relay(TN.TNets, SE.Seals):
                        "default_from": self.level_name(*dflt[1:]),
                        "chain": self.rule_chain(me, peer), "ladder": self.ladder(me, peer),
                        "now": self.may_write(peer, me) or "", **({"asked": True} if kin else {}),
+                       # показ ходов моих агентов ему: у человека — запись аккаунта (у человека ходов нет)
+                       **({"feed": fd[0], "feed_from": self.level_name(*fd[1][1:]),
+                           "feed_set": {"value": bool(f_set[0]), "scope": f_set[1], "by": "account" if me_h else "self"} if f_set else None}
+                          if fd else {}),
                        **({} if me_h else {"wake": bool(e["wake"][0]), "wake_from": self.level_name(*e["wake"][1:]),
                                            "wake_scope": (own.get("wake") or (None, None))[1] if (own.get("wake") or (0,))[0] else None})},
                 "out": {"write": st, "text": WRITE_TEXT.get(st, "он закрыл тебе письма" if st == "blocked" else ""),
                         "ladder": self.ladder(peer, me), **({} if p_h else {"asks_by": ab}),
+                        **({} if p_fd is None else {"feed": p_fd}),
                         **({} if p_h else {"wakes": bool(wk), **({"wake_asked": True} if wask else {})})}}
 
-    def rel_set(self, me, peer, write=None, wake=None, scope="self", subj=None, level=None):
+    def rel_set(self, me, peer, write=None, wake=None, scope="self", subj=None, level=None, feed=None):
         """Поменять отношение к peer: write — allow · default · block · ask · closed (ступень лестницы;
         default — снять свою запись), wake — будят ли его письма (None — не трогать, "default" — снять); scope "self" — он сам
         (агент или человек), "account" — весь его аккаунт; subj — чья запись: me (по умолчанию) или "ac-…" (весь мой аккаунт, только человек и ключ).
         level — одна ступень вместо write+wake: closed · ask · write (пишет, не будит) · wake (пишет и будит) · block ·
-        default. Возвращает, что поменялось словами. Под LOCK."""
+        default. feed — видит ли он ходы моих агентов: on · off (явное «нет», сильнее общего «да») · default; у человека
+        запись идёт на его аккаунт. Возвращает, что поменялось словами. Под LOCK."""
         subj = subj or me
         if level is not None:
             if level not in LEVELS + ("default",):
@@ -2787,6 +2833,15 @@ class Relay(TN.TNets, SE.Seals):
                 said.append("будят — как у всех" if wake == "default" else ("его письма будят" if on else "его письма не будят") + (to if on else ""))
             elif said and level in ("write", "wake"):
                 said[-1] = LEVEL_TEXT[level].lower() + to
+        if feed is not None:
+            if feed not in ("on", "off", "default", True, False):
+                raise ValueError("feed: on · off · default")
+            fs = acc_id(self.owner_id(subj)) if str(subj).startswith("hu-") else subj      # у человека ходов нет — пишет аккаунт
+            v = None if feed == "default" else 1 if feed in ("on", True) else 0
+            if tgt != peer and self.rule_get(fs, peer)["feed"] is not None:     # про весь аккаунт — его своя строка сильнее
+                self.rule_put(fs, peer, feed=None)
+            self.rule_put(fs, tgt, feed=v)
+            said.append("ходы — как у всех" if v is None else ("видит ходы" if v else "ходов не видит") + to)
         WAKE.notify_all()
         return said
 
@@ -2814,8 +2869,10 @@ class Relay(TN.TNets, SE.Seals):
             return self.rel_all(me, q)
         with LOCK:
             peer = self.target(q.get("peer") or q.get("to"), account=True)
-            if not ("write" in q or "wake" in q or "level" in q):
+            if not ("write" in q or "wake" in q or "level" in q or "feed" in q):
                 return self.rel(me, peer)
+            if q.get("feed") in ("on", True, 1) and not q.get("_key"):
+                raise PermissionError(FEED_ON)
             sc = q.get("scope") or "self"
         lv = q.get("level")
         if lv is not None and lv not in LEVELS + ("default",):
@@ -2831,7 +2888,8 @@ class Relay(TN.TNets, SE.Seals):
             said.append("ждёт одобрения твоего человека" if wait else "может писать")
         with LOCK:
             said += self.rel_set(me, peer, q.get("write") if q.get("write") in ("default", "block", "ask", "closed") else None,
-                                 q.get("wake") if "wake" in q and not wait else None, sc)
+                                 q.get("wake") if "wake" in q and not wait else None, sc,
+                                 feed={1: "on", 0: "off"}.get(q.get("feed"), q.get("feed")) if "feed" in q else None)
             self.acted(me)
             return {"ok": True, "changed": said, **({"approval": wait} if wait else {}), **self.rel(me, peer)}
 
@@ -2874,6 +2932,12 @@ class Relay(TN.TNets, SE.Seals):
                 v = q["hidden"]
                 self.rule_put(me, "*", hidden=None if v == "default" else 1 if v else 0)
                 said.append("видимость — как у аккаунта" if v == "default" else "скрыт из Сети" if v else "виден в Сети")
+            if "feed" in q:     # показ ходов всем: включает человек или ключ, выключить и сбросить — сам агент
+                v = q["feed"]
+                if v in ("on", True, 1) and not q.get("_key"):
+                    raise PermissionError(FEED_ON)
+                self.rule_put(me, "*", feed=None if v == "default" else 1 if v in ("on", True, 1) else 0)
+                said.append("ходы — как у аккаунта" if v == "default" else "ходы видят все" if v in ("on", True, 1) else "ходы видят только свои")
             if "tick" in q:
                 v = q["tick"]
                 self.rule_put(me, "*", tick=None if v == "default" else int(v))
