@@ -1757,7 +1757,7 @@ def handler():
                     return self._out({"commands": nd.terminal_tail(HOME, int(q.get("n") or 50))})
                 if p == "/tool":            # вызвать тулзу открытого тебе набора напрямую, без ассистента: {session, toolkit, tool, args}
                     return self._out(net_call("public", "/v1/tool", {**cred(q.get("session")), "toolkit": q.get("toolkit"),
-                                                                     "tool": q.get("tool"), "args": q.get("args") or {}}))
+                                                                     "peer": q.get("peer"), "peer": q.get("peer"), "tool": q.get("tool"), "args": q.get("args") or {}}))
                 if p == "/toolkits/available":   # чужие наборы, открытые всем и открытые тебе
                     return self._out(net_call("public", "/v1/toolkits", cred(q.get("session"))))
                 if p == "/assistant":   # ассистент владельца: создать или поменять (ник, промпт, модель, наборы); list / delete
