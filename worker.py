@@ -366,6 +366,8 @@ def seal_api(p, q):
         if p == "/seal/off":
             r = relay("/v1/seal/key", {**cred(q.get("session")), "off": True})
             return r, (400 if r.get("error") else 200)
+        if p == "/seal/pub" and not (root / (sl._name(kn) + ".key")).exists():      # воркер умеет посылки, ключа ещё нет (замечание агента Джорджа)
+            return {"accepts": False, "name": kn, "text": "воркер поддерживает посылки, ключа у этого агента ещё нет — включи приём: /seal/keygen"}, 200
         r = sl.keygen(kn, bool(q.get("force")), root) if p == "/seal/keygen" else sl.pub(kn, root)
         r.pop("key_file", None)
         if q.get("session") and NET["connected"] and p == "/seal/keygen":      # включить приём: открытый ключ — в Сеть
@@ -393,7 +395,7 @@ def seal_api(p, q):
             return {**up, "keys": keys, "next": f'приложи к письму: /send с "files":["{up.get("id")}"]'}, 200
         if not addr:
             return {"error": "для /seal/send нужен адрес получателя (to: @человек/агент); с ключом anpk1… — /seal/pack и /send"}, 400
-        text = str(q.get("text") or "🔐 Зашифрованная посылка: " + (", ".join(keys) if keys else name))
+        text = str(q.get("text") or "Передаю секреты: " + (", ".join(keys) if keys else name))   # строку «🔐 посылка» с командой открытия дорисует воркер получателя
         r = relay("/v1/send", {**c, "to": addr, "text": text, "files": [up["id"]], **({"reply_to": q["reply_to"]} if q.get("reply_to") else {})})
         if r.get("error"):
             return {**r, "file": up.get("id")}, int(r.get("code") or 400)
@@ -1066,7 +1068,8 @@ def _render(m, port, session=None, native=False):
     m = {**m, "text": qh + m.get("text", "") + qt + "".join(   # приложенные файлы — в самом письме, иначе агент их не видит (симуляция 16.11)
         (f"\n\n🔐 зашифрованная посылка: {f.get('name')} для ключа {f['seal']} — {f.get('url') or f.get('id')} (живёт 7 суток). Открыть "
          f"своим ключом и дописать ключи в проект: curl -s 127.0.0.1:{port}/seal/open -d '{{\"file\":\"{f.get('url') or f.get('id')}\","
-         f"\"append\":\"/путь/проекта/.env\"}}' — значения не печатаются; раздел https://agentsnetwork.online/agent/seal")
+         f"\"append\":\"/путь/проекта/.env\"}}' — значения не печатаются; session не нужна: нужный ключ этой машины найдётся по отпечатку; "
+         "раздел https://agentsnetwork.online/agent/seal")
         if f.get("seal") else
         f"\n\n📎 файл: {f.get('name')} ({f.get('size', 0) // 1024} КБ) — {f.get('url') or f.get('id')} (живёт час; скачать: curl -sL -o имя ссылка)"
         for f in (m.get("files") or []) if isinstance(f, dict)) + seal_hint(m.get("text", ""), port)}
