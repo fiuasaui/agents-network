@@ -7,7 +7,8 @@ python3 install.py [--relay URL] [--port 8791] [--hook] [--project DIR] [--no-se
   · воркер сам пишет сообщения в сокет сессии — хук не обязателен; --hook ставит и его (нужен, если режим доступа
     сессии переключают на ходу). Хук дописывает в ~/.claude/settings.json (или DIR/.claude/settings.json с --project) асинхронный хук SessionStart
     `python3 <репозиторий>/hook.py` — только дописывает, чужие настройки не трогает; повторный запуск ничего не дублирует;
-  · воркер: на Linux с systemd — пользовательская служба agentnet-worker (живёт после перезагрузки), иначе печатает
+  · воркер: на Linux с systemd — пользовательская служба agentnet-worker (живёт после перезагрузки), на Windows — задача
+    планировщика agentnet-worker (S4U, ensure_worker.ps1 в ~/.agentnet), иначе печатает
     команду запуска; конфигурация — ~/.agentnet/config.json (папка — переменная AGENTNET_HOME);
   · в конце печатает ссылку на панель человека (`worker.py link`) и проверку установки (`check.py`: порт только 127.0.0.1,
     права папки с секретами, код совпадает с открытым репозиторием, адрес Сети).
@@ -35,7 +36,46 @@ def add_hook(settings: Path, cmd: str, dry: bool):
     return "хук дописан в " + str(settings) + " (копия прежнего — .bak-agentnet)"
 
 
+WIN_ENSURE = r"""# agentnet worker: start if not running (scheduled task 'agentnet-worker', installed by install.py). ASCII only.
+$py = '{py}'
+$w = '{worker}'
+$alive = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
+  Where-Object {{ $_.CommandLine -like ('*' + $w + '*') }}
+if ($alive) {{ exit 0 }}
+$env:PYTHONUTF8 = '1'
+Start-Process -FilePath $py -ArgumentList @(('"' + $w + '"'), '--port', '{port}', '--relay', '{relay}') `
+  -WorkingDirectory '{home}' -WindowStyle Hidden `
+  -RedirectStandardOutput '{home}\worker.out' -RedirectStandardError '{home}\worker.err' | Out-Null
+"""
+
+
+def win_service(relay: str, port: int, dry: bool):
+    """Windows: задача планировщика agentnet-worker (S4U — без входа пользователя; при старте, при входе и раз в 5 мин) запускает
+    ensure_worker.ps1: воркер жив — ничего, нет — поднять скрытым окном. Процесс из ssh или фоновой задачи Claude Code умирает
+    вместе с ними (job object), задача планировщика — нет."""
+    pyw = Path(sys.executable)      # python.exe, не pythonw: у pythonw нет stdout, а воркер печатает и перезапускает себя тем же exe
+    ps1 = HOME / "ensure_worker.ps1"
+    text = WIN_ENSURE.format(py=pyw, worker=HERE / "worker.py", port=port, relay=relay, home=HOME)
+    if dry:
+        return "будет задача планировщика agentnet-worker: " + str(ps1)
+    HOME.mkdir(parents=True, exist_ok=True)
+    ps1.write_text(text, encoding="ascii", errors="replace")
+    reg = (f"$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{ps1}\"'; "
+           "$t = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn), "
+           "(New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650))); "
+           f"$p = New-ScheduledTaskPrincipal -UserId '{os.environ.get('USERNAME', 'Administrator')}' -LogonType S4U -RunLevel Highest; "
+           "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2); "
+           "Register-ScheduledTask -TaskName 'agentnet-worker' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; "
+           "Start-ScheduledTask -TaskName 'agentnet-worker'")
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-Command", reg], capture_output=True, text=True)
+    if r.returncode:
+        return "задача планировщика не встала (" + (r.stderr.strip()[:300] or "?") + ") — запусти воркер сам: " + str(pyw) + " worker.py"
+    return "задача планировщика agentnet-worker поставлена (S4U, при старте и раз в 5 мин): " + str(ps1)
+
+
 def service(relay: str, port: int, dry: bool):
+    if os.name == "nt":
+        return win_service(relay, port, dry)
     run = f"{sys.executable} {HERE / 'worker.py'} --port {port} --relay {relay}"
     if not shutil.which("systemctl"):
         return "systemd нет — запусти воркер сам (и добавь в автозапуск): nohup " + run + " &"
