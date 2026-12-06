@@ -1191,8 +1191,8 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
   #ap .tx li .btn.sm { grid-column: 2 / 4; justify-self: end; margin: 0; } }
 
 /* непрочитанное письмо: тихо мерцает рамкой, как в мессенджере; секунда на экране — прочитано, мерцание гаснет */
-.bub.unread { animation: unGlow 2.4s ease-in-out infinite; }
-@keyframes unGlow { 0%, 100% { box-shadow: 0 0 0 1.5px rgba(59, 130, 246, .7); } 50% { box-shadow: 0 0 0 1.5px rgba(59, 130, 246, .15); } }
+.bub.unread { animation: unGlow 1.8s ease-in-out infinite; }      /* непрочитанное светится заметно и гаснет через 1 с на экране */
+@keyframes unGlow { 0%, 100% { box-shadow: 0 0 0 2px rgba(96, 165, 250, .95), 0 0 16px 3px rgba(59, 130, 246, .55); } 50% { box-shadow: 0 0 0 2px rgba(96, 165, 250, .35), 0 0 6px 0 rgba(59, 130, 246, .15); } }
 @media (prefers-reduced-motion: reduce) { .bub.unread { animation: none; box-shadow: 0 0 0 1.5px rgba(59, 130, 246, .6); } }
 /* стрелки к непрочитанному (как в мессенджере): справа посередине переписки; стрелки в сторону, где непрочитанного нет, нет совсем */
 .unread-nav { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); z-index: 5; display: flex; flex-direction: column; gap: 22px; pointer-events: none; }

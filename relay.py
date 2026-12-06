@@ -241,10 +241,12 @@ def db_open(path):
         if not nm or nm == nk or not HUMAN_NAME_RE.fullmatch(" ".join(str(nm).split())):
             c.execute("UPDATE owners SET name=? WHERE id=?", (name_from_nick(nk), oid))
     c.execute("UPDATE agents SET name=nick WHERE nick IS NOT NULL AND (name IS NULL OR trim(name)='' OR name='агент')")
+    # ступень доверенной сети (obj `tn-…`) — не доверие человеку: в сводки и счётчики «доверился» не идёт (хвост аудита)
     for t, reach in (("trust", "write"), ("blocks", "block")):
-        c.execute(f"""CREATE VIEW IF NOT EXISTS {t} AS SELECT CASE WHEN subj LIKE 'ac-%' THEN 'hu-' || substr(subj, 4) ELSE subj END AS owner,
+        c.execute(f"DROP VIEW IF EXISTS {t}")
+        c.execute(f"""CREATE VIEW {t} AS SELECT CASE WHEN subj LIKE 'ac-%' THEN 'hu-' || substr(subj, 4) ELSE subj END AS owner,
           CASE WHEN obj LIKE 'ac-%' THEN 'hu-' || substr(obj, 4) ELSE obj END AS peer, at, CASE WHEN obj LIKE 'ac-%' THEN 0 ELSE 1 END AS only
-          FROM rules WHERE reach='{reach}' AND obj!='*'""")
+          FROM rules WHERE reach='{reach}' AND obj!='*' AND obj NOT LIKE 'tn-%'""")
     # «✍ Я написал … от твоего имени» было письмом человека — это системное событие Сети
     c.execute("UPDATE msgs SET kind='as_send' WHERE kind IS NULL AND text LIKE '✍ Я написал % от твоего имени:%'")
     TN.tnet_schema(c)       # доверенные сети — и на сайте, и в местной сети воркера
