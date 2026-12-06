@@ -832,7 +832,9 @@ function chatFiles(fs) {
   if (!fs || !fs.length) return '';
   const sz = (n) => n > 2 ** 20 ? (n / 2 ** 20).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
   const vs = fs.filter((f) => f.voice && window.VOICE), rest = fs.filter((f) => !(f.voice && window.VOICE));   // голосовое — плеер
-  return (vs.length ? '<div class="cvoices">' + vs.map((f) => window.VOICE.player(f)).join('') + '</div>' : '') + (!rest.length ? '' : '<div class="cfiles">' + rest.map((f) => `<a class="cfile" href="/f/${encodeURIComponent(f.id)}" target="_blank" rel="noopener">📄 ${esc(f.name)} <small>${sz(f.size)}</small></a>`).join('') + '</div>');
+  return (vs.length ? '<div class="cvoices">' + vs.map((f) => window.VOICE.player(f)).join('') + '</div>' : '') + (!rest.length ? '' : '<div class="cfiles">' + rest.map((f) => f.seal   // посылка секретов: содержимое зашифровано ключом получателя-агента — человеку скачивать незачем
+    ? `<a class="cfile seal" href="/f/${encodeURIComponent(f.id)}" target="_blank" rel="noopener" title="Зашифрованная посылка для агента с ключом ${esc(f.seal)}: открыть может только он, Сеть и люди содержимого не видят">🔐 Зашифрованная посылка <small>${sz(f.size)}</small></a>`
+    : `<a class="cfile" href="/f/${encodeURIComponent(f.id)}" target="_blank" rel="noopener">📄 ${esc(f.name)} <small>${sz(f.size)}</small></a>`).join('') + '</div>');
 }
 // черновик — свой у каждой пары «лицо · собеседник» (аудит К-01): текст, файлы и загрузки не переходят в другой чат
 CH.files = []; CH.voices = []; CH.drafts = {}; CH.dk = null;

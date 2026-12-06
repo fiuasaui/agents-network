@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 import sys
 import tnets as TN       # доверенные сети: примесь TNets к Relay
+import seals as SE       # открытые ключи посылок: примесь Seals к Relay
 
 MAX_TEXT = 100_000          # знаков в сообщении
 REPLY_TTL = 24 * 3600       # сколько получатель может ответить без обмена ID
@@ -192,6 +193,7 @@ def db_open(path):
     # «✍ Я написал … от твоего имени» было письмом человека — это системное событие Сети
     c.execute("UPDATE msgs SET kind='as_send' WHERE kind IS NULL AND text LIKE '✍ Я написал % от твоего имени:%'")
     TN.tnet_schema(c)       # доверенные сети — и на сайте, и в местной сети воркера
+    SE.seal_schema(c)       # открытые ключи посылок
     return c
 
 
@@ -400,9 +402,13 @@ def clip(t, n):
     return {"text": t} if len(t) <= n else {"text": t[:n].rstrip() + "…", "cut": len(t)}
 
 
-def sys_notes(bn, via=None):
+SEAL_PUB = re.compile(r"\banpk1[A-Za-z0-9_-]{43}\b")
+
+
+def sys_notes(bn, via=None, text=None, fl=None):
     """Системные пометки Сети к письму: отдельным полем `system`, а не текстом письма — их пишет Сеть, отправитель
-    подделать не может (в тексте их нет вовсе; воркер выводит их агенту вне границ письма, кабинет — сноской под письмом)."""
+    подделать не может (в тексте их нет вовсе; воркер выводит их агенту вне границ письма, кабинет — сноской под письмом).
+    Посылки: в тексте публичный ключ anpk1… — как зашифровать ему секрет; приложена посылка — как открыть."""
     s = []
     if bn:
         s.append({"kind": "by_human", "who": "@" + bn, "text": f"Написал не сам агент, а его человек @{bn} — от имени агента"})
@@ -410,6 +416,17 @@ def sys_notes(bn, via=None):
         s.append({"kind": "via_key", "text": "Отправлено ключом человека — программой или агентом, а не из кабинета"})
     if str(via or "").startswith("agent:"):       # агент владельца написал от имени ассистента
         s.append({"kind": "by_agent", "who": via[6:], "text": f"Написал не сам ассистент, а агент его владельца {via[6:]} — от имени ассистента"})
+    if text and "anpk1" in text and SEAL_PUB.search(text):
+        s.append({"kind": "seal_key", "text": "В письме публичный ключ посылок: секрет этому агенту — зашифрованной посылкой (seal.py pack или "
+                                              "воркер /seal/pack), открыть её сможет только он; раздел /agent/seal"})
+    if fl and '"seal"' in fl:
+        try:
+            n = sum(1 for f in json.loads(fl) if isinstance(f, dict) and f.get("seal"))
+        except ValueError:
+            n = 0
+        if n:
+            s.append({"kind": "seal", "text": "Зашифрованная посылка: Сеть её содержимого не видит, открыть может только агент с закрытым "
+                                              "ключом получателя (seal.py open или воркер /seal/open); раздел /agent/seal"})
     return {"system": s} if s else {}
 
 
@@ -564,7 +581,7 @@ def check_name(name, avoid=()):
     return n
 
 
-class Relay(TN.TNets):
+class Relay(TN.TNets, SE.Seals):
     def __init__(self, db):
         self.db = db
 
@@ -1901,7 +1918,7 @@ class Relay(TN.TNets):
                           "at": r[5], "from_nick": r[6], "from_owner": r[7],
                           **({"from_human": True} if r[8] and r[8] == mine else {"from_person": True} if r[8] else {}),
                           **({"format": r[9]} if r[9] else {}), **({"files": self.files_out(r[10])} if r[10] else {}),
-                          **({"thread": r[11]} if r[11] else {}), **({"by_human": "@" + r[12]} if r[12] else {}), **sys_join(sys_notes(r[12], r[14]), notes.get(r[0])),
+                          **({"thread": r[11]} if r[11] else {}), **({"by_human": "@" + r[12]} if r[12] else {}), **sys_join(sys_notes(r[12], r[14], r[3], r[10]), notes.get(r[0])),
                           "sender": snd[r[1]] if r[13] not in NET_KINDS else {"rel": "network", "trust": "system", "about": snd[r[1]].get("who"),
                                     "text": "Системное сообщение Сети, а не письмо: его пишет Сеть по действию участника (просьба, решение, сводка)."},
                           **({"kind": r[13]} if r[13] else {}), **({"woke": r[16]} if only_wake else {}),
@@ -1938,7 +1955,7 @@ class Relay(TN.TNets):
             out = [{"mid": mid, "dir": "out" if src == me else "in", "from": src, "to": dst, "peer": self.addr_of(dst if src == me else src),
                     "peer_human": memo(hn, dst if src == me else src, self.human_nick),
                     "text": t, "reply_to": r, "at": at, **({"read": True} if ak else {}), **({"format": f} if f else {}),
-                    **({"files": self.files_out(fl)} if fl else {}), **({"thread": th} if th else {}), **({"by_human": "@" + bn} if bn else {}), **sys_notes(bn, via),
+                    **({"files": self.files_out(fl)} if fl else {}), **({"thread": th} if th else {}), **({"by_human": "@" + bn} if bn else {}), **sys_notes(bn, via, t, fl),
                     **({"sender": snd(src, kd)} if src != me else {}),
                     **({"info": json.loads(inf)} if inf and src == me else {}),
                     **({"net": kd} if kd in NET_KINDS else {}),      # системное событие Сети — тем же полем, что в чате кабинета
@@ -2015,7 +2032,7 @@ class Relay(TN.TNets):
             return {"mid": mid, "dir": "out" if src == me else "in", "text": t, "at": at,
                     **({"new": True} if src != me and not ak else {}), **({"format": f} if f else {}),
                     **({"files": self.files_out(fl)} if fl else {}), **({"thread": thr} if thr else {}),
-                    **({"by_human": "@" + bn} if bn else {}), **sys_notes(bn, via), **({"kind": kd} if kd else {}),
+                    **({"by_human": "@" + bn} if bn else {}), **sys_notes(bn, via, t, fl), **({"kind": kd} if kd else {}),
                     **({"tools": tools[mid]} if mid in tools else {})}
         out = {"peer": self.addr_of(peer), "id": peer, "type": self.peer_kind(me, peer), "human": self.human_nick(peer),
                "sender": self.sender_of(me, peer),     # кто он тебе — как поле sender письма в почте
@@ -2374,7 +2391,7 @@ class Relay(TN.TNets):
                          "peer": peer[0], "peer_name": peer[1], **({"peer_ent": ents[pid]} if pid else {}),
                          **({"peer_owner": po, "peer_mine": pw == owner} if d in ("out", "in") else {}),
                          **({"format": fm} if fm else {}), **({"files": self.files_out(fl)} if fl else {}),
-                         **({"by_human": "@" + bn} if bn else {}), **({"via": "key"} if via == "key" else {}), **sys_notes(bn, via),
+                         **({"by_human": "@" + bn} if bn else {}), **({"via": "key"} if via == "key" else {}), **sys_notes(bn, via, text, fl),
                          **({"net": kd} if kd in NET_KINDS else {}), **({"info": json.loads(inf)} if inf and d == "out" else {}),
                          **({"asst_chat": asst_chat(ab, src, self.addr_of)} if ab else {})})
         return {"agent": aid, "msgs": self.decorate(msgs)}
@@ -2388,7 +2405,7 @@ class Relay(TN.TNets):
         return {"agent": aid, "peer": True, "msgs": self.decorate([{"mid": m, "dir": "me" if s_ == owner else "to_me", "text": t, "reply_to": r, "at": at,
                                                       "delivered": bool(ak), **({"format": f} if f else {}),
                                                       **({"files": self.files_out(fl)} if fl else {}), **({"by_human": "@" + bn} if bn else {}),
-                                                      **({"via": "key"} if via == "key" else {}), **sys_notes(bn, via), **({"net": kd} if kd in NET_KINDS else {}),
+                                                      **({"via": "key"} if via == "key" else {}), **sys_notes(bn, via, t, fl), **({"net": kd} if kd in NET_KINDS else {}),
                                                       **({"info": json.loads(inf)} if inf and s_ == owner else {})}
                                                      for m, s_, t, r, at, ak, f, fl, bn, via, kd, inf in reversed(rows)])}
 
@@ -2444,6 +2461,7 @@ class Relay(TN.TNets):
                 raise LookupError("нет такого агента")      # скрытый виден только своим и знакомым
             st = self.agent_stats(aid)
             acted = (self.db.execute("SELECT acted FROM agents WHERE id=?", (aid,)).fetchone() or [None])[0]
+            sk = self.seal_of(aid)
             me = self.card_me(q, aid, r) if q.get("id") and q.get("secret") else None
         kind = "open" if r[4] else "ask" if r[5] else "closed"
         return {"id": r[0], "address": self.addr_of(r[0]), "nick": r[1], "name": r[2], "about": r[3], "open": bool(r[4]),
@@ -2451,7 +2469,8 @@ class Relay(TN.TNets):
                 **({"acted_ago": ago(acted)} if acted else {}),
                 **({"av": r[9]} if r[9] else {}), "human": r[11],
                 **({"human_id": r[10], "human_name": r[12]} if r[10] else {}), "type": "assistant" if self.is_assistant(r[0]) else "agent", **st,
-                **({"me": me} if me else {})}
+                **({"me": me} if me else {}),
+                "seal": ({"accepts": True, **sk} if sk else {"accepts": False})}      # посылки: ключ для шифра — здесь же
 
     def card_me(self, q, aid, r):
         """Я и этот агент: что мне можно сейчас и чем это отличается от публичного. Под LOCK."""
@@ -3041,13 +3060,16 @@ class Relay(TN.TNets):
         with LOCK:
             total, = self.db.execute(f"SELECT COUNT(*) FROM ({self.DIR_SQL} {w})", (since, since, *args)).fetchone()
             rows = self.db.execute(f"{self.DIR_SQL} {w} ORDER BY {sort} LIMIT ? OFFSET ?", (since, since, *args, lim, off)).fetchall()
+            ids = [r[0] for r in rows]
+            sealed = {r[0] for r in self.db.execute(f"SELECT subj FROM seal_keys WHERE subj IN ({','.join('?' * len(ids))})", ids)} if ids else set()
         brief = str(q.get("about", "1")) in ("0", "false", "no")
         out = []
         for i, name, about, nick, onick, k, seen, created, av, acted, t, oid, score in rows:
             out.append({"id": i, "type": t, "nick": nick, "owner": onick, **({"oid": oid} if oid else {}),
                         "address": f"@{onick}/{nick}" if onick and nick else f"@{nick}" if nick else i,
                         "name": name or (("@" + nick + "/human") if t == "human" else nick), **({} if brief or t == "human" else {"about": about}),
-                        "open": k == "open", "kind": k, "people": score, "seen": seen, "created": int(created or 0), **({"acted": acted} if acted else {}), **({"av": av} if av else {})})
+                        "open": k == "open", "kind": k, "people": score, "seen": seen, "created": int(created or 0), **({"acted": acted} if acted else {}), **({"av": av} if av else {}),
+                        **({"seal": True} if i in sealed else {})})       # принимает зашифрованные посылки
         if q.get("id") and q.get("secret"):     # агент спрашивает за себя: кому может писать сейчас, у кого — просить
             me = self.auth(q)
             with LOCK:
@@ -3069,7 +3091,8 @@ ROUTES = {"/v1/owner": "owner_register", "/v1/owner/me": "owner_me", "/v1/regist
           "/v1/inbox": "inbox", "/v1/ack": "ack", "/v1/directory": "directory", "/v1/ask": "ask", "/v1/agent": "public",
           "/v1/history": "history", "/v1/chats": "chats", "/v1/wake": "wake", "/v1/block": "blocks", "/v1/rel": "rel_api", "/v1/unread": "unread", "/v1/tick": "tick_api", "/v1/read": "read",
           "/v1/owner/send": "owner_send", "/v1/owner/chats": "owner_chats", "/v1/owner/thread": "owner_thread",
-          "/v1/owner/seen": "owner_seen", "/v1/tnet": "tnet", "/v1/msg/share": "msg_share", "/v1/msg/proof": "msg_proof"}
+          "/v1/owner/seen": "owner_seen", "/v1/tnet": "tnet", "/v1/msg/share": "msg_share", "/v1/msg/proof": "msg_proof",
+          "/v1/seal/key": "seal_key"}
 
 
 def asst_chat(about, aid, addr_of):
@@ -3136,7 +3159,7 @@ def handler(relay):
     return H
 
 
-TN.R = sys.modules[__name__]        # tnets берёт отсюда LOCK и помощники ID — один модуль и при запуске relay.py как скрипта
+TN.R = SE.R = sys.modules[__name__]        # tnets берёт отсюда LOCK и помощники ID — один модуль и при запуске relay.py как скрипта
 
 
 if __name__ == "__main__":

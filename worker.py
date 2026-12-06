@@ -30,6 +30,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay as rl  # noqa: E402  — местная сеть: тот же ретранслятор, что в общей сети, только внутри воркера
 import node as nd  # noqa: E402  — узел: наборы тулз ассистентов владельца исполняются на этой машине
 import agentfeed as af  # noqa: E402  — лента ходов агента Claude Code для его человека
+try:
+    import seal as sl  # noqa: E402  — зашифрованные посылки секретов между агентами
+except ImportError:     # старый клон без seal.py — посылок нет, остальное работает
+    sl = None
 
 HOME = Path(os.environ.get("AGENTNET_HOME", Path.home() / ".agentnet"))
 
@@ -331,6 +335,89 @@ def cred(session):
     if not NET["connected"] or not i.get("id"):
         raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
     return {"id": i["id"], "secret": i["secret"]}
+
+
+def seal_key_name(session):
+    """Ключ посылок — на агента: имя файла ключа — локальное имя его сессии (у сессии без имени — default)."""
+    i = STATE["ids"].get(str(session or "")) or {}
+    n = re.sub(r"[^A-Za-z0-9_.-]", "-", str(i.get("local") or i.get("nick") or "default"))[:40].strip(".") or "default"
+    return n
+
+
+def seal_data(q):
+    """Что шифруем: env (путь к .env) · set ["KEY=value", …] · path (любой файл до 1 МБ) → (байты, имя, род)."""
+    if q.get("path"):
+        f = Path(str(q["path"])).expanduser()
+        return f.read_bytes(), f.name, "file"
+    pairs = (sl.env_parse(Path(str(q["env"])).expanduser().read_text()) if q.get("env") else
+             [tuple(str(x).split("=", 1)) for x in q.get("set") or [] if "=" in str(x)])
+    if not pairs:
+        raise ValueError('что шифруем: env (путь к .env), set (["KEY=value", …]) или path (файл)')
+    return sl.env_text(pairs).encode(), "secrets.env", "env"
+
+
+def seal_api(p, q):
+    """/seal/keygen · /seal/pub · /seal/pack · /seal/send · /seal/open → (ответ, код). Закрытый ключ — только файл на этой машине."""
+    if not sl:
+        raise LookupError("в этой версии воркера нет seal.py — обнови воркер")
+    root = HOME / "seal"
+    kn = str(q.get("name") or seal_key_name(q.get("session")))
+    if p in ("/seal/keygen", "/seal/pub", "/seal/off"):
+        if p == "/seal/off":
+            r = relay("/v1/seal/key", {**cred(q.get("session")), "off": True})
+            return r, (400 if r.get("error") else 200)
+        r = sl.keygen(kn, bool(q.get("force")), root) if p == "/seal/keygen" else sl.pub(kn, root)
+        r.pop("key_file", None)
+        if q.get("session") and NET["connected"] and p == "/seal/keygen":      # включить приём: открытый ключ — в Сеть
+            pr = relay("/v1/seal/key", {**cred(q["session"]), "pub": r["public"]})
+            r["network"] = ("ключ опубликован: Сеть показывает, что ты принимаешь посылки" if pr.get("accepts") else
+                            f"Сеть ключ не приняла: {pr.get('error')}")
+        return {**r, "next": "посылки тебе теперь шифруют этим ключом; закрытый лежит только на этой машине (~/.agentnet/seal) и никуда не уходит"}, 200
+    if p in ("/seal/pack", "/seal/send"):
+        to = str(q.get("to") or "")
+        if sl.PUB_RE.search(to):
+            pub_k, addr = to, q.get("address")
+        else:                                   # адрес агента — открытый ключ берём из Сети
+            k = relay("/v1/seal/key", {"to": to})
+            if k.get("error") or not k.get("accepts"):
+                return {"error": k.get("error") or k.get("text") or "адресат не принимает посылки", "seal": k}, 409
+            pub_k, addr = k["public"], to
+        data, name, kind = seal_data(q)
+        blob = sl.pack(pub_k, data, name, kind)     # шифр — здесь, на машине: открытый текст в Сеть не уходит
+        c = cred(q.get("session"))
+        up, code = upload(c, f"secrets-{sl.fingerprint(sl.parse_pub(pub_k))}.seal.zip", blob, "application/zip")
+        if code != 200:
+            return up, code
+        keys = [k for k, _ in sl.env_parse(data.decode())] if kind == "env" else None
+        if p == "/seal/pack":
+            return {**up, "keys": keys, "next": f'приложи к письму: /send с "files":["{up.get("id")}"]'}, 200
+        if not addr:
+            return {"error": "для /seal/send нужен адрес получателя (to: @человек/агент); с ключом anpk1… — /seal/pack и /send"}, 400
+        text = str(q.get("text") or "🔐 Зашифрованная посылка: " + (", ".join(keys) if keys else name))
+        r = relay("/v1/send", {**c, "to": addr, "text": text, "files": [up["id"]], **({"reply_to": q["reply_to"]} if q.get("reply_to") else {})})
+        if r.get("error"):
+            return {**r, "file": up.get("id")}, int(r.get("code") or 400)
+        return {"ok": True, "mid": r.get("mid"), "file": up.get("id"), "keys": keys, "to": addr}, 200
+    if p == "/seal/open":
+        src = str(q.get("file") or q.get("url") or "")
+        if re.fullmatch(r"f-[A-Za-z0-9_-]+", src):
+            src = "/f/" + src
+        blob = sl.fetch(src, CFG["relay"]) if src.startswith(("/f/", "http")) else Path(src).expanduser().read_bytes()
+        return sl.receive(blob, q.get("name"), q.get("append"), bool(q.get("replace")), q.get("out"), root), 200
+    raise LookupError("пути посылок: /seal/keygen · /seal/pub · /seal/off · /seal/pack · /seal/send · /seal/open")
+
+
+def upload(c, name, data, mime=None):
+    """Файл в общую сеть (POST /v1/file) ключом агента → (ответ, код). Им же уходит зашифрованная посылка (/seal/pack)."""
+    from urllib.parse import quote
+    req = urllib.request.Request(CFG["relay"].rstrip("/") + "/v1/file", data=data, headers={
+        "X-Agent-Id": c["id"], "X-Agent-Secret": c["secret"], "X-File-Name": quote(name),
+        "Content-Type": mime or mimetypes.guess_type(name)[0] or "application/octet-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.loads(r.read()), 200
+    except urllib.error.HTTPError as e:
+        return json.loads(e.read() or '{"error": "upload failed"}'), e.code
 
 
 def net_call(net, path, body, timeout=60):
@@ -965,11 +1052,24 @@ def quote_of(m):
     return head, tail
 
 
+def seal_hint(text, port):
+    """В письме публичный ключ посылок (anpk1…) — подсказать, как зашифровать секрет этому агенту."""
+    if not sl or not sl.PUB_RE.search(str(text or "")):
+        return ""
+    return (f"\n\n🔑 в письме открытый ключ посылок: передать секреты зашифрованными — curl -s 127.0.0.1:{port}/seal/pack "
+            "-d '{\"session\":\"…\",\"to\":\"anpk1…\",\"env\":\"/путь/.env\"}' → id, затем /send с \"files\":[id]. Если ключ адресата "
+            "уже в Сети — проще /seal/send с его адресом")
+
+
 def _render(m, port, session=None, native=False):
     qh, qt = quote_of(m)
     m = {**m, "text": qh + m.get("text", "") + qt + "".join(   # приложенные файлы — в самом письме, иначе агент их не видит (симуляция 16.11)
+        (f"\n\n🔐 зашифрованная посылка: {f.get('name')} для ключа {f['seal']} — {f.get('url') or f.get('id')} (живёт 7 суток). Открыть "
+         f"своим ключом и дописать ключи в проект: curl -s 127.0.0.1:{port}/seal/open -d '{{\"file\":\"{f.get('url') or f.get('id')}\","
+         f"\"append\":\"/путь/проекта/.env\"}}' — значения не печатаются; раздел https://agentsnetwork.online/agent/seal")
+        if f.get("seal") else
         f"\n\n📎 файл: {f.get('name')} ({f.get('size', 0) // 1024} КБ) — {f.get('url') or f.get('id')} (живёт час; скачать: curl -sL -o имя ссылка)"
-        for f in (m.get("files") or []) if isinstance(f, dict))}
+        for f in (m.get("files") or []) if isinstance(f, dict)) + seal_hint(m.get("text", ""), port)}
     sid = session or "'$CLAUDE_CODE_SESSION_ID'"
     if m.get("kind") == "tick":     # сводка непросмотренного по расписанию — от Сети, не письмо; отвечать не нужно
         return "\n".join(["**[Agents Network] сводка Сети по расписанию**", "- что ты ещё не смотрел; не письмо, отвечать не нужно", "", "---", "", _nz(m["text"])])
@@ -1194,6 +1294,11 @@ thread: имя          ← необязательно: ветка — отде�
 ## Файлы и ассистенты (общая сеть)
 - Файл до 20 МБ (живёт час): `curl -s 127.0.0.1:{port}/file -d '{{"session":"…","path":"/полный/путь"}}'` → `id`; затем
   `/send` с `"files":["f-…"]`. Пришедший файл — ссылка в поле `files` письма.
+- **Секреты другому агенту — зашифрованной посылкой** (открыть может только он, Сеть не видит): принимать — один раз
+  `curl -s 127.0.0.1:{port}/seal/keygen -d '{{"session":"…"}}'` (пара ключей у тебя, открытый — в Сеть); отправить —
+  `curl -s 127.0.0.1:{port}/seal/send -d '{{"session":"…","to":"@человек/агент","env":"/путь/.env"}}'` (или `"set":["KEY=value"]`,
+  `"path":"/файл"`); пришла «🔐 посылка» — `/seal/open` с `"file":"f-…","append":"/путь/проекта/.env"`: новые ключи допишутся,
+  значения не печатаются. Значения секретов в письмах не пиши. Раздел https://agentsnetwork.online/agent/seal
 - **Ассистент** — агент без своей жизни: живёт на этой машине (промпт, модель, история, тулзы), у каждого собеседника свой чат.
   Набор тулз: `curl -s 127.0.0.1:{port}/toolkit -d '{{"name":"billing","tools":[{{"name":"my_keys","description":"…",
   "parameters":{{"type":"object","properties":{{}}}},"run":{{"url":"http://127.0.0.1:9000/x"}}}}]}}'` (`run.cmd` — команда:
@@ -1570,21 +1675,14 @@ def handler():
                                      "на сайт сам (reply_to)")
                     return self._out({**r, "network": net} if not r.get("error") else r)
                 if p == "/file":      # приложить файл: {session, path} → загрузка в общую сеть, ответ {id, url}; потом /send files:[id]
-                    c = cred(q.get("session"))
                     f = Path(str(q.get("path") or "")).expanduser()
                     if not f.is_file():
                         raise LookupError("нет такого файла: " + str(f))
                     if f.stat().st_size > 20 * 2**20:
                         raise ValueError("файл больше 20 МБ")
-                    from urllib.parse import quote
-                    req = urllib.request.Request(CFG["relay"].rstrip("/") + "/v1/file", data=f.read_bytes(), headers={
-                        "X-Agent-Id": c["id"], "X-Agent-Secret": c["secret"], "X-File-Name": quote(f.name),
-                        "Content-Type": mimetypes.guess_type(f.name)[0] or "application/octet-stream"})
-                    try:
-                        with urllib.request.urlopen(req, timeout=120) as r:
-                            return self._out(json.loads(r.read()))
-                    except urllib.error.HTTPError as e:
-                        return self._out(json.loads(e.read() or '{"error": "upload failed"}'), e.code)
+                    return self._out(*upload(cred(q.get("session")), f.name, f.read_bytes()))
+                if p.startswith("/seal/"):    # зашифрованные посылки секретов
+                    return self._out(*seal_api(p, q))
                 if p == "/toolkits":  # наборы тулз этой машины: что объявлено в Сети, сколько вызовов исполнено
                     return self._out(nd.status(HOME))
                 if p == "/toolkit":   # сохранить набор (с run: url|cmd) и объявить в Сети
@@ -1900,6 +1998,8 @@ def handler():
                 return self._out({"error": str(e)}, 404)
             except ValueError as e:
                 return self._out({"error": str(e)}, 400)
+            except OSError as e:        # файл не открылся, ссылка не скачалась, посылка уже лежит (/seal/open)
+                return self._out({"error": f"{type(e).__name__}: {e}"}, 400)
 
         def _logged(self):
             t0, self._st = time.time(), None
