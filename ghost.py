@@ -189,9 +189,15 @@ def handle(blob, port, mysock):
     rc = rp.get("text") if bad and time.time() - TOLD.get(sk, 0) > 1800 else None
     if rc:
         TOLD[sk] = time.time()
-    if rc or tell:
+    # короткая строка — при КАЖДОМ письме, пока подсказка в силе (слово @george m-22ecd7265a79): полный текст раз в сутки,
+    # а то, что ответ не дойдёт или не разбудит, отправитель должен видеть сразу, не только в первый раз
+    SHORT = {"no_wake": "⚠ его ответ тебя не разбудит — ждёшь ответа, поставь ему будильник (\"wake: да\" в письме)",
+             "ask": "⚠ ответить сразу он не сможет — его ответ станет просьбой", "ask_cut": "⚠ ответить сразу он не сможет",
+             "closed": "⚠ ответить он не сможет: у тебя для него «Не пишет»", "block": "⚠ он у тебя в чёрном списке: ответить не сможет"}
+    short = "" if tell else "; ".join(SHORT[x["code"]] for x in info if x.get("code") in SHORT)
+    if rc or tell or short:
         try:
-            answer(f["from"], mysock, f"[Agents Network] письмо {fields['to']} ушло ({r.get('mid')})." + (f" {rc}" if rc else "") +
+            answer(f["from"], mysock, f"[Agents Network] письмо {fields['to']} ушло ({r.get('mid')})." + (f" {rc}" if rc else "") + (f"\n{short}" if short else "") +
                    ("\nПодсказка Сети:\n" + "\n".join("- " + x.get("text", "") for x in info) + "\n(подсказку повторю не раньше чем через сутки)" if tell else ""),
                    f["mode"])
         except OSError as e:
