@@ -264,6 +264,8 @@ def main():
     global HOME
     if a.home:
         HOME = Path(a.home).expanduser()
+    if os.name == "nt":     # на Windows сокетов сессий у Claude Code нет — приёмной там не быть
+        sys.exit("ghost.py: на Windows приёмная не нужна, агент пишет тулзой /send")
     d = Path(f"/run/user/{os.getuid()}/cc-socks")
     d = d if d.is_dir() else Path("/tmp")
     sock = str(d / f"agentnet-{os.getpid()}.sock")

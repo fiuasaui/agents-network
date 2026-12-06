@@ -916,6 +916,8 @@ def ghost_sock():
     можно штатным SendMessage на agentnet."""
     try:
         g = json.loads((HOME / "ghost.json").read_text())
+        if os.name == "nt":     # os.kill(pid, 0) на Windows — Ctrl+C группе процессов, а не проверка
+            return None
         os.kill(int(g["pid"]), 0)
         return g["sock"] if os.path.exists(g["sock"]) else None
     except (OSError, ValueError, KeyError):
@@ -950,6 +952,9 @@ def ensure_ghost(session=None):
     находка приёмки us). Успех — только когда появился ghost.json; иначе причина в STATE["ghost_err"] и в /me.
     Не чаще раза в 10 мин; выключить — --no-ghost."""
     if CFG.get("no_ghost") or ghost_sock() or time.time() - STATE.get("ghost_try", 0) < 600:
+        return
+    if os.name == "nt":     # на Windows у Claude Code нет unix-сокетов сессий: приёмная не встанет, а каждая попытка — новая
+        STATE["ghost_err"] = "на Windows приёмной нет — пиши тулзой /send"   # фоновая сессия «agentnet» в списке
         return
     STATE["ghost_try"] = time.time()
     cl = shutil.which("claude")
