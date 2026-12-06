@@ -111,13 +111,15 @@ def tool_item(name, inp, cwd=""):
         return None
     if name in ("Bash", "PowerShell"):
         lt = api_letter(inp.get("command"))
-        if lt is not None:
-            return lt or None
+        if lt == ():
+            return None
         d = one(inp.get("description"), 200)
         if not d:
             c1 = re.match(r"\s*#\s*(\S.*)", str(inp.get("command") or ""))
             d = one(c1.group(1), 200) if c1 else one(_gist(inp.get("command")), 120)
-        return ("💻", d or "команда в терминале")
+        # письмо, узнанное разбором команды, — догадка: карточкой его рисует Сеть, только если письмо к ней пришло; иначе это
+        # команда со своей подписью (06.12: проба со строкой «"to": …, "text": "%s"» нарисовалась письмом с текстом «%s», слово PO m-d089023a6012)
+        return ("💻", d or "команда в терминале", lt[2]) if lt else ("💻", d or "команда в терминале")
     if name == "SendMessage":
         to, msg = one(inp.get("to"), 60), str(inp.get("message") or "")
         if not to.endswith("agentnet"):
