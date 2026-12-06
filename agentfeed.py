@@ -26,6 +26,19 @@ QUIET = {"ToolSearch", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoW
          "EnterPlanMode", "ScheduleWakeup", "CronList"}
 
 
+def big_result(raw):
+    """Большая строка записи (картинка в результате Read) → только исходы вызовов: {type: user, timestamp, content: tool_result…}."""
+    if b'"type":"user"' not in raw[:4000]:
+        return None
+    ids = re.findall(rb'"tool_use_id":"(toolu_[A-Za-z0-9_]+)"', raw)
+    if not ids or b'"type":"tool_result"' not in raw:
+        return None
+    ts = re.search(rb'"timestamp":"([0-9T:.\-Z]+)"', raw)
+    err = bool(re.search(rb'"is_error":true', raw))
+    return {"type": "user", "timestamp": ts.group(1).decode() if ts else None,
+            "message": {"content": [{"type": "tool_result", "tool_use_id": i.decode(), "is_error": err} for i in dict.fromkeys(ids)]}}
+
+
 def shown(t, n=SHOW):
     t = " ".join(str(t or "").split())
     return t if len(t) <= n else t[:n].rstrip() + " «…»"
@@ -209,12 +222,17 @@ class Reader:
             return []
         self.pos += end + 1
         for raw in data[:end].split(b"\n"):
-            if len(raw) > BIG_LINE or not raw.strip():
+            if not raw.strip():
                 continue
-            try:
-                d = json.loads(raw)
-            except ValueError:
-                continue
+            if len(raw) > BIG_LINE:     # картинка в результате Read: строку не разбираем, но исход вызова берём (иначе «читает» вечно, @george m-7c7f99fb6730)
+                d = big_result(raw)
+                if not d:
+                    continue
+            else:
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
             t = self.eat(d)
             if t:
                 changed.add(t)
