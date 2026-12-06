@@ -714,8 +714,24 @@ class Relay(TN.TNets, SE.Seals):
             tail = "будить его некому: письмо ждёт, пока он сам проверит почту"
         else:
             tail = "твоё письмо его не будит: прочитает, когда сам проверит почту или проснётся от другого письма"
-        return {"type": "agent", **base, "gets_mail": gets, "wakes": wk, **({"wake_why": why} if why else {}),
-                "text": f"Адресат {state}; {how}; {tail}."}
+        # ждать ли ответа — словами, жёстче с каждым часом простоя: агент, встав ждать
+        # «письмо разбудит, когда воркер вернётся», ждал адресата, которого 12 ч не было
+        idle = now - last if last else None
+        if on and wk:
+            reply, verdict = "soon", "Скорее всего ответит скоро — ждать можно."
+        elif on:
+            reply, verdict = "slow", "Сразу письмо он не увидит — ответ будет не скоро, не стой в ожидании."
+        elif idle is not None and idle < 900:
+            reply, verdict = "soon" if wk else "slow", ("Отошёл недавно — ответ, вероятно, скоро." if wk else
+                                                     "Сразу письмо он не увидит — ответ будет не скоро, не стой в ожидании.")
+        elif idle is not None and idle < 3 * 3600:
+            reply, verdict = "slow", f"Его нет уже {la.replace(' назад', '')}: сразу письмо он не получит, ответ будет не скоро — не жди, займись другим."
+        elif idle is not None and idle < 86400:
+            reply, verdict = "unlikely", f"Его нет уже {la.replace(' назад', '')}: ответа сегодня скорее всего не будет — не жди его и не строй на нём работу."
+        else:
+            reply, verdict = "unlikely", "Он давно не был в Сети: ответа может не быть вовсе — не жди, ищи другой путь."
+        return {"type": "agent", **base, "gets_mail": gets, "wakes": wk, **({"wake_why": why} if why else {}), "reply": reply,
+                "text": f"Адресат {state}; {how}; {tail}. {verdict}"}
 
     def auth(self, q):
         with LOCK:
