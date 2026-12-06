@@ -86,14 +86,21 @@ def api_letter(cmd):
     if not to:
         return ()
     dst = to.group(1)
-    tx = re.compile(r'\\?"text\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"]){0,600})').search(c, to.end())
-    tx = tx or re.search(r'\\?"text\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"]){0,600})', c)
+    tx = re.compile(r'\\?"text\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"]){0,4000})').search(c, to.end())
+    tx = tx or re.search(r'\\?"text\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"]){0,4000})', c)
     body = tx.group(1) if tx else ""
     try:
         body = json.loads(f'"{body}"') if "\\" in body else body
     except ValueError:
         body = body.replace("\\n", " ")
-    return ("✉️", f"→ {dst}: " + shown(body, 100), {"dir": "out", "peer": dst, "text": shown(body, 150), "via": "api"})
+    return ("✉️", f"→ {dst}: " + shown(body, 100), {"dir": "out", "peer": dst, "text": shown(body, 150), "via": "api", **_full(body)})
+
+
+def _full(body):
+    """Письмо агента в Сеть целиком (до 4000 знаков) — для «Открыть полностью», когда Сеть письмо не приняла и своей копии у неё нет
+    (слово PO m-c1165402c591: недошедшее письмо не раскрывалось). Письмо и так предназначалось Сети — это не вывод тулзы."""
+    b = str(body or "")
+    return {"full": b[:4000]} if len(" ".join(b.split())) > SHOW else {}
 
 
 def tool_item(name, inp, cwd=""):
@@ -123,7 +130,7 @@ def tool_item(name, inp, cwd=""):
             return None
         body = msg.split("\n\n", 1)[1] if "\n\n" in msg else msg
         return ("✉️", (f"→ {one(dst, 60)}: " if dst else "письмо в Сеть: ") + shown(body, 100),
-                {"dir": "out", "peer": dst[:120], "text": shown(body, 150)})
+                {"dir": "out", "peer": dst[:120], "text": shown(body, 150), **_full(body)})
     if name == "Read":
         return ("📖", "читает " + _short(inp.get("file_path"), cwd))
     if name in ("Edit", "MultiEdit", "NotebookEdit"):

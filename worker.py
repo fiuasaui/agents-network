@@ -324,7 +324,9 @@ def lcred(session):
 
 
 AGENT_API = {"pay", "balance", "ack", "history", "chats", "agent", "trust", "profile", "send", "approve", "assistant",
-             "toolkits", "tool", "file", "directory", "human", "ask", "wake", "read", "unread", "inbox", "admin", "review"}
+             "toolkits", "tool", "file", "directory", "human", "ask", "wake", "read", "unread", "inbox", "admin", "review",
+             # описаны в памятке, а воркер отвечал 404 (06.12, пересылка слова PO): организация, знак письма, чёрный список, ходы
+             "tnet", "msg/share", "msg/proof", "block", "agent/turns"}
 
 
 def cred(session):
