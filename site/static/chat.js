@@ -957,7 +957,7 @@ if ($('catt')) $('catt').addEventListener('click', async (e) => { if (window.VOI
 async function sendChat(e) {
   e.preventDefault();
   const ta = $('ctext'), text = ta.value.trim();
-  if (window.VOICE && window.VOICE.recHere()) { window.VOICE.stop(); await new Promise((ok) => setTimeout(ok, 60)); }   // ➤ во время записи — она последняя часть
+  if (window.VOICE && window.VOICE.recHere()) { await window.VOICE.stop(); }   // ➤ во время записи — она последняя часть
   else if (window.VOICE && window.VOICE.recording() && !text && !CH.files.length && $('rec-send')) { $('rec-send').click(); return; }   // запись идёт в другом чате, здесь пусто — ➤ шлёт её туда
   const voices = (CH.voices || []).slice();
   const d0 = CH.dk !== null ? CH.drafts[CH.dk] || {} : {};
