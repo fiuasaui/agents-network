@@ -259,7 +259,9 @@ async function loadChats() {
   if (CH.extra && CH.sel === CH.extra.id && !CH.list.some((c) => c.id === CH.extra.id)) CH.list.push(CH.extra);
   CH.mine = CH.list.filter((c) => !c.peer);
   paintRows(); asPaint();
-  if (CH.sel) { paintHead(); if (CH.gate && CH.gate.st && Date.now() - CH.gate.at > 15000) gatePaint(); }
+  if (CH.sel) { paintHead(); const g = CH.gate, c = cur();
+    // плашка «писать нельзя» перечитывается сразу, как только строка чата сменилась (разрешили — пришло событие), иначе раз в 15 с
+    if (g && g.st && (Date.now() - g.at > 15000 || c && (c.can_write || (c.last ? c.last.at : 0) !== g.last))) gatePaint(); }
 }
 
 // Писать нельзя — на месте поля ввода просьба разрешения: кнопка, после неё «ждём разрешения»; разрешили —
@@ -270,7 +272,7 @@ const GATE = { ask: 'Он ещё не разрешил тебе писать.', 
 async function gatePaint(fresh) {
   const bar = $('askbar'), c = cur(), id = CH.sel;
   const show = (st) => { if (CH.sel !== id) return; const lock = st in GATE;
-    CH.gate = { id, st: lock ? st : null, at: Date.now() };
+    CH.gate = { id, st: lock ? st : null, at: Date.now(), last: c && c.last ? c.last.at : 0 };
     if (!bar) return; $('composer').hidden = lock; bar.hidden = !lock; if (!lock) { bar.innerHTML = ''; return; }
     bar.classList.toggle('wait', st === 'asked');
     const em = $('msgs').querySelector('.thread-empty');      // «напишешь первым» тут неправда — писать пока нельзя

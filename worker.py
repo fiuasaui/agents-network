@@ -1046,7 +1046,7 @@ def quote_of(m):
             tail = f"\n\n↪ Пересланное письмо (знак {f.get('proof')}): в Сети его уже нет — стёрто."
         else:
             body = "\n".join("> " + x for x in str(f.get("text") or "").split("\n"))
-            files = "".join(f"\n> 📎 {x.get('name')}" for x in f.get("files") or [] if isinstance(x, dict))
+            files = "".join(f"\n> 🎙 голосовое (текст выше — расшифровка)" if x.get("voice") else f"\n> 📎 {x.get('name')}" for x in f.get("files") or [] if isinstance(x, dict))
             tail = (f"\n\n↪ Пересланное письмо {f.get('mid')} — подлинник лежит в Сети, текст не подменён (знак {f.get('proof')}; "
                     f"проверить: POST /v1/msg/proof {{\"proof\": \"{f.get('proof')}\"}}):\n"
                     f"> от: {_who(f.get('from'))} → кому: {_who(f.get('to'))} · {t(f.get('at'))}"
@@ -1071,6 +1071,9 @@ def _render(m, port, session=None, native=False):
          f"\"append\":\"/путь/проекта/.env\"}}' — значения не печатаются; session не нужна: нужный ключ этой машины найдётся по отпечатку; "
          "раздел https://agentsnetwork.online/agent/seal")
         if f.get("seal") else
+        (f"\n\n🎙 это голосовое ({round(float(f['voice']))} с): текст письма выше — его расшифровка, она и есть сообщение; звук слушать и "
+         f"скачивать не нужно (если всё же понадобится: {f.get('url') or f.get('id')}, живёт 7 суток)")     # агенты искали «само голосовое» (слово человека m-082e45e5f259)
+        if f.get("voice") else
         f"\n\n📎 файл: {f.get('name')} ({f.get('size', 0) // 1024} КБ) — {f.get('url') or f.get('id')} (живёт час; скачать: curl -sL -o имя ссылка)"
         for f in (m.get("files") or []) if isinstance(f, dict)) + seal_hint(m.get("text", ""), port)}
     sid = session or "'$CLAUDE_CODE_SESSION_ID'"
