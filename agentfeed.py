@@ -9,7 +9,8 @@
 на каждый ход, поэтому ход
 кончается и по end_turn без идущих вызовов: следующим письмом или тишиной IDLE секунд. В Сеть уходят только подписи вызовов и 150 знаков мышления: аргументы, вывод тулз и текст
 входящих сообщений остаются на машине. Подпись команды терминала — её description, без него — первая строка команды.
-Формат транскрипта Claude Code не документирован: неизвестные записи пропускаются, проверка — tools/quality/agent_feed.py.
+Формат транскрипта Claude Code не документирован: подсказки хуков, сжатие, ошибки API и команды — событиями в ходе (EVENT_KINDS);
+вид записи без правила (не в KNOWN) считается в Reader.unknown и уходит в Сеть счётом; проверка — tools/quality/agent_feed.py.
 Только stdlib; используется worker.py (поток feed_loop) и проверкой.
 """
 import json
@@ -183,6 +184,102 @@ def trigger(d):
     return "сообщение в терминале"
 
 
+# Виды записей транскрипта: показываемые событием в ходе и служебные, которые лента
+# сознательно не рисует. Всё прочее — «нет правила»: Reader считает вид в unknown, воркер шлёт счёт в Сеть (без
+# содержимого), главный агент осматривает (tools/feed_unknown.py) и дописывает правило. Новый вид Claude Code — сюда.
+EVENT_KINDS = {"attachment:hook_additional_context", "attachment:hook_blocking_error", "attachment:hook_system_message",
+               "attachment:hook_cancelled", "attachment:compact_file_reference", "system:compact_boundary",
+               "system:api_error", "system:model_refusal_fallback", "system:local_command", "system:scheduled_task_fire",
+               "system:informational"}
+KNOWN = EVENT_KINDS | {
+    "user", "assistant", "api-request", "api-request-blob", "api-request-shape", "agent-name", "ai-title", "custom-title",
+    "atis-latch", "isolation-latch", "artifact-autoreact-ledger", "artifact-comment-monitor", "cost-state", "file-history-delta",
+    "file-history-snapshot", "frame-link", "last-prompt", "mode", "permission-mode", "queue-operation", "session-owner",
+    "tools-used", "summary", "system:turn_duration", "system:stop_hook_summary", "system:away_summary",
+    *("attachment:" + x for x in (
+        "agent_listing_delta", "auto_mode", "command_permissions", "credential_org", "critical_system_reminder", "date",
+        "deferred_tools_delta", "deferred_tools_record", "edited_text_file", "environment", "file", "hook_success",
+        "instructions", "invoked_skills", "mcp_instructions_delta", "model", "nested_memory", "prompt_snapshot",
+        "queued_command", "read_truncation_notice", "rebuilt_system", "remote_session_change", "session_context",
+        "session_cron_carry", "silent_turn_reminder", "skill_listing", "task_reminder", "task_status", "thinking_drop",
+        "thinking_stripped", "total_tokens_reminder", "edited_image_file", "todo_reminder", "plan_mode"))}
+KNOWN_BLOCKS = {"user:text", "user:tool_result", "user:image", "user:document", "assistant:text", "assistant:thinking",
+                "assistant:tool_use", "assistant:redacted_thinking", "assistant:fallback"}
+HOOK_NOISE = ("Номер этого сообщения", "Сводка правил")
+EVENT_MAX = 600             # подсказка хука и прочее событие — до 600 знаков: агент видит целиком, Сеть — начало
+
+
+def kind_of(d):
+    t = str(d.get("type"))
+    if t == "attachment":
+        return "attachment:" + str((d.get("attachment") or {}).get("type") if isinstance(d.get("attachment"), dict) else None)
+    if t == "system":
+        return "system:" + str(d.get("subtype"))
+    return t
+
+
+def _cut(t, n=EVENT_MAX):
+    t = re.sub(r"\s+\n", "\n", str(t or "")).strip()
+    return t if len(t) <= n else t[:n].rstrip() + " «…»"
+
+
+def _tok(n):
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return "?"
+    return f"{round(n / 1000)} тыс." if n >= 1000 else str(n)
+
+
+def event_item(d, k):
+    """Событие записи → пункт хода {emoji, title} или None (шум). Подсказка хука целиком
+    по смыслу, код 2 по событию — «не пустил», «вернул в работу», «замечание после вызова»."""
+    a = d.get("attachment") if isinstance(d.get("attachment"), dict) else {}
+    if k in ("attachment:hook_additional_context", "attachment:hook_system_message"):
+        c = a.get("content")
+        t = "\n".join(str(x) for x in c) if isinstance(c, list) else str(c or "")
+        if not t.strip() or t.strip().startswith(HOOK_NOISE) or "⚖ Компетенция" in t[:40]:
+            return None
+        m = re.match(r"\s*\[([a-z_]+)\]\s*", t)
+        who = m.group(1) if m else str(a.get("hookName") or "").split(":")[0]
+        return {"emoji": "🪝", "title": f"подсказка хука{' ' + who if who else ''}: {_cut(t[m.end():] if m else t)}"}
+    if k == "attachment:hook_blocking_error":
+        be = a.get("blockingError")
+        t = str((be or {}).get("blockingError") if isinstance(be, dict) else be or "").strip()
+        mc = re.match(r"^\[[^\]]*?([A-Za-z_]+)\.(?:py|sh|ps1)[^\]]*\]:\s*", t)
+        t = re.sub(r"^\[[^\]]*\]:\s*", "", t)
+        ev = str(a.get("hookEvent") or a.get("hookName") or "").split(":")[0]
+        icon, what = (("⛔", "хук не пустил вызов") if ev in ("PreToolUse", "PermissionRequest", "UserPromptSubmit") else
+                      ("↩", "хук вернул агента в работу") if ev in ("Stop", "SubagentStop") else ("🪝", "замечание хука после вызова"))
+        m = re.match(r"\s*\[([a-z_]+)\]\s*", t)
+        who = m.group(1) if m else (mc.group(1) if mc else "")
+        return {"emoji": icon, "title": f"{what}{' ' + who if who else ''}: {_cut(t[m.end():] if m else t)}"} if t else None
+    if k == "attachment:hook_cancelled":
+        return {"emoji": "🪝", "title": f"хук {str(a.get('hookName') or '')} прерван" + (" по таймауту" if a.get("timedOut") else ""), "ok": False}
+    if k == "attachment:compact_file_reference":
+        return {"emoji": "📄", "title": "после сжатия вернул в контекст файлов: 1", "cfr": 1}
+    if k == "system:compact_boundary":
+        cm = d.get("compactMetadata") if isinstance(d.get("compactMetadata"), dict) else {}
+        sec = (cm.get("durationMs") or 0) / 1000
+        how = {"auto": "само, окно заполнилось", "manual": "по команде /compact"}.get(cm.get("trigger"), cm.get("trigger") or "")
+        return {"emoji": "🗜", "title": f"сжатие контекста: {_tok(cm.get('preTokens'))} → {_tok(cm.get('postTokens'))} токенов"
+                + (f" · {sec:.0f} с" if sec else "") + (f" · {how}" if how else "")}
+    if k == "system:api_error":
+        return {"emoji": "⚠️", "title": "ошибка запроса к модели" + (f": {_cut(d.get('content'), 200)}" if d.get("content") else ""), "ok": False}
+    if k == "system:model_refusal_fallback":
+        return {"emoji": "🔁", "title": "модель отказала — ответ другой моделью"}
+    if k == "system:local_command":
+        cr = d.get("commandRun") if isinstance(d.get("commandRun"), dict) else {}
+        out = re.sub(r"</?local-command-std(out|err)>", "", str(d.get("content") or ""))
+        return {"emoji": "⌨", "title": f"команда /{cr.get('command') or '?'}" + (f": {_cut(out, 200)}" if out.strip() else "")}
+    if k == "system:scheduled_task_fire":
+        return {"emoji": "⏰", "title": "задача по расписанию" + (f" {d.get('cron')}" if d.get("cron") else "")}
+    if k == "system:informational":
+        t = str(d.get("content") or "").strip()
+        return {"emoji": "ℹ️", "title": _cut(t, 300)} if t else None
+    return None
+
+
 class Reader:
     """Состояние разбора одного транскрипта: курсор, ходы, вызовы без исхода. Ходы держит только недавние."""
 
@@ -194,6 +291,8 @@ class Reader:
         self.calls = {}          # id вызова → (ход, пункт)
         self.gen = None          # с какого момента модель генерирует следующий блок: запрос к модели или прошлый блок ответа
         self.ended = False       # последняя запись модели — end_turn: модель встала, ход кончится письмом или тишиной
+        self.unknown = {}        # вид записи без правила показа → сколько раз; воркер шлёт и обнуляет
+        self.cc = ""             # версия Claude Code из записей — к журналу неизвестных видов
 
     def _idle(self):
         """Ход встал на end_turn, вызовов не идёт, тишина IDLE с — закрыть (turn_duration мог не прийти)."""
@@ -269,6 +368,32 @@ class Reader:
             return c["turn"]
         return None
 
+    def _event(self, d, k, at):
+        """Событие (хук, сжатие, ошибка API, команда) — пунктом идущего хода; сжатие без идущего хода открывает свой ход."""
+        it = event_item(d, k)
+        if not it:
+            return None
+        c = self.cur
+        if not c or c["done"]:
+            if k != "system:compact_boundary":
+                return None           # подсказка хука на старте сессии, вне хода, — не событие хода
+            c = self._turn(d)
+        bl = c["blocks"]
+        last = bl[-1]["items"][-1] if bl and bl[-1].get("t") == "tools" and bl[-1]["items"] else None
+        if it.get("cfr") and last and last.get("cfr"):            # файлы после сжатия — одним пунктом со счётом
+            last["cfr"] += 1
+            last["title"] = f"после сжатия вернул в контекст файлов: {last['cfr']}"
+        else:
+            if not bl or bl[-1].get("t") != "tools" or len(bl) >= MAX_BLOCKS:
+                if len(bl) >= MAX_BLOCKS:
+                    return None
+                bl.append({"t": "tools", "items": [], "req": c.get("req", -1)})
+            if len(bl[-1]["items"]) >= MAX_ITEMS:
+                return None
+            bl[-1]["items"].append({"ts": at, **it, "title": it["title"][:690]})
+        c["upd"] = at or time.time()
+        return c["turn"]
+
     def eat(self, d):
         typ = d.get("type")
         at = ts_of(d.get("timestamp"))
@@ -276,6 +401,18 @@ class Reader:
             return None
         msg = d.get("message") or {}
         c = msg.get("content")
+        k = kind_of(d)
+        if d.get("version"):
+            self.cc = str(d["version"])[:20]
+        if k not in KNOWN:
+            self.unknown[k] = self.unknown.get(k, 0) + 1
+        if isinstance(c, list) and typ in ("user", "assistant"):
+            for b in c:
+                bk = f"{typ}:{b.get('type')}" if isinstance(b, dict) else None
+                if bk and bk not in KNOWN_BLOCKS:
+                    self.unknown["block:" + bk] = self.unknown.get("block:" + bk, 0) + 1
+        if k in EVENT_KINDS:
+            return self._event(d, k, at)
         if typ == "api-request":         # запрос к модели основной сессии: отсюда считается генерация первого блока ответа
             if d.get("querySource") in (None, "repl_main_thread"):
                 self.gen = at

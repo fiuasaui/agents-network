@@ -2163,6 +2163,11 @@ def feed_loop():
                 log("лента ходов: разбор", s[:8], repr(e)[:200])
                 readers.pop(s, None); miss[s] = time.time()
                 continue
+            if rd.unknown and time.time() - getattr(rd, "unk_at", 0) > 300:     # виды записи без правила показа — счёт в Сеть
+                rd.unk_at = time.time()
+                r = relay("/v1/agent/feed", {**cred(s), "turns": [], "unknown": dict(list(rd.unknown.items())[:50]), "cc": rd.cc}, timeout=20)
+                if isinstance(r, dict) and r.get("ok"):
+                    rd.unknown = {}
             pend = dirty.get(s)
             if not pend:
                 continue
