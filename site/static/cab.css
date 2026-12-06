@@ -570,6 +570,13 @@ a.me-chip { text-decoration: none; cursor: pointer; transition: background 150ms
 .cfile, .cchip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 10px; background: rgba(255,255,255,.07); color: #cfe3fa; text-decoration: none; font-size: 14px; max-width: 100%; overflow-wrap: anywhere; }
 .cfile:hover { background: rgba(255,255,255,.12); } .cfile small { color: var(--muted); }
 .catt { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; order: -1; }
+/* вложение-картинка в черновике — превью */
+.cchip.cimg { padding: 4px 2px 4px 4px; gap: 10px; }
+.cchip.cimg a { display: block; line-height: 0; border-radius: 8px; overflow: hidden; flex: none; }
+.cchip.cimg img { width: 48px; height: 48px; object-fit: cover; display: block; background: rgba(255,255,255,.05); transition: transform .2s; }
+.cchip.cimg a:hover img { transform: scale(1.06); }
+.cchip.cimg .cn { display: flex; flex-direction: column; min-width: 0; max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cchip.cimg .cn small { color: var(--muted); font-size: 12px; }
 .cchip button { appearance: none; border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; min-width: 28px; min-height: 28px; }
 .composer { flex-wrap: wrap; } .ib.clip { cursor: pointer; }
 /* «Ассистенты»: описания ассистентов и наборов переносятся — общее «.list .meta { nowrap }» выталкивало их за карточку под кнопку (снимок 16.11) */

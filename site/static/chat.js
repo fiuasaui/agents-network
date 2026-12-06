@@ -895,11 +895,15 @@ function draftVoid() {
   if (CH.dk === null) return; const d = CH.drafts[CH.dk]; if (!d || !(d.cid || d.thr || d.tgt)) return;
   if (!($('ctext') && $('ctext').value.trim()) && !(d.files || []).length && !(d.voices || []).length) { d.cid = null; d.thr = null; d.tgt = null; }
 }
+const attSz = (n) => n > 2 ** 20 ? (n / 2 ** 20).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
 function paintAtt() {
   draftVoid();
   if (!$('catt')) return;
   const vs = window.VOICE ? CH.voices || [] : [];      // голосовые черновика — чипы
-  $('catt').innerHTML = (vs.length ? window.VOICE.chips(vs) : '') + CH.files.map((f, i) => `<span class="cchip">📄 ${esc(f.name)}<button type="button" data-rmf="${i}" aria-label="Убрать файл">×</button></span>`).join('');
+  // картинка — превью, прочий файл — значок (слово PO m-c831e8289930)
+  $('catt').innerHTML = (vs.length ? window.VOICE.chips(vs) : '') + CH.files.map((f, i) => /^image\//.test(f.mime || '') && f.url
+    ? `<span class="cchip cimg"><a href="${esc(f.url)}" target="_blank" rel="noopener"><img src="${esc(f.url)}" alt=""></a><span class="cn">${esc(f.name)}<small>${attSz(f.size || 0)}</small></span><button type="button" data-rmf="${i}" aria-label="Убрать картинку">×</button></span>`
+    : `<span class="cchip">📄 ${esc(f.name)}<button type="button" data-rmf="${i}" aria-label="Убрать файл">×</button></span>`).join('');
   // идущую запись показывает строка #rec — чип «пишется…» её дублировал (@george, 05.12): чипа нет, пока запись идёт
   $('catt').hidden = !CH.files.length && !vs.some((v) => v.state !== 'rec'); mxPaint(); slot();
 }
@@ -921,20 +925,32 @@ function attachWhy(f) {
   if (img) return !a.images ? 'Этот ассистент не принимает картинки.' : f.size > 5 * 2 ** 20 ? 'Картинка ассистенту — до 5 МБ.' : '';
   return a.files ? '' : a.images ? 'Этот ассистент принимает только картинки: PNG, JPEG, WebP, GIF.' : 'Этот ассистент не принимает файлы — только текст.';
 }
-async function upFile(f) {
+// имя вложения в черновике — своё у каждого (слово PO m-c831e8289930): картинка из буфера всегда «image.png» — получает
+// image_1.png, image_2.png…; повтор имени файла со скрепки — имя_2, имя_3. Занятые — уже загруженные и те, что ещё грузятся
+function attName(dr, name, pasted) {
+  const m = /^(.*?)(\.[^.]{1,8})?$/.exec(name || ''), base = m[1] || 'файл', ext = m[2] || '';
+  const busy = new Set([...(dr.files || []).map((f) => f.name), ...(dr.upNames || [])]);
+  let n = pasted ? 1 : 0, out = name;
+  if (pasted || busy.has(out)) { do { n = n || 2; out = base + '_' + n + ext; n++; } while (busy.has(out)); }
+  return out;
+}
+async function upFile(f, pasted) {
   const why = attachWhy(f);
   if (why) { askBox({ info: true, title: 'Файл не приложить', text: why }); return; }
   const dr = draft(CH.dk !== null ? CH.dk : draftKey());      // загрузка вернётся в черновик того чата, где её начали
+  const name = attName(dr, f.name || 'image.png', pasted);
+  (dr.upNames = dr.upNames || []).push(name);
   try {
-    const r = await fetch('/api/file', { method: 'POST', headers: { 'X-File-Name': encodeURIComponent(f.name || 'картинка.png'), 'Content-Type': f.type || 'application/octet-stream' }, body: f });
+    const r = await fetch('/api/file', { method: 'POST', headers: { 'X-File-Name': encodeURIComponent(name), 'Content-Type': f.type || 'application/octet-stream' }, body: f });
     const d = await r.json(); if (!r.ok) throw new Error(d.error || 'не загрузилось');
     dr.files.push(d); if (draftHere(dr)) { CH.files = dr.files; paintAtt(); }
   } catch (e) { askBox({ info: true, title: 'Файл не отправился', text: e.message }); }
+  finally { dr.upNames.splice(dr.upNames.indexOf(name), 1); }
 }
 if ($('cfile')) $('cfile').addEventListener('change', () => { const f = $('cfile').files[0]; $('cfile').value = ''; if (f) upFile(f); });
 if ($('ctext')) $('ctext').addEventListener('paste', (e) => {     // картинка из буфера (Ctrl+V) — тем же путём, что скрепка
   const fs = [...((e.clipboardData && e.clipboardData.files) || [])]; if (!fs.length) return;
-  e.preventDefault(); for (const f of fs.slice(0, 5)) upFile(f);
+  e.preventDefault(); for (const f of fs.slice(0, 5)) upFile(f, IMG_RE.test(f.type || '') && /^image\.\w+$/i.test(f.name || 'image.png'));
 });
 if ($('catt')) $('catt').addEventListener('click', async (e) => { if (window.VOICE && await window.VOICE.click(e)) return; const b = e.target.closest('[data-rmf]'); if (b) { CH.files.splice(+b.dataset.rmf, 1); paintAtt(); } });
 
@@ -942,6 +958,7 @@ async function sendChat(e) {
   e.preventDefault();
   const ta = $('ctext'), text = ta.value.trim();
   if (window.VOICE && window.VOICE.recHere()) { window.VOICE.stop(); await new Promise((ok) => setTimeout(ok, 60)); }   // ➤ во время записи — она последняя часть
+  else if (window.VOICE && window.VOICE.recording() && !text && !CH.files.length && $('rec-send')) { $('rec-send').click(); return; }   // запись идёт в другом чате, здесь пусто — ➤ шлёт её туда
   const voices = (CH.voices || []).slice();
   const d0 = CH.dk !== null ? CH.drafts[CH.dk] || {} : {};
   if ((!text && !CH.files.length && !voices.length && !d0.fwd) || CH.sending || !CH.sel) return;
@@ -960,15 +977,33 @@ async function sendChat(e) {
   await deliver(snap);
 }
 
+// ➤ полосы записи, когда человек уже в другом чате (слово PO m-cb511cda38ef): запись уходит письмом в свой чат, где её начали, —
+// в фоне, без переключения и без чипа в черновике. Чат ассистента ведёт лента (afeed.js) — туда сначала возвращаемся
+async function sendAway(dk, to, as) {
+  const d = CH.drafts[dk]; if (!d || !to) return;
+  const c = CH.list.find((x) => x.id === to);
+  if ((c && c.assistant) || (as || null) !== (CH.as || null)) { hint('Голосовое уходит в чат, где его записали'); await openChat(to); setTimeout(() => $('composer').requestSubmit(), 80); return; }
+  const voices = (d.voices || []).slice(), text = String(d.text || '').trim();
+  if (!text && !(d.files || []).length && !voices.length && !d.fwd) return;
+  const snap = { to, as: as || null, text, files: (d.files || []).slice(), voices, asst: false, tgt: null, tell: false, thr: d.thr || thrArg(to), noAudio: false,
+    cid: d.cid || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)),
+    mx: { ...(d.reply ? { reply_to: d.reply.mid } : {}), ...(d.fwd ? { forward: d.fwd.mid } : {}) } };
+  if (voices.length && window.VOICE && window.VOICE.outPut) window.VOICE.outPut(snap, dk);
+  d.text = ''; d.files = []; d.voices = []; d.cid = null; d.thr = null; d.tgt = null; d.reply = null; d.fwd = null;
+  hint('Голосовое отправится в чат «' + (c ? chatName(c) : to) + '», как распознается');
+  await deliver(snap);
+}
+window.sendAway = sendAway;
+
 async function deliver(snap) {
   const vs = snap.voices || [];
   let { text, files } = snap;
   CH.sending = true; $('csend').disabled = true;
   const tmp = { mid: 'tmp-' + Date.now(), dir: 'me', text: text || (vs.length ? '🎙 Голосовое' : snap.mx && snap.mx.forward ? '↪ Пересланное письмо' : '(файл)'), at: Date.now() / 1000, delivered: false, files };
   const el = bubble(tmp); el.classList.add('pending'); el.querySelector('.meta').innerHTML = '<span class="spin sm" aria-hidden="true"></span> ' + (vs.some((v) => v.state !== 'ok') ? 'распознаю голосовое' : 'отправляю');
-  const box = $('msgs'); const te = box.querySelector('.thread-empty'); if (te) te.remove();
-  box.appendChild(el); box.scrollTop = box.scrollHeight;
   const here = () => CH.sel === snap.to && (CH.as || null) === (snap.as || null);
+  const box = $('msgs');
+  if (here()) { const te = box.querySelector('.thread-empty'); if (te) te.remove(); box.appendChild(el); box.scrollTop = box.scrollHeight; }   // письмо в другой чат (sendAway) — без пузыря здесь
   try {
     if (vs.length) {     // письмо из частей: ждёт распознавания каждого голосового, звук — файлом письма
       CH.sending = false; $('csend').disabled = false;      // пока распознаётся, поле свободно для следующего письма
@@ -1001,6 +1036,7 @@ async function deliver(snap) {
     if (box.querySelector(`.bub:not(.pending)[data-mid="${CSS.escape(r.mid)}"]`)) el.remove();   // опрос успел раньше
     if (here()) await pullThread(false);
   } catch (err) {
+    if (!el.isConnected) hint('Не отправилось в чат «' + (CH.list.find((c) => c.id === snap.to) ? chatName(CH.list.find((c) => c.id === snap.to)) : snap.to) + '»: ' + err.message);
     el.classList.add('failed'); el.querySelector('.meta').innerHTML = `<span class="fail">не отправлено: ${esc(err.message)}</span> <button class="retry" type="button">Повторить</button>`;
     el.querySelector('.retry').onclick = () => { if (CH.sending || !here()) return; el.remove();
       if (vs.length && window.VOICE && window.VOICE.redo) window.VOICE.redo(vs); deliver(snap); };

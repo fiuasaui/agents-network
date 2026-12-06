@@ -197,13 +197,15 @@ KNOWN = EVENT_KINDS | {
     "atis-latch", "isolation-latch", "artifact-autoreact-ledger", "artifact-comment-monitor", "cost-state", "file-history-delta",
     "file-history-snapshot", "frame-link", "last-prompt", "mode", "permission-mode", "queue-operation", "session-owner",
     "tools-used", "summary", "system:turn_duration", "system:stop_hook_summary", "system:away_summary",
+    "api-request-route", "data-flow-records", "data-flow-incomplete", "derived-from",      # служебные записи Claude Code 2.1.337
     *("attachment:" + x for x in (
         "agent_listing_delta", "auto_mode", "command_permissions", "credential_org", "critical_system_reminder", "date",
         "deferred_tools_delta", "deferred_tools_record", "edited_text_file", "environment", "file", "hook_success",
         "instructions", "invoked_skills", "mcp_instructions_delta", "model", "nested_memory", "prompt_snapshot",
         "queued_command", "read_truncation_notice", "rebuilt_system", "remote_session_change", "session_context",
         "session_cron_carry", "silent_turn_reminder", "skill_listing", "task_reminder", "task_status", "thinking_drop",
-        "thinking_stripped", "total_tokens_reminder", "edited_image_file", "todo_reminder", "plan_mode"))}
+        "thinking_stripped", "total_tokens_reminder", "edited_image_file", "todo_reminder", "plan_mode",
+        "tool_hosts_notice", "auto_mode_exit", "cowork_memory_context"))}
 KNOWN_BLOCKS = {"user:text", "user:tool_result", "user:image", "user:document", "assistant:text", "assistant:thinking",
                 "assistant:tool_use", "assistant:redacted_thinking", "assistant:fallback"}
 HOOK_NOISE = ("Номер этого сообщения", "Сводка правил")
