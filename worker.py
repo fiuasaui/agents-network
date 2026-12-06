@@ -153,6 +153,17 @@ def version_init():
         UPD["code"] = "off"
 
 
+def self_restart():
+    """Перезапуск тем же интерпретатором с теми же аргументами. На Windows os.execv не кавычит аргументы: путь
+    «D:\\Python 314\\python.exe» резался по пробелу и запускался не тот файл (06.12, воркер claude-oauth) — там новый
+    процесс поднимаем списком через subprocess (он кавычит сам) и выходим; порт новый процесс займёт с повтором."""
+    argv = [sys.executable, str(HERE / "worker.py"), *sys.argv[1:]]
+    if os.name != "nt":
+        os.execv(sys.executable, argv)
+    subprocess.Popen(argv, close_fds=True)
+    os._exit(0)
+
+
 def upd_note(code, text):
     if UPD["state"] != text:
         log("обновление:", text)
@@ -174,7 +185,7 @@ def update_once():
     new, cur = git("rev-parse", "FETCH_HEAD^{tree}"), git("rev-parse", "HEAD^{tree}")
     if cur and cur != UPD["wv"] and cur == new:     # соседний воркер той же папки уже обновил код — перезапуститься
         log("обновление:", UPD["wv"][:10], "→", cur[:10], "(код обновлён соседом) — перезапуск")
-        os.execv(sys.executable, [sys.executable, str(HERE / "worker.py"), *sys.argv[1:]])
+        self_restart()
     if not new or new == cur:
         UPD["hint"] = None
         return upd_note("ok", "версия актуальна")
@@ -191,7 +202,7 @@ def update_once():
     if git("merge", "-q", "--ff-only", "FETCH_HEAD") is None:
         return upd_note("merge", "git merge --ff-only не прошёл — обнови вручную")
     log("обновление:", cur[:10], "→", new[:10], "— перезапуск")
-    os.execv(sys.executable, [sys.executable, str(HERE / "worker.py"), *sys.argv[1:]])
+    self_restart()
 
 
 def updater():
@@ -754,7 +765,7 @@ def find_session(s, agents):
         # папка сокетов меняется между версиями и запусками Claude Code (/tmp/cc-socks → $XDG_RUNTIME_DIR/cc-socks): сокет
         # перезапущенной сессии ищем во всех известных, иначе воркер перезапускает живую сессию по кругу и письмо не доходит
         dirs = [os.path.dirname(sock)] if sock else []
-        dirs += [os.path.join(d, "cc-socks") for d in (os.environ.get("XDG_RUNTIME_DIR"), f"/run/user/{os.getuid()}", "/tmp") if d]
+        dirs += [os.path.join(d, "cc-socks") for d in (os.environ.get("XDG_RUNTIME_DIR"), f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else None, "/tmp") if d]
         for d in dict.fromkeys(dirs):
             cand = os.path.join(d, f"{a['pid']}.sock")
             if os.path.exists(cand):
@@ -947,7 +958,8 @@ def ensure_ghost(session=None):
         return
     card = next((x for x in list_agents() if x.get("sessionId") == session), None) if session else None
     cwd = (card or {}).get("cwd") or None
-    cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve().parent / 'ghost.py'))} --port {CFG['port']} --home {shlex.quote(str(HOME))}"
+    q = shlex.quote if os.name != "nt" else (lambda x: subprocess.list2cmdline([x]))     # на Windows кавычки cmd, а не sh
+    cmd = f"{q(sys.executable)} {q(str(Path(__file__).resolve().parent / 'ghost.py'))} --port {CFG['port']} --home {q(str(HOME))}"
     try:
         r = subprocess.run([cl, "--bg", "--name", "agentnet", "--exec", cmd], capture_output=True, text=True, timeout=60,
                            cwd=cwd if cwd and os.path.isdir(cwd) else None)
@@ -2646,4 +2658,12 @@ if __name__ == "__main__":
           else f"http://127.0.0.1:{a.port}/") + f" · общая сеть {a.relay} — "
           + ("подключена" if NET["connected"] else "не подключена (только эта машина)")
           + (f" · это локальная сеть, кабинет {CFG['relay']}/me" if a.localnet else ""), flush=True)
-    ThreadingHTTPServer(("127.0.0.1", a.port), handler()).serve_forever()
+    for i in range(30):     # после перезапуска на Windows прежний процесс ещё может держать порт секунду-другую
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", a.port), handler())
+            break
+        except OSError:
+            if i == 29:
+                raise
+            time.sleep(1)
+    srv.serve_forever()
