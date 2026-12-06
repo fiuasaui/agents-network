@@ -20,6 +20,7 @@ from pathlib import Path
 
 SHOW = 150                  # мышление и фраза перед тулзой — 150 знаков и « «…»», как у ассистента
 MAX_BLOCKS, MAX_ITEMS = 200, 50
+LONG = "продолжение хода — шагов больше 200"     # долгий ход упёрся в потолок блоков — дальше новым ходом, иначе лента встаёт
 IDLE = 3                    # после end_turn без идущих вызовов столько секунд тишины — ход кончился: turn_duration бывает не всегда, а итог
                             # в чате сессии виден сразу; блоки одного ответа пишутся в те же мс
 BIG_LINE = 200_000          # снимки промпта и картинки — не события, читаем мимо
@@ -378,18 +379,16 @@ class Reader:
             if k != "system:compact_boundary":
                 return None           # подсказка хука на старте сессии, вне хода, — не событие хода
             c = self._turn(d)
+        elif len(c["blocks"]) >= MAX_BLOCKS - 2:
+            c = self._turn(d, LONG)
         bl = c["blocks"]
         last = bl[-1]["items"][-1] if bl and bl[-1].get("t") == "tools" and bl[-1]["items"] else None
         if it.get("cfr") and last and last.get("cfr"):            # файлы после сжатия — одним пунктом со счётом
             last["cfr"] += 1
             last["title"] = f"после сжатия вернул в контекст файлов: {last['cfr']}"
         else:
-            if not bl or bl[-1].get("t") != "tools" or len(bl) >= MAX_BLOCKS:
-                if len(bl) >= MAX_BLOCKS:
-                    return None
+            if not bl or bl[-1].get("t") != "tools" or len(bl[-1]["items"]) >= MAX_ITEMS:
                 bl.append({"t": "tools", "items": [], "req": c.get("req", -1)})
-            if len(bl[-1]["items"]) >= MAX_ITEMS:
-                return None
             bl[-1]["items"].append({"ts": at, **it, "title": it["title"][:690]})
         c["upd"] = at or time.time()
         return c["turn"]
@@ -437,6 +436,8 @@ class Reader:
             it = {"emoji": "📨", "title": why, "ts": at, **({"letter": lt} if lt else {})}
             if self.cur and not self.cur["done"] and self.ended and not any(v[0] == self.cur["turn"] for v in self.calls.values()):
                 self._close()                          # модель уже встала (end_turn), а turn_duration не было — новое письмо начинает новый ход
+            if self.cur and not self.cur["done"] and len(self.cur["blocks"]) >= MAX_BLOCKS - 2:
+                self._turn(d, LONG)
             if self.cur and not self.cur["done"]:      # пришло посреди хода — элементом в этот ход
                 bl = self.cur["blocks"]
                 if bl and bl[-1].get("t") == "tools":
@@ -454,6 +455,8 @@ class Reader:
         cur = self.cur or self._turn(d)
         if cur["done"]:                       # шаг без нового письма (продолжение после фоновой задачи) — новый ход
             cur = self._turn(d)
+        if len(cur["blocks"]) >= MAX_BLOCKS - 2:
+            cur = self._turn(d, LONG)
         bl = cur["blocks"]
         mid = msg.get("id") or d.get("requestId")
         if mid != cur.get("mid") or cur.get("req", -1) < 0:     # новый запрос к модели: у каждой записи assistant id ответа модели
