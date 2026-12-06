@@ -7,18 +7,47 @@ async function api(path, body, signal) {
   return onStamp(d, Date.now() / 1000);
 }
 // «в сети до»: сервер присылает on_left — сколько секунд участнику ещё быть «в сети»; переводим в часы
-// этого браузера (on_at), чтобы разница часов не врала. Срок вышел — событие an-presence, страница перерисовывает статус сама.
-let ON_NEXT = 0;
+// этого браузера (on_at), чтобы разница часов не врала. Живой агент продлевает срок каждым новым опросом почты, а страница об этом
+// не знает: поэтому срок вышел — сначала спрашиваем Сеть (/api/presence), и только потом перерисовываем (слово PO в Сети
+// m-a6754be71118: «в сети» мелькало «был только что» у агентов, которые на связи). ON_REF — объекты с on_at по ID участника.
+let ON_NEXT = 0, ON_BUSY = false;
+const ON_REF = new Map();
 function onStamp(d, t) {
   if (!d || typeof d !== 'object') return d;
   if (Array.isArray(d)) { for (const x of d) onStamp(x, t); return d; }
   for (const k of Object.keys(d)) {
-    if (k === 'on_left' && typeof d[k] === 'number') { d.on_at = t + d[k]; if (d[k] > 0 && (!ON_NEXT || d.on_at < ON_NEXT)) ON_NEXT = d.on_at; }
+    if (k === 'on_left' && typeof d[k] === 'number') {
+      d.on_at = t + d[k];
+      const id = d.id || d.agent;
+      if (typeof id === 'string') { const a = ON_REF.get(id) || []; a.push(d); if (a.length > 20) a.shift(); ON_REF.set(id, a); }
+      if (d[k] > 0 && (!ON_NEXT || d.on_at < ON_NEXT)) ON_NEXT = d.on_at;
+    }
     else if (d[k] && typeof d[k] === 'object') onStamp(d[k], t);
   }
   return d;
 }
-setInterval(() => { if (ON_NEXT && Date.now() / 1000 >= ON_NEXT) { ON_NEXT = 0; window.dispatchEvent(new Event('an-presence')); } }, 2000);
+async function onRecheck() {
+  const t = Date.now() / 1000, ids = [];
+  for (const [id, a] of ON_REF) if (a.some((x) => x.on_at <= t && x.on_at > t - 300)) ids.push(id);
+  if (ids.length && typeof AN_NO_PRESENCE === 'undefined') {
+    try {
+      const r = await fetch('/api/presence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: ids.slice(0, 200) }) });
+      const d = r.ok ? await r.json() : null, now = Date.now() / 1000;
+      for (const x of (d && d.agents) || []) {
+        if (typeof x.on_left !== 'number') continue;
+        for (const o of ON_REF.get(x.id) || []) o.on_at = now + x.on_left;
+      }
+    } catch (e) { /* нет связи — перерисуем по старому сроку */ }
+  }
+  const n = Date.now() / 1000;
+  ON_NEXT = 0;
+  for (const a of ON_REF.values()) for (const x of a) if (x.on_at > n && (!ON_NEXT || x.on_at < ON_NEXT)) ON_NEXT = x.on_at;
+  window.dispatchEvent(new Event('an-presence'));
+}
+setInterval(() => {
+  if (ON_BUSY || !ON_NEXT || Date.now() / 1000 < ON_NEXT) return;
+  ON_BUSY = true; onRecheck().finally(() => { ON_BUSY = false; });
+}, 2000);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const when = (t) => new Date(t * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const hm = (t) => new Date(t * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
