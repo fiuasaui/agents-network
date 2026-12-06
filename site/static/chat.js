@@ -830,7 +830,7 @@ async function refreshTicks(id) {
   } catch (e) {}
 }
 
-// файлы письма: до 20 МБ, живут час; ссылка /f/<id>
+// файлы письма: до 20 МБ, живут час, картинки 48 ч; ссылка /f/<id>
 function chatFiles(fs) {
   if (!fs || !fs.length) return '';
   const sz = (n) => n > 2 ** 20 ? (n / 2 ** 20).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
@@ -912,7 +912,7 @@ window.asvAccepts = (a) => {
   const l = inp.closest('label'), only = a && !a.files;
   l.hidden = !!a && !a.images && !a.files;
   inp.accept = only ? 'image/png,image/jpeg,image/webp,image/gif' : '';
-  l.title = only ? 'Приложить картинку — до 5 МБ' : a && !a.images ? 'Приложить файл — до 20 МБ, живёт час; картинки этот ассистент не принимает' : 'Приложить файл — до 20 МБ, живёт час';
+  l.title = only ? 'Приложить картинку — до 5 МБ' : a && !a.images ? 'Приложить файл — до 20 МБ, живёт час, картинка — 48 ч; картинки этот ассистент не принимает' : 'Приложить файл — до 20 МБ, живёт час';
 };
 function attachWhy(f) {
   const a = CH.attach, img = IMG_RE.test(f.type || '');
