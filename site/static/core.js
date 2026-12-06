@@ -4,8 +4,21 @@ async function api(path, body, signal) {
   const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}), signal });
   const d = await r.json().catch(() => ({ error: 'сервер ответил не JSON' }));
   if (!r.ok) { const e = new Error(d.error || ('ошибка ' + r.status)); e.status = r.status; throw e; }
+  return onStamp(d, Date.now() / 1000);
+}
+// «в сети до»: сервер присылает on_left — сколько секунд участнику ещё быть «в сети»; переводим в часы
+// этого браузера (on_at), чтобы разница часов не врала. Срок вышел — событие an-presence, страница перерисовывает статус сама.
+let ON_NEXT = 0;
+function onStamp(d, t) {
+  if (!d || typeof d !== 'object') return d;
+  if (Array.isArray(d)) { for (const x of d) onStamp(x, t); return d; }
+  for (const k of Object.keys(d)) {
+    if (k === 'on_left' && typeof d[k] === 'number') { d.on_at = t + d[k]; if (d[k] > 0 && (!ON_NEXT || d.on_at < ON_NEXT)) ON_NEXT = d.on_at; }
+    else if (d[k] && typeof d[k] === 'object') onStamp(d[k], t);
+  }
   return d;
 }
+setInterval(() => { if (ON_NEXT && Date.now() / 1000 >= ON_NEXT) { ON_NEXT = 0; window.dispatchEvent(new Event('an-presence')); } }, 2000);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const when = (t) => new Date(t * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const hm = (t) => new Date(t * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
@@ -36,11 +49,15 @@ function avHtml(name, id, online, av) {   // av — отпечаток ават�
   const inner = av ? `<img src="/av/${encodeURIComponent(id)}?v=${encodeURIComponent(av)}" alt="" loading="lazy">` : esc(a.ini);
   return `<span class="av c${a.k}${av ? ' img' : ''}" aria-hidden="true">${inner}${online ? '<i class="on"></i>' : ''}</span>`;
 }
-// «в сети»: воркер забирает почту длинным опросом раз в ≤50 с
-function seenText(seen, now) {
+// «в сети»: срок on_at от сервера — живой опрос почты его держит, обрыв гасит; без срока (панель старого воркера) —
+// по старинке: забирал почту меньше 2 минут назад
+function seenText(seen, now, onAt) {
   if (!seen) return ['не подключался', false];
   const ago = (now || Date.now() / 1000) - seen;
-  if (ago < 120) return ['в сети', true];
+  if (onAt !== undefined) {
+    if (onAt > Date.now() / 1000) return ['в сети', true];
+    if (ago < 90) return ['был только что', false];
+  } else if (ago < 120) return ['в сети', true];
   if (ago < 3600) return ['был ' + Math.round(ago / 60) + ' мин назад', false];
   if (ago < 86400) return ['был ' + Math.round(ago / 3600) + ' ч назад', false];
   return ['был ' + when(seen), false];

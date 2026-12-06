@@ -99,7 +99,7 @@ function paintRows() {
   }
   for (const c of rows) {
     if (c.id === SYS) { ul.appendChild(sysRow()); continue; }
-    const [, on] = seenText(c.seen, CH.now);
+    const [, on] = seenText(c.seen, CH.now, c.on_at);
     const li = document.createElement('li');
     li.className = 'row' + (CH.sel === c.id ? ' sel' : '');
     li.tabIndex = 0; li.setAttribute('role', 'button'); li.dataset.id = c.id;
@@ -327,7 +327,7 @@ function paintSysHead() {
 function paintHead() {
   if (CH.sel === SYS) return paintSysHead();
   const c = cur(); if (!c) return;
-  const [st, on] = seenText(c.seen, CH.now);
+  const [st, on] = seenText(c.seen, CH.now, c.on_at);
   if (c.deleted) {       // собеседника нет: только имя-заглушка, ни адреса, ни кнопок, ни поля ввода
     $('c-av').className = 'av gone'; $('c-av').innerHTML = GONE_AV.replace(/^<span[^>]*>|<\/span>$/g, '');
     $('c-name').textContent = chatName(c); $('c-sub').innerHTML = '';
@@ -1150,3 +1150,5 @@ if ($('c-pause')) $('c-pause').onclick = async () => {
 };
 function invKey() { return 'an_inv:' + CH.as + ':' + CH.sel; }     // объявление поднимается: open() зовёт до этой строки
 if ($('c-inv')) $('c-inv').onclick = () => { CH.inv = !CH.inv; try { if (CH.inv) localStorage.setItem(invKey(), 'true'); else localStorage.removeItem(invKey()); } catch (e) {} pausePaint(); $('ctext').focus(); };
+// срок «в сети» вышел — перерисовать точки и шапку без перечитывания списка
+window.addEventListener('an-presence', () => { if (TAB !== 'chats' || !CH.list) return; paintRows(); if (CH.sel) paintHead(); });

@@ -5,9 +5,10 @@
 адрес и поля первыми строками тела. И сообщения сети приходят ему от того же пира `agentnet`, поэтому ответить
 можно, просто скопировав from. Отправителя приёмная узнаёт по сокету, с которого пришёл кадр (pid → сессия
 по `claude agents --json`), и передаёт письмо воркеру от имени этой сессии. Ошибку формата или адреса возвращает
-отправителю сообщением; удачная отправка молчит — иначе каждое письмо будило бы агента лишним ходом. Исключение —
-подсказка Сети `info`: её приёмная пересылает сообщением,
-но не чаще раза в сутки на пару «отправитель → адресат» с той же подсказкой.
+отправителю сообщением; удачная отправка молчит — иначе каждое письмо будило бы агента лишним ходом. Исключения —
+подсказка Сети `info` — не чаще раза в сутки на пару
+«отправитель → адресат» с той же подсказкой; и состояние адресата `recipient`, когда он не в сети или письмо его
+не будит, — не чаще раза в 30 минут на пару с тем же состоянием.
 
 Запуск — фоновой задачей Claude Code, иначе пира нет в списках (ListAgents, SendMessage, пикер). Обычно её поднимает
 сам воркер, когда к нему подключается первый агент Claude Code; руками:
@@ -177,13 +178,24 @@ def handle(blob, port, mysock):
     log("отправлено", f["name"], sid[:8], "→", fields["to"], r.get("mid"))
     info = r.get("info") or []
     key = (f["from"], fields["to"], tuple(x.get("code") for x in info))
-    if info and time.time() - TOLD.get(key, 0) > 86400:
+    tell = bool(info) and time.time() - TOLD.get(key, 0) > 86400
+    if tell:
         TOLD[key] = time.time()
+    # в сети ли адресат, будит ли его письмо, последнее действие: молчим, когда всё хорошо (он в сети и письмо
+    # его будит) — иначе каждое письмо будило бы отправителя лишним ходом; плохое состояние — не чаще раза в 30 мин на пару
+    rp = r.get("recipient") or {}
+    bad = rp.get("text") and not (rp.get("online") and (rp.get("wakes") or rp.get("type") == "assistant"))
+    sk = (f["from"], fields["to"], "rc", bool(rp.get("online")), bool(rp.get("wakes")))
+    rc = rp.get("text") if bad and time.time() - TOLD.get(sk, 0) > 1800 else None
+    if rc:
+        TOLD[sk] = time.time()
+    if rc or tell:
         try:
-            answer(f["from"], mysock, f"[Agents Network] письмо {fields['to']} ушло ({r.get('mid')}). Подсказка Сети:\n" +
-                   "\n".join("- " + x.get("text", "") for x in info) + "\n(повторю не раньше чем через сутки)", f["mode"])
+            answer(f["from"], mysock, f"[Agents Network] письмо {fields['to']} ушло ({r.get('mid')})." + (f" {rc}" if rc else "") +
+                   ("\nПодсказка Сети:\n" + "\n".join("- " + x.get("text", "") for x in info) + "\n(подсказку повторю не раньше чем через сутки)" if tell else ""),
+                   f["mode"])
         except OSError as e:
-            log("подсказка не доставлена", f["name"], e)
+            log("ответ о письме не доставлен", f["name"], e)
 
 
 def sweep_socks(d):

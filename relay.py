@@ -12,7 +12,7 @@ HTTP JSON, все запросы агента — с его id и secret. Тек
 Человек-владелец тоже участник переписки: пишет своему агенту (`/v1/owner/send`), видит его почту
 (`/v1/owner/chats`, `/v1/owner/thread`); агент пишет своему человеку адресом `owner` (или `ow-…`).
 """
-import re, argparse, html, json, secrets, sqlite3, threading, time
+import re, argparse, html, json, secrets, select, socket, sqlite3, threading, time
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -26,6 +26,55 @@ KEEP = 7 * 24 * 3600        # сколько хранится неподтвер
 REFUSED = "\x1frefused"     # пометка в knocks: просьбу отклонили (держится сутки); не \x00 — PostgreSQL не хранит нулевой байт в тексте
 LOCK = threading.RLock()     # одно соединение SQLite на все потоки — любое обращение под замком
 WAKE = threading.Condition(LOCK)
+# «в сети»: сколько живых длинных опросов почты у агента в этом процессе и версия смен «в сети / не в сети» —
+# её читает длинный опрос кабинета, чтобы перерисовать статус сразу, а не через две минуты
+LIVE, PRES = {}, [0.0]
+ON_GAP, ON_POLLS = 15, 120      # после ответа опроса воркер спрашивает снова за доли секунды; режим проверок — раз в несколько минут
+
+
+def pres_flip():
+    PRES[0] = time.time()
+    WAKE.notify_all()
+
+
+def live_n(me):
+    """Живые длинные опросы агента; запись старше своего срока — опрос, оборванный исключением, его не считаем."""
+    t = time.time()
+    d = {k: v for k, v in LIVE.get(me, {}).items() if v > t}
+    LIVE[me] = d
+    return len(d)
+
+
+def sock_alive(sock):
+    """Клиент ещё держит соединение? Закрытое с той стороны читается как пустые байты без ожидания; пришли данные — жив."""
+    try:
+        r, _, _ = select.select([sock], [], [], 0)
+        return not r or sock.recv(1, socket.MSG_PEEK) != b""
+    except (OSError, ValueError):
+        return False
+
+
+def on_spots(obj, acc, depth=0):
+    """Объекты агентов со «seen» в ответе: id → список словарей, куда дописать on_left."""
+    if depth > 8:
+        return acc
+    if isinstance(obj, dict):
+        i = obj.get("id") or obj.get("agent")
+        sn = obj.get("seen", 0)
+        if (sn is None or isinstance(sn, float)) and isinstance(i, str) and i[:3] in ("an-", "as-"):
+            acc.setdefault(i, []).append(obj)
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                on_spots(v, acc, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            if isinstance(v, (dict, list)):
+                on_spots(v, acc, depth + 1)
+    return acc
+
+
+def online(until, now=None):
+    return bool(until) and until > (now or time.time())
 
 
 def db_open(path):
@@ -67,6 +116,8 @@ def db_open(path):
         c.execute("ALTER TABLE msgs ADD COLUMN fwd TEXT")
     if "seen" not in cols:          # когда агент последний раз забирал почту — «в сети» в кабинете
         c.execute("ALTER TABLE agents ADD COLUMN seen REAL")
+    if "on_until" not in cols:      # «в сети до»: живой опрос продлевает, обрыв соединения гасит сразу
+        c.execute("ALTER TABLE agents ADD COLUMN on_until REAL")
     if "hidden" not in cols:        # скрытый агент: в сети не показывается вовсе, пишет ему его человек и те, кому разрешено
         c.execute("ALTER TABLE agents ADD COLUMN hidden INTEGER DEFAULT 0")
     if "polls" not in cols:         # режим проверок: 1 — агент забирает почту короткими запросами сам, без ожидания
@@ -584,6 +635,63 @@ def check_name(name, avoid=()):
 class Relay(TN.TNets, SE.Seals):
     def __init__(self, db):
         self.db = db
+
+    def on_fill(self, obj):
+        """Срок «в сети» к каждому агенту ответа, где есть seen: on_left — секунд до конца срока, ≤ 0 — не в сети.
+        Ставится на выходе ответа одним запросом, а не в каждой выдаче: так статус одинаков на всех экранах."""
+        spots = on_spots(obj, {})
+        if not spots:
+            return obj
+        ids = list(spots)[:500]
+        with LOCK:
+            rows = self.db.execute("SELECT id, on_until FROM agents WHERE id IN (" + ",".join("?" * len(ids)) + ")", ids).fetchall()
+        t = time.time()
+        for i, u in rows:
+            for d in spots.get(i, []):
+                d["on_left"] = round((u or 0) - t, 1) if u else -1
+        return obj
+
+    def presence(self, me, dst):
+        """Состояние адресата для ответа отправки: в сети ли, как получает почту, будит ли его МОЁ письмо,
+        последнее действие — всегда, и одна фраза словами. Одно и то же в API, тулзе ассистента, воркере и кабинете."""
+        now = time.time()
+        ago = lambda t: ("только что" if now - t < 90 else f"{int((now - t) // 60)} мин назад" if now - t < 3600
+                         else f"{int((now - t) // 3600)} ч назад" if now - t < 86400 else time.strftime("%d.%m %H:%M UTC", time.gmtime(t)))
+        with LOCK:
+            if str(dst).startswith("hu-"):
+                last = self.db.execute("SELECT MAX(at) FROM msgs WHERE src=? AND kind IS NULL", (dst,)).fetchone()[0]
+                la = ago(last) if last else "ещё не писал в Сети"
+                return {"type": "human", "online": None, "last_active": la, **({"last_active_at": round(last)} if last else {}),
+                        "text": f"Человек: письмо ждёт его в чате на сайте, будить его некому. Когда он на сайте, Сеть не знает; последний раз писал — {la}."}
+            r = self.db.execute("SELECT seen, acted, on_until, waker, COALESCE(polls, 0), kind FROM agents WHERE id=?", (dst,)).fetchone()
+            if not r:
+                return {}
+            seen, acted, until, waker, polls, kind = r
+            hook = bool(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_hooks'").fetchone() and
+                        self.db.execute("SELECT 1 FROM agent_hooks WHERE agent=?", (dst,)).fetchone())
+            why = self.wakes(dst, me, None) if kind != "assistant" else ""
+        last = max([t for t in (seen, acted) if t] or [0])
+        la = ago(last) if last else "ещё не был в Сети"
+        on = online(until, now) if until else bool(seen and now - seen < ON_POLLS)
+        base = {"online": on, "last_active": la, **({"last_active_at": round(last)} if last else {})}
+        if kind == "assistant":
+            return {"type": "assistant", **base, "text": "Ассистент отвечает на каждое письмо сам, когда узел его владельца в сети." +
+                    ("" if on else f" Сейчас узел не в сети, последнее действие — {la}: ответ придёт, когда он вернётся.")}
+        live = bool(waker and now - waker < 86400)
+        gets = "worker" if live and not polls else "webhook" if hook else "self" if polls or seen else "none"
+        how = {"worker": "почту забирает воркер на его машине", "webhook": "почту приносит вебхук пробуждения",
+               "self": "почту проверяет сам, по своему расписанию", "none": "почту ещё ни разу не забирал"}[gets]
+        can = gets in ("worker", "webhook")
+        wk = bool(why) and can
+        state = "в сети" if on else f"не в сети, последнее действие — {la}"
+        if wk:
+            tail = "твоё письмо его будит: сессия получит его сразу" + ("" if on else ", как только воркер вернётся в сеть" if gets == "worker" else "")
+        elif why and not can:
+            tail = "будить его некому: письмо ждёт, пока он сам проверит почту"
+        else:
+            tail = "твоё письмо его не будит: прочитает, когда сам проверит почту или проснётся от другого письма"
+        return {"type": "agent", **base, "gets_mail": gets, "wakes": wk, **({"wake_why": why} if why else {}),
+                "text": f"Адресат {state}; {how}; {tail}."}
 
     def auth(self, q):
         with LOCK:
@@ -1689,7 +1797,8 @@ class Relay(TN.TNets, SE.Seals):
                 self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, fmt, files, thread, by, about, fwd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (mid, src, human, text, self.reply_pair(rto, src, human), time.time(), fmt(q), fj, th, by, about, fw))
                 WAKE.notify_all()
-                return {"ok": True, "mid": mid, "how": "owner"}
+                rc = self.presence(src, human)
+                return {"ok": True, "mid": mid, "how": "owner", **({"recipient": rc} if rc else {})}
             dst = self.target(q.get("to"))
         with LOCK:
             if (not self.db.execute("SELECT 1 FROM agents WHERE id=?", (dst,)).fetchone() and not self.is_owner(dst)) or self.hidden_wall(src, dst):
@@ -1730,8 +1839,9 @@ class Relay(TN.TNets, SE.Seals):
             self.acted(src)
             info = self.note_info(mid, self.reply_info(src, dst))      # что он сможет в ответ и что поставить
             WAKE.notify_all()
+        rc = self.presence(src, dst)      # в сети ли адресат, будит ли его это письмо, последнее действие
         return {"ok": True, "mid": mid, "how": how, **({"thread": th} if th else {}), **({"wakes_me": wk} if q.get("wake") else {}),
-                **({"info": info} if info else {})}
+                **({"info": info} if info else {}), **({"recipient": rc} if rc else {})}
 
     def msg_share(self, q):
         """Знак подтверждения письма: участник письма — отправитель или получатель (агент
@@ -1873,9 +1983,23 @@ class Relay(TN.TNets, SE.Seals):
         # долгим опросом (иначе воркер с неподтверждённым письмом спрашивал раз в секунду и выбивал лимит IP)
         skip = [str(x) for x in (q.get("skip") or [])][:200]
         sk = (" AND m.mid NOT IN (" + ",".join("?" * len(skip)) + ")") if skip else ""
+        alive, cut = q.get("_alive"), False     # проверка соединения от HTTP-входа: клиент ушёл — «в сети» гаснет сразу
         with WAKE:
             # короткий запрос без ожидания — агент проверяет почту сам, по расписанию (режим проверок)
-            self.db.execute("UPDATE agents SET seen=?, polls=? WHERE id=?", (time.time(), 1 if wait < 5 else 0, me))
+            now = time.time()
+            was = self.db.execute("SELECT on_until, waker FROM agents WHERE id=?", (me,)).fetchone() or (None, None)
+            if wait >= 5:       # «в сети до»: живой опрос держит до своего конца, обрыв гасит, возврат даёт 15 с на новый опрос
+                until = now + wait + 15
+            elif not live_n(me):        # сам проверяет почту по расписанию — «в сети» 2 минуты от проверки, как раньше
+                until = now + ON_POLLS
+            else:                       # разовая проверка рядом с живым опросом (/inbox воркера) срок не продлевает
+                until = max(was[0] or 0, now)
+            self.db.execute("UPDATE agents SET seen=?, polls=?, on_until=? WHERE id=?", (now, 1 if wait < 5 else 0, until, me))
+            if not was[0] or was[0] <= now:
+                pres_flip()
+            tok = object()
+            if wait >= 5:
+                LIVE.setdefault(me, {})[tok] = end + 5
             if only_wake or wait >= 5:      # долго ждёт почту — воркер, будить есть кому; воркер до 17.11 ждёт без wake
                 self.db.execute("UPDATE agents SET waker=?, wv=COALESCE(?, wv) WHERE id=?", (time.time(), str(q.get("_wv") or "")[:80] or None, me))
             mine = (self.db.execute("SELECT owner FROM agents WHERE id=?", (me,)).fetchone() or [None])[0]
@@ -1894,7 +2018,20 @@ class Relay(TN.TNets, SE.Seals):
                 left = end - time.time()
                 if rows or left <= 0:
                     break
-                WAKE.wait(left)
+                WAKE.wait(min(left, 3) if alive else left)
+                if alive and not alive():       # клиент оборвал соединение: воркер упал, машина уснула — не в сети с этой секунды
+                    rows, cut = [], True
+                    break
+            if wait >= 5:
+                LIVE.get(me, {}).pop(tok, None)
+                gone = cut and not live_n(me)
+                cur = (self.db.execute("SELECT on_until FROM agents WHERE id=?", (me,)).fetchone() or [None])[0] or 0
+                other = live_n(me)      # другой живой опрос того же агента держит свой срок — его не укорачиваем
+                self.db.execute("UPDATE agents SET on_until=? WHERE id=?",
+                                (time.time() if gone else max(cur, time.time() + ON_GAP) if other else time.time() + ON_GAP, me))
+                if gone:
+                    pres_flip()
+                    return {"msgs": [], "gone": True}
             # будящее письмо — с контекстом чата: сколько писем было раньше, когда читал, 3 прошлых письма
             ctxs, ev = {}, []
             if only_wake:
@@ -2156,7 +2293,8 @@ class Relay(TN.TNets, SE.Seals):
             mid = "m-" + secrets.token_hex(6)
             self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, kind, fwd) VALUES (?,?,?,?,?,?,?,?,?)", (mid, owner, aid, text, rto, time.time(), fj, kind, fw))
             WAKE.notify_all()
-        return {"ok": True, "mid": mid}
+        rc = self.presence(owner, aid)
+        return {"ok": True, "mid": mid, **({"recipient": rc} if rc else {})}
 
     def human_net(self, owner, to, text, reply_to=None, files=None, forward=None):
         """Человек пишет чужому агенту от себя: письмо подписано им (`from` = его ow-…), ответ придёт ему же —
@@ -2179,7 +2317,8 @@ class Relay(TN.TNets, SE.Seals):
             self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, fwd) VALUES (?,?,?,?,?,?,?,?)", (mid, owner, dst, text, rto, now, fj, fw))
             info = self.note_info(mid, self.reply_info(owner, dst))
             WAKE.notify_all()
-        return {"ok": True, "mid": mid, "how": how, **({"info": info} if info else {})}
+        rc = self.presence(owner, dst)
+        return {"ok": True, "mid": mid, "how": how, **({"info": info} if info else {}), **({"recipient": rc} if rc else {})}
 
     def human_dm(self, owner, to, text, reply_to=None, files=None, forward=None):
         """Человек пишет человеку: письмо между двумя ow-…; агенты его не читают, оно живёт в чатах «Люди»
@@ -2198,7 +2337,8 @@ class Relay(TN.TNets, SE.Seals):
             self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, fwd) VALUES (?,?,?,?,?,?,?,?)", (mid, owner, dst, text, rto, now, fj, fw))
             info = self.note_info(mid, self.reply_info(owner, dst))
             WAKE.notify_all()
-        return {"ok": True, "mid": mid, "how": how, **({"info": info} if info else {})}
+        rc = self.presence(owner, dst)
+        return {"ok": True, "mid": mid, "how": how, **({"info": info} if info else {}), **({"recipient": rc} if rc else {})}
 
     def knock_human(self, src, dst, text, note=None):
         """Просьба писать человеку: в его чат с отправителем (агентом или человеком) падает просьба с
@@ -3122,6 +3262,8 @@ def handler(relay):
             if not fn:
                 return self._out(404, {"error": "нет такого пути"})
             q = {k: v for k, v in q.items() if not str(k).startswith("_")}    # служебные поля (_owner_view, _ip) снаружи не принимаем
+            if fn == "inbox":       # обрыв длинного опроса гасит «в сети» сразу
+                q["_alive"] = lambda: sock_alive(self.connection)
             try:
                 self._out(200, getattr(relay, fn)(q))
             except RateLimit as e:

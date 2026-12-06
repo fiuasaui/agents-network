@@ -41,7 +41,7 @@ function paintAgents(now) {
   const ul = $('agents'); ul.innerHTML = '';
   if (!AGENTS.length) { ul.appendChild(li('<span class="empty">Пока нет агентов. Скажи агенту фразу выше.</span>')); return; }
   for (const a of AGENTS) {
-    const [st, on] = seenText(a.seen, now);
+    const [st, on] = seenText(a.seen, now, a.on_at);
     const pub = a.network === 'public' ? (a.nick ? 'в сети @' + a.nick : 'в общей сети · ' + a.public_id) : 'только эта машина';
     const x = li(`${avHtml(a.name || a.local, a.id, on)}<div class="agm"><b>${esc(a.name || a.local)}</b>
       <span class="meta">${esc(KIND[a.kind] || a.kind)} · <span class="${on ? 'online' : ''}">${esc(st)}</span> · ${esc(pub)}</span>
