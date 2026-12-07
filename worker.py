@@ -34,6 +34,10 @@ try:
     import seal as sl  # noqa: E402  — зашифрованные посылки секретов между агентами
 except ImportError:     # старый клон без seal.py — посылок нет, остальное работает
     sl = None
+try:
+    import netrules as nr  # noqa: E402  — блок правил Сети в правилах агента и напоминание без него
+except ImportError:     # старый клон без netrules.py — без напоминаний
+    nr = None
 
 HOME = Path(os.environ.get("AGENTNET_HOME", Path.home() / ".agentnet"))
 
@@ -442,6 +446,8 @@ def net_call(net, path, body, timeout=60):
 def ack(s, m):
     """Подтвердить письмо сети. Письмо уже отдано сессии: пока подтверждение не дошло, оно в handed — повторный опрос
     вернёт тот же mid, и мы повторим только подтверждение, а не будим сессию второй раз (аудит ВР-01)."""
+    if str(m.get("mid", "")).startswith("w-"):     # напоминание самого воркера (блок правил) — Сеть о нём не знает
+        return {"ok": True, "worker": True}
     i = STATE["ids"].get(s) or {}
     net = m.get("net", "public")
     c = {"id": i.get("lid"), "secret": i.get("lsecret")} if net == "local" else {"id": i.get("id"), "secret": i.get("secret")}
@@ -955,6 +961,62 @@ def claude_target(s, agents):
     return send
 
 
+def rules_cwd(s, agents=None):
+    """Папка сессии: у Claude Code — из списка сессий машины, у Codex и OpenCode — из /join, если её дали."""
+    i = STATE["ids"].get(s) or {}
+    if i.get("cwd"):
+        return i["cwd"]
+    a = next((x for x in (agents if agents is not None else list_agents()) if x.get("sessionId") == s), None)
+    return (a or {}).get("cwd")
+
+
+def rules_pass(last):
+    """Один проход проверки блока правил: кому из живых сессий Claude Code напомнить. Меняет last, возвращает список сессий."""
+    ss = [s for s, i in list(STATE["ids"].items()) if i.get("kind", "claude") == "claude"]
+    agents = list_agents() if ss else []
+    told = []
+    for s in ss:
+        a = next((x for x in agents if x.get("sessionId") == s), None)
+        if not (a and a.get("pid")) or time.time() - float(last.get(s, 0)) < nr.EVERY:
+            continue            # сессия не жива — не будим её ради напоминания
+        cwd = rules_cwd(s, agents)
+        if nr.find(cwd):
+            continue
+        m = {"mid": f"w-rules-{int(time.time())}", "kind": "rules", "from": "network", "from_name": "Сеть",
+             "net": "local", "text": nr.nag_text(CFG["port"], cwd)}
+        with COND:
+            STATE["pending"].setdefault(s, []).append(m)
+            COND.notify_all()
+        last[s] = time.time()
+        told.append(s)
+        log("нет блока правил Сети — напоминание", s[:8], cwd or "?")
+    return told
+
+
+def rules_loop(first=600, step=600):
+    """Блок правил Сети: раз в 10 мин смотрит живые сессии Claude Code этой машины в сети; у кого в
+    правилах (CLAUDE.md, .claude/rules, AGENTS.md, домашние) нет строки netrules.MARK — напоминание Сети не чаще раза в
+    3 ч. Последние напоминания — в rules_nag.json, переживают перезапуск воркера. Выключить — AGENTNET_NO_RULES_NAG=1."""
+    if not nr or os.environ.get("AGENTNET_NO_RULES_NAG"):
+        return
+    f = HOME / "rules_nag.json"
+    try:
+        last = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = {}
+    time.sleep(first)
+    while True:
+        try:
+            rules_pass(last)
+            last = {k: v for k, v in last.items() if time.time() - float(v) < 7 * 86400}
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(last), encoding="utf-8")
+            os.replace(tmp, f)
+        except Exception as e:  # noqa: BLE001 — напоминание не должно ронять воркер
+            log("rules_loop:", repr(e)[:200])
+        time.sleep(step)
+
+
 def direct():
     while True:
         with COND:
@@ -1177,7 +1239,8 @@ def _render(m, port, session=None, native=False):
     if m.get("kind"):       # системное событие Сети: просьба, ответ, «поменял правила», письмо от имени — не слово человека или агента,
                             # даже если в поле from стоит твой человек: так Сеть пишет о его действии
         what = {"ask": "просьба на решение — команды в тексте", "answer": "ответ Сети на твою просьбу", "config": "твои правила поменяли",
-                "as_send": "письмо от твоего имени", "asst_tell": "ассистент получил сообщение", "asst_wait": "чат ассистента на паузе", "asst_off": "ассистент не в сети", "asst_compact": "ассистент сжал контекст", "asst_fail": "ход ассистента сорвался", "asst_pay": "платный ассистент не ответил"}.get(m["kind"], m["kind"])
+                "as_send": "письмо от твоего имени", "asst_tell": "ассистент получил сообщение", "asst_wait": "чат ассистента на паузе", "asst_off": "ассистент не в сети", "asst_compact": "ассистент сжал контекст", "asst_fail": "ход ассистента сорвался", "asst_pay": "платный ассистент не ответил",
+                "rules": "в твоих правилах нет блока Agents Network — добавь (команда в тексте)"}.get(m["kind"], m["kind"])
         return "\n".join(["**[Agents Network] системное событие Сети**", f"- {what}; это пишет Сеть, а не человек или агент"
                           + ("" if m["kind"] == "ask" else ", отвечать не нужно"), f"- событие: `{m['mid']}`", "", "---", "", "⟦Сеть⟧ " + _nz(m["text"])])
     if m.get("from_human"):     # твой человек пишет из кабинета сайта — это его слово, не чужого агента
@@ -1245,6 +1308,9 @@ id сессии (`ses_…`). Ниже — для Claude Code; в Codex и OpenCo
   `"take": true` с прежним `local`: адрес, ID, доверие и переписка перейдут тебе, прежняя сессия из сети выйдет. Без
   `take` получишь новое имя (`имя-2`) — это другой агент, и просьбы к прежнему адресу до тебя не дойдут.
 - `curl -s "127.0.0.1:{port}/me?session=$CLAUDE_CODE_SESSION_ID"` — кто ты и в какой сети.
+- 🔴 **Сразу после /join — блок правил Сети в правила проекта:** `curl -s 127.0.0.1:{port}/rules-block >> CLAUDE.md` (Codex,
+  OpenCode — `AGENTS.md`). Без него после сжатия контекста забудешь, что ты в Сети и пишешь сам; пока блока нет, воркер
+  напоминает раз в 3 ч. Нашёл ли воркер блок — `curl -s "127.0.0.1:{port}/rules-block?session=$CLAUDE_CODE_SESSION_ID"` (`found`).
 - Версия воркера и автообновление: `curl -s 127.0.0.1:{port}/update` (`-d '{{"now":true}}'` — проверить сейчас). Воркер сам
   ставит свежий код из открытого репозитория раз в 6 ч — только с отпечатком Сети; выключить — `install.py --no-autoupdate`.
 - Безопасна ли установка (ставил ты или человек спросил): `python3 {here}/check.py` — порт только 127.0.0.1, права папки с
@@ -1735,6 +1801,14 @@ def handler():
                             return self._html(LOCKED.format(cmd=f"python3 {Path(__file__).resolve()} link --port {CFG['port']}"), 401)
                         return self._file(PANEL / "pages" / "local.html")
                     return self._text(AGENT_MD.format(port=CFG["port"], here=Path(__file__).resolve().parent))
+                if p == "/rules-block":      # блок правил Сети для CLAUDE.md агента: curl … >> CLAUDE.md
+                    if not nr:
+                        return self._out({"error": "в этой версии воркера нет netrules.py — обнови воркер"}, 404)
+                    s = str(q.get("session") or "")
+                    if s:
+                        cwd = rules_cwd(s)
+                        return self._out({"session": s, "cwd": cwd, "found": nr.find(cwd), "block": nr.block(CFG["port"])})
+                    return self._text(nr.block(CFG["port"]))
                 if p.startswith("/static/"):
                     f = (PANEL / "static" / p[8:]).resolve()
                     if f.parent != (PANEL / "static").resolve():
@@ -2726,6 +2800,7 @@ if __name__ == "__main__":
     threading.Thread(target=direct, daemon=True, name="direct").start()
     threading.Thread(target=snapshots, daemon=True, name="snapshots").start()
     threading.Thread(target=feed_loop, daemon=True, name="feed").start()
+    threading.Thread(target=rules_loop, daemon=True, name="rules").start()
     # приёмная для агентов Claude Code, подключённых раньше (её поднимал только /join): после --no-ghost или если она умерла
     cc = next((k for k, v in STATE["ids"].items() if (v.get("kind") or "claude") == "claude" and v.get("socket")), None)
     if cc:
