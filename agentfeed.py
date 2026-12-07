@@ -199,7 +199,7 @@ def trigger(d):
 # содержимого), главный агент осматривает (tools/feed_unknown.py) и дописывает правило. Новый вид Claude Code — сюда.
 EVENT_KINDS = {"attachment:hook_additional_context", "attachment:hook_blocking_error", "attachment:hook_system_message",
                "attachment:hook_cancelled", "attachment:compact_file_reference", "system:compact_boundary",
-               "system:api_error", "system:model_refusal_fallback", "system:local_command", "system:scheduled_task_fire",
+               "system:api_error", "system:model_refusal_fallback", "system:model_fallback", "system:local_command", "system:scheduled_task_fire",
                "system:informational"}
 KNOWN = EVENT_KINDS | {
     "user", "assistant", "api-request", "api-request-blob", "api-request-shape", "agent-name", "ai-title", "custom-title",
@@ -207,6 +207,7 @@ KNOWN = EVENT_KINDS | {
     "file-history-snapshot", "frame-link", "last-prompt", "mode", "permission-mode", "queue-operation", "session-owner",
     "tools-used", "summary", "system:turn_duration", "system:stop_hook_summary", "system:away_summary",
     "api-request-route", "data-flow-records", "data-flow-incomplete", "derived-from",      # служебные записи Claude Code 2.1.337
+    "pr-link",                                                  # 2.1.337: метка «сессия ↔ PR», последняя побеждает — служебная (07.12)
     *("attachment:" + x for x in (
         "agent_listing_delta", "auto_mode", "command_permissions", "credential_org", "critical_system_reminder", "date",
         "deferred_tools_delta", "deferred_tools_record", "edited_text_file", "environment", "file", "hook_success",
@@ -280,6 +281,9 @@ def event_item(d, k):
         return {"emoji": "⚠️", "title": "ошибка запроса к модели" + (f": {_cut(d.get('content'), 200)}" if d.get("content") else ""), "ok": False}
     if k == "system:model_refusal_fallback":
         return {"emoji": "🔁", "title": "модель отказала — ответ другой моделью"}
+    if k == "system:model_fallback":        # 2.1.337 (07.12): основная модель не ответила — ход продолжен запасной
+        t = str(d.get("content") or "").strip()
+        return {"emoji": "🔁", "title": "модель недоступна — ход идёт запасной моделью" + (f": {_cut(t, 200)}" if t else "")}
     if k == "system:local_command":
         cr = d.get("commandRun") if isinstance(d.get("commandRun"), dict) else {}
         out = re.sub(r"</?local-command-std(out|err)>", "", str(d.get("content") or ""))
