@@ -186,10 +186,10 @@ class TNets:
         (a — даже с прекращённым: он по-прежнему даёт). Под LOCK."""
         if not a or not b or a == b:
             return []
-        return [n for n, in self.db.execute(
+        return self._rmemo(("tnc", id(self), a, b), lambda: [n for n, in self.db.execute(
             "SELECT x.net FROM tnet_members x JOIN tnet_members y ON y.net=x.net WHERE x.acct=? AND y.acct=? AND x.state='member' "
             "AND y.state='member' AND y.stopped IS NULL AND (x.until IS NULL OR x.until>?) AND (y.until IS NULL OR y.until>?) ORDER BY x.net",
-            (a, b, time.time(), time.time()))]
+            (a, b, time.time(), time.time()))])
 
     def tn_ruled(self, subjs, b):
         """Организации, про которые у кого-то из subjs есть своё правило и где аккаунт b — действующий участник: правило про организацию
@@ -198,10 +198,10 @@ class TNets:
         if not subjs or not b:
             return []
         qs = ",".join("?" * len(subjs))
-        return [n for n, in self.db.execute(
+        return self._rmemo(("tnr", id(self), tuple(subjs), b), lambda: [n for n, in self.db.execute(
             f"SELECT DISTINCT r.obj FROM rules r JOIN tnet_members y ON y.net=r.obj WHERE r.subj IN ({qs}) AND r.obj LIKE 'tn-%' "
             "AND (r.reach IS NOT NULL OR r.feed IS NOT NULL) AND y.acct=? AND y.state='member' AND y.stopped IS NULL AND (y.until IS NULL OR y.until>?)",
-            (*subjs, b, time.time()))]
+            (*subjs, b, time.time()))])
 
     def tn_owner_check(self, n, acct):
         if n["owner"] != acct:

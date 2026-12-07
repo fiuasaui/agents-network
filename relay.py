@@ -26,6 +26,31 @@ KEEP = 7 * 24 * 3600        # сколько хранится неподтвер
 REFUSED = "\x1frefused"     # пометка в knocks: просьбу отклонили (держится сутки); не \x00 — PostgreSQL не хранит нулевой байт в тексте
 LOCK = threading.RLock()     # одно соединение SQLite на все потоки — любое обращение под замком
 WAKE = threading.Condition(LOCK)
+_RQ = threading.local()      # память чтения правил на время одного запроса (read_memo)
+
+
+class read_memo:
+    """Память чтения правил и сетей на время одного запроса только на чтение (07.12: список чатов спрашивал одни и те же
+    строки rules и tnet_members сотнями — на PostgreSQL это сотни походов по сети). Вложенный вызов берёт внешнюю память;
+    любая запись правила внутри стирает её (rule_put)."""
+    def __enter__(self):
+        self.own = getattr(_RQ, "m", None) is None
+        if self.own:
+            _RQ.m = {}
+        return self
+
+    def __exit__(self, *a):
+        if self.own:
+            _RQ.m = None
+
+
+def _memo(key, fn):
+    m = getattr(_RQ, "m", None)
+    if m is None:
+        return fn()
+    if key not in m:
+        m[key] = fn()
+    return m[key]
 # «в сети»: сколько живых длинных опросов почты у агента в этом процессе и версия смен «в сети / не в сети» —
 # её читает длинный опрос кабинета, чтобы перерисовать статус сразу, а не через две минуты
 LIVE, PRES = {}, [0.0]
@@ -1456,9 +1481,29 @@ class Relay(TN.TNets, SE.Seals):
             raise LookupError(f"@{n} — аккаунт, писать ему нельзя: человеку — @{n}/human, его агенту — @{n}/<агент>")
         return acc
 
+    IDC_TTL = 5.0       # сек: память ответов «чей агент, какого рода, есть ли человек» — каскад правил спрашивал их сотнями
+
+    def _idc(self, key, fn):
+        """Короткая память неизменных фактов об участнике (07.12: на PostgreSQL каждый запрос — поход по сети, список чатов
+        делал ~1900 запросов и отвечал 0,6 с вместо 3 мс на SQLite). Помним только найденное: новый агент или человек виден
+        сразу; удалённый — не дольше IDC_TTL."""
+        c = self.__dict__.setdefault("_idc_map", {})
+        now = time.monotonic()
+        hit = c.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
+        v = fn()
+        if v is not None and v is not False:
+            if len(c) > 20000:
+                c.clear()
+            c[key] = (now + self.IDC_TTL, v)
+        return v
+
     def is_owner(self, x):
-        with LOCK:      # зовут и вне замка (сайт после may_write): одно соединение на все потоки — гонка давала «нет человека»
-            return bool(self.db.execute("SELECT 1 FROM owners WHERE id=?", (x,)).fetchone())
+        def q():
+            with LOCK:      # зовут и вне замка (сайт после may_write): одно соединение на все потоки — гонка давала «нет человека»
+                return bool(self.db.execute("SELECT 1 FROM owners WHERE id=?", (x,)).fetchone())
+        return self._idc(("own", x), q)
 
     # ---------- правила отношений: одна лестница, один колокольчик, каскад «кто × к кому» ----------
     # Лестница (reach) — что от собеседника доходит до меня: block · closed · ask (только просьба) · write. Колокольчик
@@ -1471,8 +1516,10 @@ class Relay(TN.TNets, SE.Seals):
             return "account"
         if str(x).startswith("hu-") and self.is_owner(x):
             return "human"
-        r = self.db.execute("SELECT COALESCE(kind, '') FROM agents WHERE id=?", (x,)).fetchone()
-        return "assistant" if r and r[0].startswith("assistant") else "agent"
+        def q():
+            r = self.db.execute("SELECT COALESCE(kind, '') FROM agents WHERE id=?", (x,)).fetchone()
+            return None if not r else "assistant" if r[0].startswith("assistant") else "agent"
+        return self._idc(("kind", x), q) or "agent"
 
     def owner_id(self, x):
         """Аккаунт участника: человек — сам, аккаунт — его человек, агент — его человек, агент без человека — None. Под LOCK."""
@@ -1480,9 +1527,11 @@ class Relay(TN.TNets, SE.Seals):
             return hum_id(x)
         if str(x).startswith("hu-") and self.is_owner(x):
             return x
-        with LOCK:
-            r = self.db.execute("SELECT owner FROM agents WHERE id=?", (x,)).fetchone()
-        return r[0] if r else None
+        def q():
+            with LOCK:
+                r = self.db.execute("SELECT owner FROM agents WHERE id=?", (x,)).fetchone()
+            return r[0] if r else None
+        return self._idc(("aown", x), q)
 
     def subj_chain(self, me):
         k = self.kind3(me)
@@ -1568,7 +1617,10 @@ class Relay(TN.TNets, SE.Seals):
 
     def rule_eff(self, me, peer=None):
         """Действующие правила me к peer: {reach|wake|hidden: (значение, кто, к кому)}; hidden — только «ко всем»,
-        источник "net" — дефолт Сети. Под LOCK."""
+        источник "net" — дефолт Сети. Под LOCK. Внутри read_memo считается раз на пару."""
+        return dict(_memo(("re", id(self), me, peer), lambda: self._rule_eff(me, peer)))
+
+    def _rule_eff(self, me, peer=None):
         sc, k = self.subj_chain(me)
         oc = self.obj_chain(peer, me)
         rows = {(x[0], x[1]): x[2:] for x in self.db.execute(
@@ -1704,12 +1756,18 @@ class Relay(TN.TNets, SE.Seals):
         return acc_id(o) if scope == "account" and o else peer
 
     def rule_get(self, subj, obj):
-        r = self.db.execute(f"SELECT {', '.join(RULE_F)} FROM rules WHERE subj=? AND obj=?", (subj, obj)).fetchone()
+        r = _memo(("rg", id(self), subj, obj), lambda: self.db.execute(f"SELECT {', '.join(RULE_F)} FROM rules WHERE subj=? AND obj=?", (subj, obj)).fetchone())
         return dict(zip(RULE_F, r)) if r else dict.fromkeys(RULE_F)
+
+    @staticmethod
+    def _rmemo(key, fn):
+        return _memo(key, fn)
 
     def rule_put(self, subj, obj, **f):
         """Поменять строку правила; поле None — снять (наследовать сверху), пустая строка удаляется. Витрина (agents.open,
         asks, hidden и owners.mode — их читают справочник и карточки) пересчитывается сразу. Под LOCK."""
+        if getattr(_RQ, "m", None):
+            _RQ.m.clear()       # запись внутри read_memo: прочитанное раньше уже не верно
         cur = self.rule_get(subj, obj)
         for k, v in f.items():
             if k not in cur:

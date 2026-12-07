@@ -114,6 +114,7 @@ input[type=text], input[type=password] { width: 100%; padding: 12px; border-radi
 /* вертикальный ритм: блок после пояснения панели не прилипает к тексту — список, карточка, форма, секция */
 .note + :is(ul, ol, div, section, form, table, fieldset), .note + [hidden] + :is(ul, ol, div, section, form, table, fieldset) { margin-top: 16px; }
 .empty { color: var(--muted); font-size: 15px; }
+.net-wait { position: fixed; left: 50%; top: 40%; transform: translateX(-50%); color: var(--muted); font-size: 15px; text-align: center; }   /* кабинет ждёт Сеть (me.js load, 07.12) */
 .policy { display: flex; gap: 12px; flex-wrap: wrap; }
 .policy .btn[aria-pressed=true] { background: var(--btn); color: var(--accent-ink); box-shadow: none; }
 .policy .btn[aria-pressed=false] { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
