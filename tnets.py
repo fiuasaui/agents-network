@@ -144,8 +144,8 @@ class TNets:
         closed · ask · write · wake или None. Под LOCK."""
         if not acct:
             return None
-        r = self.db.execute("SELECT t.owner, t.mcap, m.cap FROM tnets t LEFT JOIN tnet_members m ON m.net=t.id AND m.acct=? WHERE t.id=?",
-                            (acct, net)).fetchone()
+        r = self._rmemo(("tcap", id(self), net, acct), lambda: self.db.execute(
+            "SELECT t.owner, t.mcap, m.cap FROM tnets t LEFT JOIN tnet_members m ON m.net=t.id AND m.acct=? WHERE t.id=?", (acct, net)).fetchone())
         if not r or r[0] == acct:
             return None
         return r[2] or r[1] or None
@@ -186,6 +186,11 @@ class TNets:
         (a — даже с прекращённым: он по-прежнему даёт). Под LOCK."""
         if not a or not b or a == b:
             return []
+        pre = self._rpeek(("tpre", id(self)))      # подгрузка списка чатов: членства всех собеседников разом
+        if pre and a in pre[0] and b in pre[0]:
+            ms, now = pre[1], time.time()
+            xa = {n for n, ac, st, sp, un in ms if ac == a and st == "member" and (un is None or un > now)}
+            return sorted({n for n, ac, st, sp, un in ms if ac == b and n in xa and st == "member" and sp is None and (un is None or un > now)})
         return self._rmemo(("tnc", id(self), a, b), lambda: [n for n, in self.db.execute(
             "SELECT x.net FROM tnet_members x JOIN tnet_members y ON y.net=x.net WHERE x.acct=? AND y.acct=? AND x.state='member' "
             "AND y.state='member' AND y.stopped IS NULL AND (x.until IS NULL OR x.until>?) AND (y.until IS NULL OR y.until>?) ORDER BY x.net",
@@ -197,6 +202,12 @@ class TNets:
         subjs = [x for x in subjs if x and x != "*"]
         if not subjs or not b:
             return []
+        rp, tp = self._rpeek(("rpre", id(self))), self._rpeek(("tpre", id(self)))
+        if rp and tp and b in tp[0] and all(x in rp[0] for x in subjs):
+            now, ri, fi = time.time(), rp[3]["reach"], rp[3]["feed"]
+            mine = {n for n, ac, st, sp, un in tp[1] if ac == b and st == "member" and sp is None and (un is None or un > now)}
+            return sorted({o for (s_, o), v in rp[2].items() if s_ in subjs and o.startswith("tn-") and o in mine
+                           and (v[ri] is not None or v[fi] is not None)})
         qs = ",".join("?" * len(subjs))
         return self._rmemo(("tnr", id(self), tuple(subjs), b), lambda: [n for n, in self.db.execute(
             f"SELECT DISTINCT r.obj FROM rules r JOIN tnet_members y ON y.net=r.obj WHERE r.subj IN ({qs}) AND r.obj LIKE 'tn-%' "

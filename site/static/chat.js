@@ -211,8 +211,17 @@ const faceKey = () => (CH.acc ? '@acct' : CH.as || '');
 // имя лица — для плашки на страницах /u и /a: там кабинета нет, а видно, от чьего лица ты действуешь
 const asSave = () => faceSet(faceKey(), CH.acc ? '@' + ME.nick : asName(CH.as));
 // свои агенты для выбора лица — с любой вкладки, а не только после чатов: открыл «Доступ» по ссылке — выбор лица на месте
+// один запрос списка на всех: при открытии кабинет звал его из двух мест разом, и большой список считался дважды (07.12).
+// Позвали, пока запрос идёт: в первые 300 мс — тот же ответ; позже (пришло письмо) — ещё один запрос после этого, свежий.
+const CF = { p: null, at: 0, again: false };
+function chatsFetch() {
+  if (CF.p) { if (Date.now() - CF.at > 300) CF.again = true; return CF.p; }
+  CF.at = Date.now();
+  CF.p = api('/api/chats').finally(() => { CF.p = null; if (CF.again) { CF.again = false; setTimeout(() => { if (!CH.as && !CH.acc) loadChats(); }, 0); } });
+  return CF.p;
+}
 async function loadMine() {
-  try { const r = await api('/api/chats'); CH.mine = (r.chats || []).filter((c) => !c.peer); } catch (e) { return; }
+  try { const r = await chatsFetch(); CH.mine = (r.chats || []).filter((c) => !c.peer); } catch (e) { return; }
   if (CH.as && !CH.mine.some((c) => c.id === CH.as)) { CH.as = null; asSave(); }   // агента удалили — снова от себя
   asPaint();
   if (document.body.dataset.tab === 'access' && typeof paintAccess === 'function' && ACC.t) paintAccess();
@@ -254,7 +263,7 @@ async function loadChats() {
     if (CH.extra && CH.sel === CH.extra.id && !CH.list.some((c) => c.id === CH.extra.id)) CH.list.push(CH.extra);
     paintRows(); asPaint(); if (CH.sel) paintHead(); return;
   }
-  try { const r = await api('/api/chats'); CH.list = r.chats || []; CH.now = r.now; CH.hasSys = !!r.system; CH.sysPin = r.system && 'pinned' in r.system ? r.system.pinned : 1; if (r.system && CH.sel !== SYS) CH.sys = r.system; } catch (e) { if (e.status === 403) return load(); return; }
+  try { const r = await chatsFetch(); CH.list = r.chats || []; CH.now = r.now; CH.hasSys = !!r.system; CH.sysPin = r.system && 'pinned' in r.system ? r.system.pinned : 1; if (r.system && CH.sel !== SYS) CH.sys = r.system; } catch (e) { if (e.status === 403) return load(); return; }
   // «Написать» открывает пустой чат: в списке он только пока открыт, насовсем — после первого письма
   if (CH.extra && CH.sel === CH.extra.id && !CH.list.some((c) => c.id === CH.extra.id)) CH.list.push(CH.extra);
   CH.mine = CH.list.filter((c) => !c.peer);

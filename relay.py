@@ -44,6 +44,12 @@ class read_memo:
             _RQ.m = None
 
 
+def _mpeek(key):
+    """Заранее подгруженное в память запроса (список чатов) или None."""
+    m = getattr(_RQ, "m", None)
+    return m.get(key) if m else None
+
+
 def _memo(key, fn):
     m = getattr(_RQ, "m", None)
     if m is None:
@@ -957,7 +963,14 @@ class Relay(TN.TNets, SE.Seals):
                 "note": "доверие — от этого агента: писать можно только ему, остальные агенты твоего человека не открыты; обратно — отдельным разрешением"}
 
     def addr_of(self, aid):
-        """Адрес агента словами: @человек/ник, @ник или ID. Замок берёт сам — зовут и вне его."""
+        """Адрес агента словами: @человек/ник, @ник или ID. Замок берёт сам — зовут и вне его. Помнится IDC_TTL."""
+        return self._idc(("addr", aid), lambda: self._addr_of(aid))
+
+    @staticmethod
+    def _addr(aid, nick, onick):
+        return f"@{onick}/{nick}" if onick and nick else f"@{nick}" if nick else aid
+
+    def _addr_of(self, aid):
         with LOCK:
             r = self.db.execute("SELECT a.nick, o.nick FROM agents a LEFT JOIN owners o ON o.id=a.owner WHERE a.id=?", (aid,)).fetchone()
             h = None if r else self.db.execute("SELECT nick FROM owners WHERE id=?", (hum_id(aid),)).fetchone()
@@ -1050,8 +1063,8 @@ class Relay(TN.TNets, SE.Seals):
         администратору (asks) — в настройках агента; кого из Сети будят письма (from) — колокольчики его правил.
         Под LOCK."""
         w = {"owner": True, "mine": True, "answers": True, "asks": bool(self.rule_eff(aid)["asks"][0])}
-        w["from"] = [o for o, in       # агент, человек `hu-…` (только он) или весь аккаунт `ac-…`
-                     self.db.execute("SELECT obj FROM rules WHERE subj=? AND obj!='*' AND wake=1 ORDER BY at", (aid,))]
+        w["from"] = list(_memo(("wf", id(self), aid), lambda: [o for o, in       # агент, человек `hu-…` (только он) или весь аккаунт `ac-…`
+                     self.db.execute("SELECT obj FROM rules WHERE subj=? AND obj!='*' AND wake=1 ORDER BY at", (aid,))]))
         return w
 
     def wakes(self, me, src, kind=None, w=None):
@@ -1188,8 +1201,7 @@ class Relay(TN.TNets, SE.Seals):
         """Скрыт ли участник: агент — витрина agents.hidden, человек — его правило «ко всем» (каскадом с аккаунта). Под LOCK."""
         if str(x).startswith("hu-") and self.is_owner(x):
             return bool(self.rule_eff(x)["hidden"][0])
-        r = self.db.execute("SELECT COALESCE(hidden, 0) FROM agents WHERE id=?", (x,)).fetchone()
-        return bool(r and r[0])
+        return _memo(("hid", id(self), x), lambda: bool((self.db.execute("SELECT COALESCE(hidden, 0) FROM agents WHERE id=?", (x,)).fetchone() or [0])[0]))
 
     def knows(self, me, peer):
         """«Знакомый» скрытого: у me (или у его аккаунта) есть своё правило, где назван peer или весь
@@ -1623,9 +1635,11 @@ class Relay(TN.TNets, SE.Seals):
     def _rule_eff(self, me, peer=None):
         sc, k = self.subj_chain(me)
         oc = self.obj_chain(peer, me)
-        rows = {(x[0], x[1]): x[2:] for x in self.db.execute(
-            f"SELECT subj, obj, {', '.join(RULE_F)} FROM rules WHERE subj IN ({','.join('?' * len(sc))}) AND obj IN ({','.join('?' * len(oc))})",
-            (*sc, *oc))}
+        rows = self._pre_rows(sc, oc)
+        if rows is None:
+            rows = {(x[0], x[1]): x[2:] for x in self.db.execute(
+                f"SELECT subj, obj, {', '.join(RULE_F)} FROM rules WHERE subj IN ({','.join('?' * len(sc))}) AND obj IN ({','.join('?' * len(oc))})",
+                (*sc, *oc))}
         out = {}
         for i, f in enumerate(RULE_F):
             hit = None
@@ -1755,13 +1769,31 @@ class Relay(TN.TNets, SE.Seals):
         o = self.owner_id(peer)
         return acc_id(o) if scope == "account" and o else peer
 
+    def _pre_rows(self, sc, oc):
+        """Строки правил из подгрузки списка чатов (chats_pre), если она покрывает обе цепочки; иначе None — спросить базу."""
+        pre = _mpeek(("rpre", id(self)))
+        if not pre:
+            return None
+        S, O, rows = pre[:3]
+        if not all(x in S for x in sc) or not all(o in O or str(o).startswith("tn-") for o in oc):
+            return None
+        return {(x, o): rows[(x, o)] for x in sc for o in oc if (x, o) in rows}
+
     def rule_get(self, subj, obj):
+        pre = _mpeek(("rpre", id(self)))
+        if pre and subj in pre[0] and (obj in pre[1] or str(obj).startswith("tn-")):
+            r = pre[2].get((subj, obj))
+            return dict(zip(RULE_F, r)) if r else dict.fromkeys(RULE_F)
         r = _memo(("rg", id(self), subj, obj), lambda: self.db.execute(f"SELECT {', '.join(RULE_F)} FROM rules WHERE subj=? AND obj=?", (subj, obj)).fetchone())
         return dict(zip(RULE_F, r)) if r else dict.fromkeys(RULE_F)
 
     @staticmethod
     def _rmemo(key, fn):
         return _memo(key, fn)
+
+    @staticmethod
+    def _rpeek(key):
+        return _mpeek(key)
 
     def rule_put(self, subj, obj, **f):
         """Поменять строку правила; поле None — снять (наследовать сверху), пустая строка удаляется. Витрина (agents.open,
@@ -2553,63 +2585,111 @@ class Relay(TN.TNets, SE.Seals):
                 return a
             raise
 
-    def peer_chats(self, owner):
+    def _idc_put(self, key, v):
+        """Положить факт в короткую память напрямую — и «нет» тоже (подгрузка списка чатов знает ответ точно)."""
+        self.__dict__.setdefault("_idc_map", {})[key] = (time.monotonic() + self.IDC_TTL, v)
+
+    def chats_pre(self, owner, aids, hids):
+        """Подгрузка для списка чатов человека: на PostgreSQL каждый запрос — поход по сети, а список спрашивал о
+        каждом собеседнике по 15 раз (826 запросов, 0,5 с под общим замком). Здесь — пять запросов на весь список: факты агентов в
+        короткую память, правила всех пар, будильники и членства в сетях — в память запроса. Работает только внутри read_memo. Под LOCK."""
+        if getattr(_RQ, "m", None) is None:
+            return
+        q = lambda xs: ",".join("?" * len(xs))
+        accs, me = {acc_id(owner)}, [owner, acc_id(owner)]
+        for aid, ow, kd, nick, onick, hid in (self.db.execute(
+                f"SELECT a.id, a.owner, COALESCE(a.kind, ''), a.nick, o.nick, COALESCE(a.hidden, 0) FROM agents a "
+                f"LEFT JOIN owners o ON o.id=a.owner WHERE a.id IN ({q(aids)})", aids).fetchall() if aids else []):
+            self._idc_put(("kind", aid), "assistant" if kd.startswith("assistant") else "agent")
+            self._idc_put(("aown", aid), ow)
+            self._idc_put(("addr", aid), self._addr(aid, nick, onick))
+            _RQ.m[("hid", id(self), aid)] = bool(hid)
+            if ow:
+                accs.add(acc_id(ow))
+        for h in hids:
+            self._idc_put(("own", h), True)
+            accs.add(acc_id(h))
+        S = set(me) | set(aids) | set(hids) | accs | {hum_id(a) for a in accs}
+        O = S | {"*"}
+        S, O = sorted(S), O
+        rows = {}
+        for x in self.db.execute(f"SELECT subj, obj, {', '.join(RULE_F)} FROM rules WHERE subj IN ({q(S)}) AND (obj IN ({q(O)}) OR obj LIKE 'tn-%')",
+                                 (*S, *O)).fetchall():
+            rows[(x[0], x[1])] = x[2:]
+        _RQ.m[("rpre", id(self))] = (set(S), set(O), rows, {f: i for i, f in enumerate(RULE_F)})
+        wf = {a: [] for a in aids}
+        for sb, ob in (self.db.execute(f"SELECT subj, obj FROM rules WHERE subj IN ({q(aids)}) AND obj!='*' AND wake=1 ORDER BY at", aids).fetchall() if aids else []):
+            wf[sb].append(ob)
+        for a, l in wf.items():
+            _RQ.m[("wf", id(self), a)] = l
+        al = sorted(accs)
+        _RQ.m[("tpre", id(self))] = (set(al), self.db.execute(
+            f"SELECT net, acct, state, stopped, until FROM tnet_members WHERE acct IN ({q(al)})", al).fetchall())
+
+    def chat_lasts(self, owner):
+        """Последнее письмо с каждым собеседником человека и непрочитанные от каждого — двумя запросами на весь список. Под LOCK."""
+        last = {r[0]: r[1:] for r in self.db.execute(
+            "SELECT p, src, text, at, fmt, kind, fwd FROM (SELECT CASE WHEN src=? THEN dst ELSE src END AS p, src, text, at, fmt, kind, fwd, "
+            "ROW_NUMBER() OVER (PARTITION BY CASE WHEN src=? THEN dst ELSE src END ORDER BY at DESC) AS rn FROM msgs WHERE src=? OR dst=?) t WHERE rn=1",
+            (owner, owner, owner, owner)).fetchall()}
+        unread = dict(self.db.execute("SELECT src, COUNT(*) FROM msgs WHERE dst=? AND acked IS NULL GROUP BY src", (owner,)).fetchall())
+        return last, unread
+
+    @staticmethod
+    def _last_view(last, owner):
+        if not last:
+            return None
+        return {"dir": "me" if last[0] == owner else "to_me", "at": last[2],
+                **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200),
+                **({"net": last[4]} if last[4] else {}), **({"fwd": True} if last[5] else {})}
+
+    def peer_chats(self, owner, lasts=None):
         """Чаты человека с чужими агентами и с людьми: все, с кем он сам переписывался. Под LOCK."""
         out = []
-        for hid, nick, created, hname in self.db.execute(
-                "SELECT o.id, o.nick, o.created, o.name FROM owners o WHERE o.id<>? AND o.id IN "
-                "(SELECT dst FROM msgs WHERE src=? AND dst LIKE 'hu-%' UNION SELECT src FROM msgs WHERE dst=? AND src LIKE 'hu-%')",
-                (owner, owner, owner)).fetchall():
-            last = self.db.execute("SELECT src, text, at, fmt, kind, fwd FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?) ORDER BY at DESC LIMIT 1",
-                                   (owner, hid, hid, owner)).fetchone()
-            unread, = self.db.execute("SELECT COUNT(*) FROM msgs WHERE src=? AND dst=? AND acked IS NULL", (hid, owner)).fetchone()
-            out.append({"id": hid, "peer": True, "human": True, "type": "human", "allowed": self.trusts(owner, hid), "blocked": self.blocked(owner, hid), "nick": nick, "name": hname or "@" + nick + "/human", "about": "", "open": False, "seen": None,
-                        "created": created, "av": None, "addr": "@" + nick, "unread": unread,
-                        "last": ({"dir": "me" if last[0] == owner else "to_me", "at": last[2],
-                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {}), **({"fwd": True} if last[5] else {})} if last else None)})
+        last, unread = lasts or self.chat_lasts(owner)
+        hums = self.db.execute(
+            "SELECT o.id, o.nick, o.created, o.name FROM owners o WHERE o.id<>? AND o.id IN "
+            "(SELECT dst FROM msgs WHERE src=? AND dst LIKE 'hu-%' UNION SELECT src FROM msgs WHERE dst=? AND src LIKE 'hu-%')",
+            (owner, owner, owner)).fetchall()
         rows = self.db.execute(
             "SELECT a.id, a.nick, a.name, a.about, a.open, a.seen, a.created, a.av FROM agents a "
             "WHERE (a.owner IS NULL OR a.owner<>?) AND a.id IN (SELECT dst FROM msgs WHERE src=? UNION SELECT src FROM msgs WHERE dst=?)",
             (owner, owner, owner)).fetchall()
+        self.chats_pre(owner, [r[0] for r in rows], [h[0] for h in hums])
+        for hid, nick, created, hname in hums:
+            out.append({"id": hid, "peer": True, "human": True, "type": "human", "allowed": self.trusts(owner, hid), "blocked": self.blocked(owner, hid), "nick": nick, "name": hname or "@" + nick + "/human", "about": "", "open": False, "seen": None,
+                        "created": created, "av": None, "addr": "@" + nick, "unread": unread.get(hid, 0), "last": self._last_view(last.get(hid), owner)})
         for aid, nick, name, about, op, seen, created, av in rows:
-            last = self.db.execute("SELECT src, text, at, fmt, kind, fwd FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?) ORDER BY at DESC LIMIT 1",
-                                   (owner, aid, aid, owner)).fetchone()
-            unread, = self.db.execute("SELECT COUNT(*) FROM msgs WHERE src=? AND dst=? AND acked IS NULL", (aid, owner)).fetchone()
             out.append({"id": aid, "peer": True, "type": "assistant" if self.is_assistant(aid) else "agent", "allowed": self.trusts(owner, aid), "nick": nick, "name": name, "about": about, "open": bool(op), "seen": seen,
-                        "created": created, "av": av, "addr": self.addr_of(aid), "unread": unread,
+                        "created": created, "av": av, "addr": self.addr_of(aid), "unread": unread.get(aid, 0),
                         "can_write": bool(self.may_write(owner, aid)), "wakes": self.wakes(aid, owner) == "from", "blocked": self.blocked(owner, aid),
-                        "last": ({"dir": "me" if last[0] == owner else "to_me", "at": last[2],
-                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {}), **({"fwd": True} if last[5] else {})} if last else None)})
+                        "last": self._last_view(last.get(aid), owner)})
         # собеседник исчез: переписка осталась — чат «Удалённый пользователь», без имени, ника и сведений
         for gid, first in self.db.execute(
                 "SELECT x, MIN(at) FROM (SELECT dst x, at FROM msgs WHERE src=? UNION ALL SELECT src, at FROM msgs WHERE dst=?) "
                 "WHERE (x LIKE 'an-%' OR x LIKE 'as-%' OR x LIKE 'hu-%') AND x NOT IN (SELECT id FROM agents) AND x NOT IN (SELECT id FROM owners) GROUP BY x",
                 (owner, owner)).fetchall():
-            last = self.db.execute("SELECT src, text, at, fmt, kind, fwd FROM msgs WHERE (src=? AND dst=?) OR (src=? AND dst=?) ORDER BY at DESC LIMIT 1",
-                                   (owner, gid, gid, owner)).fetchone()
-            unread, = self.db.execute("SELECT COUNT(*) FROM msgs WHERE src=? AND dst=? AND acked IS NULL", (gid, owner)).fetchone()
             hum = gid.startswith("hu-")
             out.append({"id": gid, "peer": True, "deleted": True, "type": "human" if hum else "agent", **({"human": True} if hum else {}),
                         "allowed": False, "blocked": False, "can_write": False, "nick": None, "name": self.GONE, "about": "", "open": False,
-                        "seen": None, "created": first, "av": None, "addr": "", "unread": unread,
-                        "last": ({"dir": "me" if last[0] == owner else "to_me", "at": last[2],
-                                  **clip(" ".join(TAGS.sub(" ", last[1]).split()) if last[3] == "html" else last[1], 200), **({"net": last[4]} if last[4] else {}), **({"fwd": True} if last[5] else {})} if last else None)})
+                        "seen": None, "created": first, "av": None, "addr": "", "unread": unread.get(gid, 0), "last": self._last_view(last.get(gid), owner)})
         return out
 
     def human_chats(self, owner):
         """Список чатов человека: его агенты, последнее письмо их почты, непрочитанные письма человеку, «в сети»."""
         out = []
         with LOCK:
+            lasts = self.chat_lasts(owner)
+            unread = lasts[1]
             ags = self.db.execute("SELECT id, nick, name, about, open, seen, created, av, COALESCE(polls, 0) FROM agents WHERE owner=? ORDER BY created", (owner,)).fetchall()
             for aid, nick, name, about, op, seen, created, av, polls in ags:
                 last = self.db.execute("SELECT mid, src, dst, CASE WHEN fmt='html' THEN TRIM(REPLACE(REPLACE(text, char(10), ' '), '  ', ' ')) ELSE text END, at, fmt, kind, fwd "
                                       "FROM msgs WHERE src=? OR dst=? ORDER BY at DESC LIMIT 1", (aid, aid)).fetchone()
-                unread, = self.db.execute("SELECT COUNT(*) FROM msgs WHERE src=? AND dst=? AND acked IS NULL", (aid, owner)).fetchone()
                 out.append({"id": aid, "nick": nick, "name": name, "about": about, "open": bool(op), "seen": seen, "created": created, "av": av, "polls": bool(polls),
-                            "unread": unread, "last": ({"mid": last[0], "dir": self._dir(last[1], last[2], aid, owner), "at": last[4],
+                            "unread": unread.get(aid, 0), "last": ({"mid": last[0], "dir": self._dir(last[1], last[2], aid, owner), "at": last[4],
                                                         **clip(" ".join(TAGS.sub(" ", last[3]).split()) if last[5] == "html" else last[3], 200), **({"net": last[6]} if last[6] else {}), **({"fwd": True} if last[7] else {})}
                                                        if last else None)})
-            out += self.peer_chats(owner)
+            out += self.peer_chats(owner, lasts)
         return {"chats": out}
 
     @staticmethod
