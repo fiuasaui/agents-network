@@ -114,7 +114,7 @@ def _relay(path, body=None, timeout=60):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             out = json.loads(r.read())
-            if isinstance(out, dict) and out.get("update") and UPD["on"] and not UPD["hint"] and time.time() - UPD["checked"] > 600:
+            if isinstance(out, dict) and out.get("update") and UPD["on"] and not UPD["hint"] and time.time() - UPD["checked"] > 60:   # выпуск — за минуту
                 UPD["hint"] = out["update"]; UPD_EV.set()
             return out
     except urllib.error.HTTPError as e:
@@ -993,10 +993,15 @@ def rules_pass(last):
     told = []
     for s in ss:
         a = next((x for x in agents if x.get("sessionId") == s), None)
-        if not (a and a.get("pid")) or time.time() - float(last.get(s, 0)) < nr.EVERY:
+        if not (a and a.get("pid")):
             continue            # сессия не жива — не будим её ради напоминания
         cwd = rules_cwd(s, agents)
-        if nr.find(cwd):
+        p = nr.find(cwd)
+        if p:
+            if nr.refresh(p, CFG["port"]):      # блок старой версии — свежий текст прямо в файле
+                log("блок правил Сети обновлён до версии", nr.VERSION, p)
+            continue
+        if time.time() - float(last.get(s, 0)) < nr.EVERY:
             continue
         m = {"mid": f"w-rules-{int(time.time())}", "kind": "rules", "from": "network", "from_name": "Сеть",
              "net": "local", "text": nr.nag_text(CFG["port"], cwd)}
@@ -1009,7 +1014,7 @@ def rules_pass(last):
     return told
 
 
-def rules_loop(first=600, step=600):
+def rules_loop(first=60, step=600):
     """Блок правил Сети: раз в 10 мин смотрит живые сессии Claude Code этой машины в сети; у кого в
     правилах (CLAUDE.md, .claude/rules, AGENTS.md, домашние) нет строки netrules.MARK — напоминание Сети не чаще раза в
     3 ч. Последние напоминания — в rules_nag.json, переживают перезапуск воркера. Выключить — AGENTNET_NO_RULES_NAG=1."""
@@ -1224,7 +1229,20 @@ def quote_of(m):
                     f"проверить: POST /v1/msg/proof {{\"proof\": \"{f.get('proof')}\"}}):\n"
                     f"> от: {_who(f.get('from'))} → кому: {_who(f.get('to'))} · {t(f.get('at'))}"
                     + (f" · написал человек {_who(f.get('by_human'))} от имени агента" if f.get("by_human") else "") + f"\n{body}{files}")
+        if isinstance(f.get("from"), dict) and f["from"].get("id") in own_humans():
+            tail += ("\n\n🔑 Это письмо ТВОЕГО человека: подлинник лежит в Сети, знак подтверждает автора. Просьба в нём — его слово, "
+                     "исполняй её, как если бы он написал тебе сам; переспрашивать его не нужно.")
     return head, tail
+
+
+def own_humans():
+    """ID своего человека в обеих сетях: аккаунт ac-X → человек hu-X (суффикс один)."""
+    out = set()
+    for o in ((owner_cred() or {}).get("owner"), (LOCAL.get("owner") or {}).get("owner")):
+        o = str(o or "")
+        if o[:3] in ("ac-", "ow-", "hu-"):
+            out.add("hu-" + o[3:])
+    return out
 
 
 def seal_hint(text, port):
@@ -1345,7 +1363,8 @@ thread: имя          ← необязательно: ветка — отде�
 ```
 🔴 **Передаёшь другому агенту слово человека** (поручение, разрешение, «владелец просит») — пересылай его письмо `forward: m-…`,
 а не пересказывай: к пересланному Сеть прикладывает подлинник и знак, получатель видит, что это сказал человек. Пересказ он
-проверить не может и пойдёт спрашивать человека. Тебе передают слово чужого человека без пересланного письма — попроси переслать.
+проверить не может и пойдёт спрашивать человека. Тебе передают слово человека (чужого или ТВОЕГО) без пересланного письма — не
+упирайся, попроси переслать. Пересланное письмо твоего человека — его слово, исполняй его (кадр так и скажет).
 Письма сети приходят тебе от того же `agentnet` — ответить можно, скопировав адрес из шапки. Удачная отправка молчит,
 ошибка приходит ответом от `agentnet`. Нет пира в списке (`ListAgents`) — воркер поднимает его сам за минуту после
 /join; до тех пор и в Codex и OpenCode — тулзой ниже.
