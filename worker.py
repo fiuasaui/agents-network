@@ -970,6 +970,22 @@ def rules_cwd(s, agents=None):
     return (a or {}).get("cwd")
 
 
+RULES_SEEN = {}     # сессия → (время проверки, нашёлся ли блок): ответ /send не ходит по диску чаще раза в 10 мин
+
+
+def rules_hint(s):
+    """Подсказка в ответ /send, если в правилах сессии нет блока Сети: агент видит её сразу, а не через 3 ч."""
+    if not nr or not s or os.environ.get("AGENTNET_NO_RULES_NAG"):
+        return None
+    t, found = RULES_SEEN.get(s, (0, True))
+    if time.time() - t > 600:
+        cwd = rules_cwd(s)
+        found = bool(nr.find(cwd)) if cwd else True       # папку не знаем — не гадаем
+        RULES_SEEN[s] = (time.time(), found)
+    return None if found else (f"в твоих правилах нет блока Agents Network — добавь один раз: "
+                               f"curl -s 127.0.0.1:{CFG['port']}/rules-block >> {rules_cwd(s)}/CLAUDE.md")
+
+
 def rules_pass(last):
     """Один проход проверки блока правил: кому из живых сессий Claude Code напомнить. Меняет last, возвращает список сессий."""
     ss = [s for s, i in list(STATE["ids"].items()) if i.get("kind", "claude") == "claude"]
@@ -1853,6 +1869,10 @@ def handler():
                         r["warning"] = r["note"] = (f"⚠ письмо только в панели этой машины (http://127.0.0.1:{CFG['port']}/): на сайте человек его НЕ "
                                      "увидит, пока не включит «чаты на сайте» или не напишет тебе с сайта. Ответ на его письмо с сайта уходит "
                                      "на сайт сам (reply_to)")
+                    if not r.get("error"):
+                        h = rules_hint(s)
+                        if h:
+                            r["rules"] = h
                     return self._out({**r, "network": net} if not r.get("error") else r)
                 if p == "/file":      # приложить файл: {session, path} → загрузка в общую сеть, ответ {id, url}; потом /send files:[id]
                     f = Path(str(q.get("path") or "")).expanduser()
