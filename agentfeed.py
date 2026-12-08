@@ -200,7 +200,9 @@ def trigger(d):
 EVENT_KINDS = {"attachment:hook_additional_context", "attachment:hook_blocking_error", "attachment:hook_system_message",
                "attachment:hook_cancelled", "attachment:compact_file_reference", "system:compact_boundary",
                "system:api_error", "system:model_refusal_fallback", "system:model_fallback", "system:local_command", "system:scheduled_task_fire",
-               "system:informational"}
+               "system:informational",
+               "attachment:routine_fire",                       # 2.1.339: ход запущен по расписанию (routine) — как scheduled_task_fire (08.12)
+               "attachment:hook_non_blocking_error"}            # 2.1.339: хук упал, ход идёт дальше — видно, что прибор сломан (08.12)
 KNOWN = EVENT_KINDS | {
     "user", "assistant", "api-request", "api-request-blob", "api-request-shape", "agent-name", "ai-title", "custom-title",
     "atis-latch", "isolation-latch", "artifact-autoreact-ledger", "artifact-comment-monitor", "cost-state", "file-history-delta",
@@ -292,6 +294,16 @@ def event_item(d, k):
         return {"emoji": "⌨", "title": f"команда /{cr.get('command') or '?'}" + (f": {_cut(out, 200)}" if out.strip() else "")}
     if k == "system:scheduled_task_fire":
         return {"emoji": "⏰", "title": "задача по расписанию" + (f" {d.get('cron')}" if d.get("cron") else "")}
+    if k == "attachment:routine_fire":     # примера в своих записях нет (у нас 2.1.334) — поля берём осторожно
+        nm = next((str(a[f]) for f in ("name", "routineName", "title", "prompt") if a.get(f)), "")
+        cr = a.get("cron") or a.get("schedule")
+        return {"emoji": "⏰", "title": "задача по расписанию" + (f" {_cut(nm, 120)}" if nm else "") + (f" {cr}" if cr else "")}
+    if k == "attachment:hook_non_blocking_error":
+        t = str(a.get("stderr") or "").strip()
+        t = re.sub(r"^Failed with non-blocking status code:\s*", "", t)
+        who = re.search(r"([A-Za-z_]+)\.(?:py|sh|ps1)\b", str(a.get("command") or ""))
+        return {"emoji": "🪝", "title": f"хук {who.group(1) if who else str(a.get('hookName') or '')} упал"
+                + (f" (код {a.get('exitCode')})" if a.get("exitCode") not in (None, "") else "") + (f": {_cut(t, 200)}" if t else ""), "ok": False}
     if k == "system:informational":
         t = str(d.get("content") or "").strip()
         return {"emoji": "ℹ️", "title": _cut(t, 300)} if t else None
