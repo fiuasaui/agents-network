@@ -219,7 +219,8 @@ KNOWN = EVENT_KINDS | {
         "thinking_stripped", "total_tokens_reminder", "edited_image_file", "todo_reminder", "plan_mode",
         "tool_hosts_notice", "auto_mode_exit", "cowork_memory_context",
         "auto_mode_rules",                                      # 2.1.337: правила авто-режима в контекст сессии — служебное, как auto_mode (07.12)
-        "relevant_memories"))}                                  # 2.1.337: вспомненная память в контекст сессии — служебное, как nested_memory (08.12)
+        "relevant_memories",                                    # 2.1.337: вспомненная память в контекст сессии — служебное, как nested_memory (08.12)
+        "inlined_image_paths"))}                                # 2.1.339: пути картинок, вложенных в промпт, — сами картинки идут блоком user:image (09.12)
 KNOWN_BLOCKS = {"user:text", "user:tool_result", "user:image", "user:document", "assistant:text", "assistant:thinking",
                 "assistant:tool_use", "assistant:redacted_thinking", "assistant:fallback"}
 HOOK_NOISE = ("Номер этого сообщения", "Сводка правил")
