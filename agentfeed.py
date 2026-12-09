@@ -201,6 +201,7 @@ EVENT_KINDS = {"attachment:hook_additional_context", "attachment:hook_blocking_e
                "attachment:hook_cancelled", "attachment:compact_file_reference", "system:compact_boundary",
                "system:api_error", "system:model_refusal_fallback", "system:model_fallback", "system:local_command", "system:scheduled_task_fire",
                "system:informational",
+               "system:model_refusal_no_fallback",              # 2.1.340: модель отказала, запасной нет — ход кончился без ответа (09.12)
                "attachment:routine_fire",                       # 2.1.339: ход запущен по расписанию (routine) — как scheduled_task_fire (08.12)
                "attachment:hook_non_blocking_error"}            # 2.1.339: хук упал, ход идёт дальше — видно, что прибор сломан (08.12)
 KNOWN = EVENT_KINDS | {
@@ -286,6 +287,9 @@ def event_item(d, k):
         return {"emoji": "⚠️", "title": "ошибка запроса к модели" + (f": {_cut(d.get('content'), 200)}" if d.get("content") else ""), "ok": False}
     if k == "system:model_refusal_fallback":
         return {"emoji": "🔁", "title": "модель отказала — ответ другой моделью"}
+    if k == "system:model_refusal_no_fallback":     # примера в своих записях нет (у нас 2.1.334) — текст берём осторожно
+        t = str(d.get("content") or "").strip()
+        return {"emoji": "⛔", "title": "модель отказалась отвечать, запасной модели нет" + (f": {_cut(t, 200)}" if t else ""), "ok": False}
     if k == "system:model_fallback":        # 2.1.337 (07.12): основная модель не ответила — ход продолжен запасной
         t = str(d.get("content") or "").strip()
         return {"emoji": "🔁", "title": "модель недоступна — ход идёт запасной моделью" + (f": {_cut(t, 200)}" if t else "")}
