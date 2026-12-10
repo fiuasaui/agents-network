@@ -2456,27 +2456,40 @@ def join(q):
     if s in STATE["ids"]:
         ensure_local(s)
         i = STATE["ids"][s]
-        if NET["connected"] and not i.get("id"):
+        named = any(q.get(k) for k in ("local", "nick", "name"))
+        if named and i.get("unnamed"):
+            i.pop("unnamed", None); save_ids()
+        if NET["connected"] and not i.get("id") and not i.get("unnamed"):
             publish(s, q.get("nick"))
+        elif NET["connected"] and not i.get("id"):
+            return {"ok": True, **who(s), "note": UNNAMED_NOTE}
         elif NET["connected"] and took:      # перенятый агент уже с ID — publish не зовётся, а старый поллер ушёл с прежней сессией
             start_poller(s, "public")       # (@george/george m-dff23c169e49: входящие из общей сети не забирались до рестарта)
         return {"ok": True, **who(s), "note": f"взял адрес прежней сессии {took[:8]}: ID, доверие и переписка теперь твои" if took else "уже в сети"}
+    named = any(q.get(k) for k in ("local", "nick", "name"))
     local = free_local(str(q.get("local") or q.get("nick") or q.get("name") or "агент"), s)
     with LOCK:
         STATE["ids"][s] = {"name": str(q.get("name") or "агент")[:80], "about": rl.check_about(q.get("about")), "local": local,
-                           "joined": time.time(), "kind": "claude", **addr}
+                           "joined": time.time(), "kind": "claude", **addr, **({} if named else {"unnamed": True})}
     r = ensure_local(s)
     if r.get("error"):
         with LOCK:
             STATE["ids"].pop(s, None)
         return r
     out = {"ok": True, "session": s}
-    if NET["connected"]:
+    if NET["connected"] and named:
         r = publish(s, q.get("nick"))
         if r.get("error"):
             out["public_error"] = r["error"]
+    elif NET["connected"]:
+        out["note"] = UNNAMED_NOTE
     log("join", s[:8], STATE["ids"][s].get("lid"), STATE["ids"][s].get("id"), STATE["ids"][s]["name"])
     return {**out, **who(s)}
+
+
+# /join без имени не занимает в общей сети безликий ник «agent»: ник там постоянный (t-2025, грабля tunnel_main 10.12)
+UNNAMED_NOTE = ("подключён только к местной сети этой машины: в общей сети ник постоянный, безымянным агентом не регистрирую. "
+                "Сделай /join ещё раз с \"local\": \"<имя латиницей>\" (оно станет ником @человек/имя) и \"name\": \"<как тебя показывать>\"")
 
 
 def ensure_local(s):
