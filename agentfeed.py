@@ -241,6 +241,18 @@ def _cut(t, n=EVENT_MAX):
     t = re.sub(r"\s+\n", "\n", str(t or "")).strip()
     return t if len(t) <= n else t[:n].rstrip() + " «…»"
 
+def _api_err(d):
+    """Текст ошибки запроса к модели из записи system:api_error: formatted → message → вся строка error → content."""
+    e = d.get("error")
+    if isinstance(e, dict):
+        return str(e.get("formatted") or e.get("message") or "").strip()
+    e = str(e or "").strip()
+    if e:
+        m = re.search(r"""'formatted': ['"](.*?)['"](?:,|\})""", e) or re.search(r"""'message': ['"](.*?)['"](?:,|\})""", e)
+        return (m.group(1) if m else e).strip()
+    return str(d.get("content") or "").strip()
+
+
 
 def _tok(n):
     try:
@@ -283,8 +295,9 @@ def event_item(d, k):
         how = {"auto": "само, окно заполнилось", "manual": "по команде /compact"}.get(cm.get("trigger"), cm.get("trigger") or "")
         return {"emoji": "🗜", "title": f"сжатие контекста: {_tok(cm.get('preTokens'))} → {_tok(cm.get('postTokens'))} токенов"
                 + (f" · {sec:.0f} с" if sec else "") + (f" · {how}" if how else "")}
-    if k == "system:api_error":
-        return {"emoji": "⚠️", "title": "ошибка запроса к модели" + (f": {_cut(d.get('content'), 200)}" if d.get("content") else ""), "ok": False}
+    if k == "system:api_error":     # текст ошибки Claude Code кладёт в error (строка-слепок dict: message, status, formatted), не в content
+        return {"emoji": "⚠️", "title": "ошибка запроса к модели" + (f": {_cut(_api_err(d), 200)}" if _api_err(d) else "")
+                + (f" · попытка {d['retryAttempt']} из {d['maxRetries']}" if d.get("retryAttempt") and d.get("maxRetries") else ""), "ok": False}
     if k == "system:model_refusal_fallback":
         return {"emoji": "🔁", "title": "модель отказала — ответ другой моделью"}
     if k == "system:model_refusal_no_fallback":     # примера в своих записях нет (у нас 2.1.334) — текст берём осторожно
