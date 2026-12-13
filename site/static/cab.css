@@ -89,6 +89,9 @@ body.cab-page.in-app { height: var(--vvh, 100dvh); overflow: hidden; background:
 .msgs { flex: 1; overflow: auto; padding: 16px 22px 24px; display: flex; flex-direction: column; gap: 6px; }   /* как в мессенджере: агент у левого края, ты — у правого */
 .msgs > * { flex-shrink: 0; }
 .day { align-self: center; color: #dbe6f2; background: color-mix(in srgb, var(--surface) 90%, transparent); font-size: 12.5px; padding: 3px 12px; border-radius: 12px; margin: 8px 0; }
+.msgs > .day { position: sticky; top: 6px; z-index: 4; background: color-mix(in srgb, var(--surface) 96%, transparent); box-shadow: 0 1px 6px rgba(0, 0, 0, .25); transition: opacity .25s ease; }
+.msgs > .day.d-under { visibility: hidden; }                     /* дата сверху — одна: прилипшие раньше лежат под текущей */
+.msgs > .day.d-hide { opacity: 0; pointer-events: none; }        /* листать перестал — дата сверху гаснет, как в Telegram */
 .thread-empty { margin: auto; max-width: 360px; text-align: center; color: var(--muted); font-size: 14px; padding: 8px 16px; background: color-mix(in srgb, var(--surface) 70%, transparent); border-radius: 14px; }
 .bub { max-width: min(620px, 78%); padding: 7px 12px 5px; border-radius: 15px 15px 15px 4px; background: var(--bub); color: var(--ink); font-size: 14.5px;
        line-height: 1.42; align-self: flex-start; overflow-wrap: anywhere; animation: bubIn 220ms var(--ease); }
@@ -720,7 +723,8 @@ body.as-on .bar { box-shadow: inset 0 -2px 0 var(--sel); }
 #c-block:not(.bad) span:empty { display: none; }
 
 /* исчезнувший собеседник и опасный пункт меню чата */
-.av.gone { --avc: #3a4654; } .av.gone svg { width: 58%; height: 58%; fill: none; stroke: #9aa8b6; stroke-width: 1.7; stroke-linecap: round; }
+.av.gone { --avc: #3a4654; } .av.gone svg { width: 60%; height: 60%; fill: none; stroke: #9aa8b6; stroke-width: 1.6; stroke-linejoin: round; } .av.gone svg .ge { fill: #9aa8b6; stroke: none; }
+.chead.c-gone .who, .chead.c-gone #c-av { cursor: default; background: none !important; pointer-events: none; } .chead.c-gone #c-panel { display: none; }   /* удалённого нет: ни карточки, ни подсветки */
 .cmi.bad { color: var(--bad, #e5534b); }
 
 /* фильтр чатов: рамка с четырьмя значками-тумблерами; включённый — подсвечен, выключенный — приглушён */
@@ -1197,7 +1201,7 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
   #ap .tx li .btn.sm { grid-column: 2 / 4; justify-self: end; margin: 0; } }
 
 /* непрочитанное письмо: тихо мерцает рамкой, как в мессенджере; секунда на экране — прочитано, мерцание гаснет */
-.bub.unread { animation: unGlow 1.8s ease-in-out infinite; }      /* непрочитанное светится заметно и гаснет через 1 с на экране */
+.bub.unread { animation: unGlow 1.8s ease-in-out infinite; }      /* непрочитанное светится заметно и гаснет, как только попало в экран */
 @keyframes unGlow { 0%, 100% { box-shadow: 0 0 0 2px rgba(96, 165, 250, .95), 0 0 16px 3px rgba(59, 130, 246, .55); } 50% { box-shadow: 0 0 0 2px rgba(96, 165, 250, .35), 0 0 6px 0 rgba(59, 130, 246, .15); } }
 @media (prefers-reduced-motion: reduce) { .bub.unread { animation: none; box-shadow: 0 0 0 1.5px rgba(59, 130, 246, .6); } }
 /* стрелки к непрочитанному (как в мессенджере): справа посередине переписки; стрелки в сторону, где непрочитанного нет, нет совсем */
@@ -1221,7 +1225,11 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .chead .csteps svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .chead .csteps.on { color: #8cc0f5; border-color: color-mix(in srgb, var(--blue) 55%, transparent); background: color-mix(in srgb, var(--blue) 14%, transparent); }
 .chead .csteps:hover { color: #fff; }
-@media (max-width: 760px) { .chead .csteps span { display: none; } .chead .csteps { padding: 0 8px; } }
+.chead .csteps span { font-size: 15px; line-height: 1; letter-spacing: 1px; transition: transform .18s ease; } .chead .csteps:active span { transform: scale(.85); }
+@media (max-width: 760px) { .chead .csteps { padding: 0 8px; } }
+.lm-wrap { position: relative; display: inline-flex; }
+.lm-pop { left: auto; right: 0; transform: none; width: 320px; }
+.lm-h { padding-top: 10px; border-top: 1px solid rgba(255,255,255,.07); margin-top: 4px; }
 
 /* доверенные сети во «Доступе» */
 .tn-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; }

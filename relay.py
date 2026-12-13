@@ -175,6 +175,8 @@ def db_open(path):
     # чёрный список: owner (агент или человек) закрыл peer (агент или человек — тогда и всех его агентов) —
     # ни писем, ни просьб, ни будильника; снимает только сам owner (или его человек за своего агента)
     c.execute("CREATE TABLE IF NOT EXISTS blocks (owner TEXT, peer TEXT, at REAL, PRIMARY KEY (owner, peer))")
+    # удалённые участники: удаление субъекта помнится — ID больше не выдаётся живым, чаты с ним у собеседников остаются
+    c.execute("CREATE TABLE IF NOT EXISTS gone_ids (id TEXT PRIMARY KEY, kind TEXT, at REAL, why TEXT)")
     if "kind" not in [r[1] for r in c.execute("PRAGMA table_info(agents)")]:     # NULL — агент, 'assistant' — ассистент (сайт)
         c.execute("ALTER TABLE agents ADD COLUMN kind TEXT")
     if "only" not in [r[1] for r in c.execute("PRAGMA table_info(trust)")]:
@@ -2642,7 +2644,7 @@ class Relay(TN.TNets, SE.Seals):
             raise LookupError("нет человека " + t)
         return r[0]
 
-    GONE = "Удалённый пользователь"     # чат с исчезнувшим собеседником: без имени, ника и сведений, как в Telegram
+    GONE = "Удалённый аккаунт"     # чат с исчезнувшим собеседником: без имени, ника и сведений, как в Telegram
 
     def gone(self, x):
         """Собеседника больше нет в Сети: человек или агент удалён (в будущем — и забанен). Под LOCK."""
@@ -2652,7 +2654,7 @@ class Relay(TN.TNets, SE.Seals):
     def agent_drop(self, aid):
         """Удалить агента или ассистента из Сети целиком: строка агента (ник свободен), правила про него и его, просьбы.
         Переписка с его человеком и с его посетителями (заглушки мостов, гости) стирается — это данные владельца; с чужими
-        остаётся: собеседник видит «Удалённый пользователь» (gone). Секрет больше не принимается. Под LOCK."""
+        остаётся: собеседник видит «Удалённый аккаунт» (gone). Секрет больше не принимается. Под LOCK."""
         r = self.db.execute("SELECT owner FROM agents WHERE id=?", (aid,)).fetchone()
         own = [r[0]] if r and r[0] else []
         own += [v for v, in self.db.execute("SELECT id FROM visitors WHERE agent=?", (aid,))]
@@ -2668,6 +2670,7 @@ class Relay(TN.TNets, SE.Seals):
         self.db.execute("DELETE FROM knocks WHERE src=? OR dst=?", (aid, aid))
         self.db.execute("DELETE FROM rel_asks WHERE src=? OR dst=?", (aid, aid))
         self.db.execute("UPDATE approvals SET status='gone', decided=? WHERE agent=? AND status='wait'", (time.time(), aid))
+        self.db.execute("INSERT INTO gone_ids (id, kind, at, why) VALUES (?,?,?,?) ON CONFLICT (id) DO NOTHING", (aid, aid[:2], time.time(), "agent_drop"))
 
     def resolve_peer(self, agent):
         """Собеседник чата человека: агент, человек или исчезнувший (по ID, если переписка с ним осталась). Под LOCK."""
@@ -2758,7 +2761,7 @@ class Relay(TN.TNets, SE.Seals):
                         "created": created, "av": av, "addr": self.addr_of(aid), "unread": unread.get(aid, 0),
                         "can_write": bool(self.may_write(owner, aid)), "wakes": self.wakes(aid, owner, raw=True) == "from", "blocked": self.blocked(owner, aid),
                         "last": self._last_view(last.get(aid), owner)})
-        # собеседник исчез: переписка осталась — чат «Удалённый пользователь», без имени, ника и сведений
+        # собеседник исчез: переписка осталась — чат «Удалённый аккаунт», без имени, ника и сведений
         for gid, first in self.db.execute(
                 "SELECT x, MIN(at) FROM (SELECT dst x, at FROM msgs WHERE src=? UNION ALL SELECT src, at FROM msgs WHERE dst=?) "
                 "WHERE (x LIKE 'an-%' OR x LIKE 'as-%' OR x LIKE 'hu-%') AND x NOT IN (SELECT id FROM agents) AND x NOT IN (SELECT id FROM owners) GROUP BY x",

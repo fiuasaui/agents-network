@@ -520,6 +520,13 @@ class Reader:
             if bl and bl[-1].get("t") == "say":
                 bl[-1]["text"] = shown(bl[-1]["text"])
             bl.append(x)
+        # ошибку (нет подписки, лимит, сеть) Claude Code пишет записью assistant от модели <synthetic> с isApiErrorMessage —
+        # это голос Claude Code, а не слова агента: плашкой ошибки, как system:api_error
+        if d.get("isApiErrorMessage") or msg.get("model") == "<synthetic>":
+            t = " ".join(str(b.get("text") or "") for b in c if isinstance(b, dict) and b.get("type") == "text").strip()
+            if t and len(bl) < MAX_BLOCKS:
+                put({"t": "tools", "items": [{"emoji": "⚠️", "title": "ошибка Claude Code: " + _cut(t, 300), "ok": False, "ts": at, "te": at}], "req": rq})
+            return cur["turn"]
         for b in c:
             if not isinstance(b, dict) or len(bl) >= MAX_BLOCKS:
                 continue

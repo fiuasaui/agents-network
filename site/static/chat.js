@@ -33,7 +33,8 @@ function chatPreview(c) {
 }
 // вид участника строки чатов: значок у каждого — человек, агент, ассистент
 // исчезнувший собеседник: серый силуэт, без имени и сведений — как «Удалённый аккаунт» в Telegram
-const GONE_AV = '<span class="av gone" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="4"/><path d="M4.5 20c1.2-3.6 4-5.5 7.5-5.5s6.3 1.9 7.5 5.5"/></svg></span>';
+// призрак вместо аватара: удалённый аккаунт, агент или ассистент — ни лица, ни карточки
+const GONE_AV = '<span class="av gone" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5a6.5 6.5 0 0 0-6.5 6.5v10.2l2.2-1.5 2.2 1.5 2.1-1.5 2.1 1.5 2.2-1.5 2.2 1.5V10A6.5 6.5 0 0 0 12 3.5z"/><circle class="ge" cx="9.6" cy="10.4" r="1.1"/><circle class="ge" cx="14.4" cy="10.4" r="1.1"/></svg></span>';
 function chatType(c) { return c.human || c.type === 'human' ? 'human' : c.assistant || c.type === 'assistant' ? 'assistant' : 'agent'; }
 function chatName(c) { return c.name && c.name !== 'агент' ? c.name : '@' + (c.nick || c.id); }
 
@@ -324,6 +325,7 @@ function paintHead() {
   if (CH.sel === SYS) return paintSysHead();
   const c = cur(); if (!c) return;
   const [st, on] = seenText(c.seen, CH.now, c.on_at);
+  $('chead').classList.toggle('c-gone', !!c.deleted);
   if (c.deleted) {       // собеседника нет: только имя-заглушка, ни адреса, ни кнопок, ни поля ввода
     $('c-av').className = 'av gone'; $('c-av').innerHTML = GONE_AV.replace(/^<span[^>]*>|<\/span>$/g, '');
     $('c-name').textContent = chatName(c); $('c-sub').innerHTML = '';
@@ -446,15 +448,49 @@ if ($('unUp')) { $('unUp').addEventListener('click', () => unreadJump(-1)); $('u
   $('msgs').addEventListener('scroll', paintUnreadNav, { passive: true }); addEventListener('resize', paintUnreadNav, { passive: true });
   new MutationObserver(paintUnreadNav).observe($('msgs'), { childList: true, subtree: true }); }
 
-// «Ходы» в шапке: показать или спрятать работу агента или ассистента в ленте; без ходов — только письма
+// дата сверху, как в Telegram: разделители дней липнут к верху ленты (CSS sticky), виден только последний прилипший —
+// день, который сейчас на экране; настоящий разделитель, доехав до верха, его замещает. Прилипший показан, пока листаешь, и гаснет
+// через 1,2 с после остановки; разделитель на своём месте в ленте виден всегда
+const DSTK = { raf: 0, idle: 0, moving: false };
+function dayStick() {
+  DSTK.raf = 0; const box = $('msgs'); if (!box || box.hidden) return;
+  const ds = box.querySelectorAll(':scope > .day'); if (!ds.length) return;
+  // место прилипания: верх ленты + её отступ + top разделителя из CSS
+  const top = box.getBoundingClientRect().top + parseFloat(getComputedStyle(box).paddingTop) + parseFloat(getComputedStyle(ds[0]).top) + 1;
+  let cur = null; const stuck = [];
+  if (box.scrollTop > 0) for (const d of ds) { if (d.getBoundingClientRect().top <= top) stuck.push(d); else break; }
+  // прилипший — тот, кого уже обогнал следующий элемент ленты: у разделителя на своём месте сосед снизу стоит вплотную
+  if (stuck.length) { const d = stuck[stuck.length - 1], nx = d.nextElementSibling; if (!nx || nx.getBoundingClientRect().top < d.getBoundingClientRect().bottom) cur = d; }
+  for (const d of ds) { d.classList.toggle('d-under', d !== cur && stuck.includes(d)); d.classList.toggle('d-stuck', d === cur); d.classList.toggle('d-hide', d === cur && !DSTK.moving); }
+}
+const dayStickSoon = () => { if (!DSTK.raf) DSTK.raf = requestAnimationFrame(dayStick); };
+if ($('msgs')) {
+  $('msgs').addEventListener('scroll', () => { DSTK.moving = true; clearTimeout(DSTK.idle); DSTK.idle = setTimeout(() => { DSTK.moving = false; dayStickSoon(); }, 1200); dayStickSoon(); }, { passive: true });
+  new MutationObserver(dayStickSoon).observe($('msgs'), { childList: true });
+}
+
+// «Что видно в ленте» в шапке: все ходы · только сообщения · сводка четырёх видов; помнится на собеседника.
+// Переключатель по кругу: нажатие — следующий режим, на кнопке 1–2 значка, при наведении — что сейчас и что дальше
+const LMODES = [
+  { m: 'msgs', e: '💬', t: 'Только сообщения', s: 'Работа агента не видна' },
+  { m: 'all', e: '🧠', t: 'Все ходы', s: 'Размышления, инструменты и письма — по ходу работы' },
+  { m: 'sum1', e: '📋', t: 'Сводка между твоими сообщениями', s: 'Работа одной панелью, делит её только твоё сообщение' },
+  { m: 'sum2', e: '📋✉️', t: 'Сводка и письма агентам', s: 'Письма агента другим агентам и их ответы видны и делят сводку' },
+  { m: 'sum3', e: '📋💬', t: 'Сводка и текст агента', s: 'Ещё его фразы перед инструментами' },
+  { m: 'sum4', e: '📋🧠', t: 'Сводка и размышления', s: 'Ещё первые строки размышлений' },
+];
 function stepsPaint() {
   const b = $('c-steps'); if (!b) return;
   const on = !!(window.SVF && window.SVF.active());
   b.hidden = !on; if (!on) return;
-  const st = window.SVF.stepsOn(); b.classList.toggle('on', st); b.setAttribute('aria-pressed', st ? 'true' : 'false');
-  b.dataset.tip = st ? 'Ходы видны: размышления, вызовы инструментов, письма по ходу. Нажми — останутся только сообщения' : 'Ходы спрятаны — видны только сообщения. Нажми, чтобы снова показать работу';
+  const m = window.SVF.modeOf(), i = Math.max(0, LMODES.findIndex((x) => x.m === m)), o = LMODES[i], nx = LMODES[(i + 1) % LMODES.length];
+  b.classList.toggle('on', m !== 'msgs'); b.querySelector('span').textContent = o.e;
+  b.setAttribute('aria-label', 'Лента: ' + o.t + '. Нажми — ' + nx.t.toLowerCase());
+  b.dataset.tipH = o.t; b.dataset.tip = o.s + '. Нажми — ' + nx.e + ' ' + nx.t.toLowerCase();
 }
-if ($('c-steps')) $('c-steps').addEventListener('click', () => { if (!window.SVF || !window.SVF.active()) return; window.SVF.steps(!window.SVF.stepsOn()); stepsPaint(); });
+if ($('c-steps')) $('c-steps').addEventListener('click', (e) => { e.stopPropagation(); if (!window.SVF || !window.SVF.active()) return;
+  const i = LMODES.findIndex((x) => x.m === window.SVF.modeOf());
+  window.SVF.mode(LMODES[(i + 1) % LMODES.length].m); stepsPaint(); });
 
 function closeChat() {
   if (window.SVF) window.SVF.close(); $('conv').classList.remove('asvc', 'sysv');
@@ -777,28 +813,28 @@ async function pullThread(first, wait) {
   return true;
 }
 
-// прочитано — когда человек долистал до письма: половина письма на экране (или
-// половина экрана у длинного) 300 мс, вкладка видна и в фокусе; отметки уходят пачкой
-const SEEN = { io: null, t: {}, q: new Set(), timer: null };
+// прочитано — в тот же миг, как письмо попало в экран: половина письма (или половина
+// экрана у длинного), вкладка видна и в фокусе; вид меняется сразу, отметки серверу уходят пачкой через 150 мс
+const SEEN = { io: null, q: new Set(), timer: null, raf: 0 };
 function seenObserve(b) {
   if (CH.as) return;
   if (!SEEN.io) SEEN.io = new IntersectionObserver((es) => { for (const e of es) {
     const b = e.target, mid = b.dataset.mid;
     const enough = e.intersectionRatio >= 0.5 || e.intersectionRect.height >= e.rootBounds.height * 0.5;
-    if (e.isIntersecting && enough) { if (!SEEN.t[mid]) SEEN.t[mid] = setTimeout(() => seenFire(b), 1000); }   // секунда на экране — прочитано
-    else { clearTimeout(SEEN.t[mid]); delete SEEN.t[mid]; }
+    if (e.isIntersecting && enough) seenFire(b);
   } }, { root: $('msgs'), threshold: [0, 0.25, 0.5, 0.75, 1] });
   SEEN.io.observe(b); paintUnreadNav();
 }
 function seenFire(b) {
-  const mid = b.dataset.mid; delete SEEN.t[mid];
+  const mid = b.dataset.mid;
   if (document.hidden || !document.hasFocus() || !b.isConnected || !b.classList.contains('unread')) return;
   b.classList.remove('unread'); SEEN.io.unobserve(b);
-  const m = CH.msgs.find((x) => x.mid === mid); if (m) { m.delivered = true; tcPut(CH.sel); }
+  const m = CH.msgs.find((x) => x.mid === mid); if (m) m.delivered = true;
   if (window.SVF && window.SVF.unreadOf) window.SVF.unreadOf(mid);      // письмо в ленте ходов: после перерисовки не замерцает снова
-  paintUnreadNav();
-  const c = cur(); if (c && c.unread && !b.classList.contains('sysc')) { c.unread--; paintRows(); }   // запрос считается, пока ждёт ответа, а не пока не прочитан
-  SEEN.q.add(mid); clearTimeout(SEEN.timer); SEEN.timer = setTimeout(seenFlush, 400);
+  const c = cur(); if (c && c.unread && !b.classList.contains('sysc')) c.unread--;   // запрос считается, пока ждёт ответа, а не пока не прочитан
+  // кнопки «к непрочитанному» и список чатов — один раз на кадр: на открытии в экран попадает десяток писем сразу
+  if (!SEEN.raf) SEEN.raf = requestAnimationFrame(() => { SEEN.raf = 0; paintUnreadNav(); paintRows(); tcPut(CH.sel); });   // и снимок кэша — раз на кадр
+  SEEN.q.add(mid); clearTimeout(SEEN.timer); SEEN.timer = setTimeout(seenFlush, 150);
 }
 async function seenFlush() {
   if (!SEEN.q.size || !CH.sel) return;
@@ -806,7 +842,9 @@ async function seenFlush() {
   // не дошло — повтор через 5 с: иначе письмо прочитано только в кэше браузера, а у сервера висит непрочитанным
   try { await api('/api/seen', { agent: CH.sel, mids }); } catch (e) { mids.forEach((m) => SEEN.q.add(m)); clearTimeout(SEEN.timer); SEEN.timer = setTimeout(seenFlush, 5000); }
 }
-window.addEventListener('focus', () => { for (const b of $('msgs').querySelectorAll('.bub.unread')) { SEEN.io && SEEN.io.unobserve(b); seenObserve(b); } });
+// вернулся на вкладку — что уже в экране, прочитано сразу: наблюдатель сам не сработает, видимость письма не менялась
+const seenAgain = () => { if (document.hidden || !document.hasFocus()) return; for (const b of $('msgs').querySelectorAll('.bub.unread')) { SEEN.io && SEEN.io.unobserve(b); seenObserve(b); } };
+window.addEventListener('focus', seenAgain); document.addEventListener('visibilitychange', seenAgain);
 
 // у своих писем галочка «агент получил» ставится, когда воркер забрал почту — сверяем раз в опрос
 let TICKS_AT = 0;
