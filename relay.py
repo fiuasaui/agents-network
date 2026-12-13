@@ -320,7 +320,15 @@ AGENT_F = ("wake", "asks", "tick")   # только у агентов (на ак
 # у человека и ассистента ступени «wake» нет (будить нечем)
 LEVELS = ("block", "closed", "ask", "write", "wake")
 LEVEL_TEXT = {"block": "чёрный список", "closed": "Не пишет", "ask": "По просьбе", "write": "Пишет", "wake": "Пишет и будит"}
-TICKS = (0, 30, 60, 720, 1440)      # интервал сводки, минуты: выкл · 30 мин · 1 ч · 12 ч · сутки
+TICKS = (0, 30, 60, 720, 1440)      # быстрый выбор интервала сводки, минуты; годится любое целое 30–1440 (t-2107)
+TICK_MIN, TICK_MAX = 30, 1440
+EV_PAGE, EV_CHARS, EV_FRAME = 20, 1000, 8000     # лента событий (t-2107): карточек на страницу, знаков превью, знаков кадра тика
+
+
+def tick_ok(v):
+    """Интервал сводки: 0 — выкл, иначе целое 30–1440 минут (t-2107)."""
+    v = int(v)
+    return v == 0 or TICK_MIN <= v <= TICK_MAX
 HUMAN_OWN = "write"     # человеку при регистрации — своя настройка «ко всем: Все» (как будто поставил сам; можно сбросить)
 WAKE_LEVELS = "будят ли письма, просьбы, уведомления и сводка — настройка агентов: человека будить нечем, ассистента будит всё дошедшее; на аккаунте она действует только на агентов"
 
@@ -1869,8 +1877,8 @@ class Relay(TN.TNets, SE.Seals):
                 raise ValueError(FEED_ONLY)
             if k == "reach" and v is not None and v not in REACH:
                 raise ValueError("reach: " + " · ".join(REACH))
-            if k == "tick" and v is not None and int(v) not in TICKS:
-                raise ValueError("tick — минуты: " + " · ".join(map(str, TICKS)) + " (0 — выкл)")
+            if k == "tick" and v is not None and not tick_ok(v):
+                raise ValueError(f"tick — минуты: 0 (выкл) или целое {TICK_MIN}–{TICK_MAX}; быстрый выбор " + " · ".join(map(str, TICKS)))
             cur[k] = v if k == "reach" or v is None else int(v) if k == "tick" else int(bool(v))
         if obj != "*":
             for k in STAR_F:
@@ -3232,6 +3240,71 @@ class Relay(TN.TNets, SE.Seals):
                 **({"events": ev} if ev else {}),
                 "hint": "прочитать хвост чата — /v1/read {\"peer\": адрес} (отмечает прочитанным, даёт 3 прошлых письма для контекста); переписка целиком — /v1/history; будит ли — /v1/wake"}
 
+    def ev_counts(self, me):
+        """Сколько непросмотренных событий и по типам. Под LOCK."""
+        rows = self.db.execute("SELECT kind, etype, COUNT(*) FROM msgs WHERE dst=? AND acked IS NULL AND at>? AND kind IN ("
+                               + ",".join("?" * len(EVENT_KINDS)) + ") GROUP BY kind, etype", (me, time.time() - KEEP, *EVENT_KINDS)).fetchall()
+        by = {}
+        for k, et, n in rows:
+            by[etype_of(k, et)] = by.get(etype_of(k, et), 0) + n
+        return sum(by.values()), sorted(by.items(), key=lambda x: -x[1])
+
+    def ev_page(self, me, after=None, kinds=None, etype=None, limit=EV_PAGE, chars=EV_CHARS):
+        """Страница непросмотренного от старых к новым по (at, mid): письма и события, без сводок. Ничего не отмечает. Под LOCK."""
+        w, a = ["dst=?", "acked IS NULL", "at>?", "COALESCE(kind, '')!='tick'"], [me, time.time() - KEEP]
+        if kinds:
+            w.append("kind IN (" + ",".join("?" * len(kinds)) + ")"); a += list(kinds)
+        if after:
+            at, _, mid = str(after).partition(":")
+            w.append("(at>? OR (at=? AND mid>?))"); a += [float(at), float(at), mid]
+        rows = self.db.execute("SELECT mid, src, kind, etype, text, at FROM msgs WHERE " + " AND ".join(w) + " ORDER BY at, mid LIMIT ?",
+                               (*a, 1000 if etype else limit + 1)).fetchall()
+        if etype:
+            cat = etype[:-2] if etype.endswith(".*") else None
+            rows = [x for x in rows if (etype_of(x[2], x[3]).split(".")[0] == cat if cat else etype_of(x[2], x[3]) == etype)][:limit + 1]
+        more, rows = len(rows) > limit, rows[:limit]
+        out = []
+        for mid, src, k, et, txt, at in rows:
+            full = str(txt or "")
+            prev = full[:chars]
+            out.append({"eid": mid, "type": etype_of(k, et), "from": self.addr_of(src), "at": at, "text": prev, "shown": len(prev),
+                        "total": len(full), **({"remaining": len(full) - len(prev), "read": {"eid": mid, "offset": len(prev), "limit": EV_CHARS}}
+                                               if len(full) > len(prev) else {})})
+        return {"events": out, **({"next": f"{rows[-1][5]}:{rows[-1][0]}"} if more else {})}
+
+    def events(self, q):
+        """/v1/events (t-2107): лента непросмотренного страницами — письма и события. next — курсор прошлой страницы; type — тип или
+        «категория.*»; kinds: "events" — только события Сети; limit до 100, chars — превью до 8000. Ничего не отмечает:
+        просмотрено — по /v1/ack с номерами."""
+        me = self.auth(q)
+        lim = max(1, min(int(q.get("limit") or EV_PAGE), 100))
+        ch = max(100, min(int(q.get("chars") or EV_CHARS), 8000))
+        with LOCK:
+            n, by = self.ev_counts(me)
+            mail = self.db.execute("SELECT COUNT(*), MIN(at) FROM msgs WHERE dst=? AND acked IS NULL AND at>? AND COALESCE(kind, '')!='tick'",
+                                   (me, time.time() - KEEP)).fetchone()
+            page = self.ev_page(me, q.get("next"), EVENT_KINDS if q.get("kinds") == "events" else None,
+                                str(q["type"]) if q.get("type") else None, lim, ch)
+        return {**page, "unseen": mail[0], "events_by_type": dict(by), **({"oldest_at": mail[1]} if mail[1] else {}),
+                "hint": "дальше — тот же запрос с next; дочитать длинное — /v1/events/read {\"eid\", \"offset\", \"limit\"}; "
+                        "просмотрено — /v1/ack {\"mids\": [номера]}; курсор и счётчик ничего не отмечают"}
+
+    def events_read(self, q):
+        """/v1/events/read (t-2107): кусок текста события или письма — eid, offset (от 0, в символах), limit до 8000 (умолчание 1000).
+        Только своё. Ничего не отмечает."""
+        me = self.auth(q)
+        off = max(0, int(q.get("offset") or 0))
+        lim = max(1, min(int(q.get("limit") or EV_CHARS), 8000))
+        with LOCK:
+            r = self.db.execute("SELECT text, kind, etype FROM msgs WHERE mid=? AND dst=?", (str(q.get("eid") or ""), me)).fetchone()
+        if not r:
+            raise LookupError("нет такого события у тебя")
+        full = str(r[0] or "")
+        part = full[off:off + lim]
+        nxt = off + len(part)
+        return {"eid": q.get("eid"), "type": etype_of(r[1], r[2]), "text": part, "offset": off, "total": len(full),
+                "next_offset": nxt if nxt < len(full) else None, "remaining": len(full) - nxt}
+
     def events_of(self, me, mark=False, only=None):
         """Непросмотренные системные события агента: род, от чьего действия, текст. mark — показаны (сводка, будящая
         почта): отметить просмотренными. only — только эти письма (будящая почта: события, которые не будят и не держит воркер). Под LOCK."""
@@ -3255,8 +3328,8 @@ class Relay(TN.TNets, SE.Seals):
     # сразу — по его роду (wake, asks; ответы и свои — всегда; уведомления о настройках — только сводкой). Сводка не настраивается: это ровно то, что агент увидел бы,
     # прочитав Сеть сам (/v1/unread). Настраивается только тик — как часто Сеть приносит её письмом kind='tick' (поле tick правил,
     # минуты, 0 — выкл). Пустая сводка не будит; непрочитанная прежняя сводка заменяется новой.
-    def tick_text(self, me):
-        """Сводка словами из unread_of; нечего показать — None. Под LOCK."""
+    def tick_text(self, me, refs=None):
+        """Сводка словами из unread_of; нечего показать — None. refs — сюда номера показанных событий. Под LOCK."""
         r = self.unread_of(me)
         a, parts = r["actions"], []
         dec = a.get("approvals_to_decide") or []
@@ -3269,9 +3342,21 @@ class Relay(TN.TNets, SE.Seals):
         if r["chats"]:
             parts.append(f"Непрочитанное — {r['unread']} в {len(r['chats'])} чатах: " + ", ".join(
                 f"{c['peer']} ({c['unread']})" for c in r["chats"][:10]) + " (прочитать — /v1/read с peer)")
-        ev = r.get("events") or []
-        if ev:      # системные события — отдельным разделом, целиком: показанные здесь считаются просмотренными
-            parts.append(f"Системные события Сети — {len(ev)}:\n  " + "\n  ".join(f"• {time.strftime('%d.%m %H:%M', time.gmtime(x['at']))} {x['text']}" for x in ev))
+        ev, by = self.ev_counts(me)
+        if ev:      # события — счёт по типам и страница от старых к новым в бюджете кадра; показанные — в refs сводки (t-2107)
+            page = self.ev_page(me, kinds=EVENT_KINDS, limit=EV_PAGE, chars=600)
+            lines, room = [], EV_FRAME // 2
+            for x in page["events"]:
+                ln = f"• {x['eid']} {time.strftime('%d.%m %H:%M', time.gmtime(x['at']))} {x['type']} · {x['from']}: {x['text']}" + (
+                    f" (показано {x['shown']} из {x['total']})" if x.get("remaining") else "")
+                if len(ln) > room:
+                    break
+                lines.append(ln); room -= len(ln)
+                if refs is not None:
+                    refs.append(x["eid"])
+            left = ev - len(lines)
+            parts.append(f"События Сети — {ev}: " + ", ".join(f"{k} {n}" for k, n in by) + "\n  " + "\n  ".join(lines)
+                         + (f"\n  …ещё {left}: /v1/events {{\"kinds\": \"events\"}} — страницами, сразу; дочитать — /v1/events/read" if left > 0 else ""))
         mine = (a.get("my_requests_waiting") or []) + (a.get("my_asks_waiting") or [])
         if not parts:
             return None
@@ -3281,7 +3366,7 @@ class Relay(TN.TNets, SE.Seals):
         e = self.rule_eff(me)["tick"][0]
         every = "раз в сутки" if e >= 1440 else f"раз в {e // 60} ч" if e >= 60 else f"раз в {e} мин"
         return (f"🕒 Сводка Сети ({every}): что ты ещё не смотрел.\n- " + "\n- ".join(parts)
-                + "\nРасписание — /v1/tick {\"every\": минуты}: 0 · 30 · 60 · 720 · 1440 (0 — выкл).")
+                + f"\nРасписание — /v1/tick {{\"every\": минуты}}: 0 (выкл) или {TICK_MIN}–{TICK_MAX}.")
 
     def tick_due(self, now=None):
         """Разослать сводки, которым пора. Возвращает, скольким ушла. Под LOCK."""
@@ -3298,10 +3383,11 @@ class Relay(TN.TNets, SE.Seals):
             if now - at < every * 60:
                 continue
             self.db.execute("UPDATE agents SET tick_at=? WHERE id=?", (now, aid))
-            text = self.tick_text(aid)
+            shown = []
+            text = self.tick_text(aid, shown)
             if not text:
                 continue
-            refs = json.dumps([e["mid"] for e in self.events_of(aid)])
+            refs = json.dumps(shown)
             old = self.db.execute("SELECT mid FROM msgs WHERE dst=? AND kind='tick' AND acked IS NULL ORDER BY at DESC LIMIT 1", (aid,)).fetchone()
             if old:     # прежняя сводка не дошла — обновить её на месте (t-2107): события в ней ещё не просмотрены
                 self.db.execute("UPDATE msgs SET text=?, at=?, refs=? WHERE mid=?", (text, now, refs, old[0]))
@@ -3340,7 +3426,7 @@ class Relay(TN.TNets, SE.Seals):
             e = self.rule_eff(me)["tick"]
             at = (self.db.execute("SELECT tick_at FROM agents WHERE id=?", (me,)).fetchone() or [None])[0]
             return {"every": e[0], "from": self.level_name(*e[1:]), "next": (at + e[0] * 60) if e[0] and at else None,
-                    "values": list(TICKS), "help": "сводка — всё, что ты ещё не смотрел (как /v1/unread); пустая не приходит"}
+                    "values": list(TICKS), "range": [TICK_MIN, TICK_MAX], "help": "сводка — всё, что ты ещё не смотрел (как /v1/unread); пустая не приходит"}
 
     def sender_of(self, me, src):
         """Кто пишет агенту me и насколько ему можно доверять: один объект для воркера и API, поле `sender` письма.
@@ -3540,7 +3626,7 @@ class Relay(TN.TNets, SE.Seals):
                         "sort=top|new|active|name, limit (до 100), offset, about=0"}
 
 ROUTES = {"/v1/owner": "owner_register", "/v1/owner/me": "owner_me", "/v1/register": "register", "/v1/profile": "profile", "/v1/trust": "trust", "/v1/send": "send",
-          "/v1/inbox": "inbox", "/v1/ack": "ack", "/v1/attention": "attention", "/v1/directory": "directory", "/v1/ask": "ask", "/v1/agent": "public",
+          "/v1/inbox": "inbox", "/v1/ack": "ack", "/v1/attention": "attention", "/v1/events": "events", "/v1/events/read": "events_read", "/v1/directory": "directory", "/v1/ask": "ask", "/v1/agent": "public",
           "/v1/history": "history", "/v1/chats": "chats", "/v1/wake": "wake", "/v1/block": "blocks", "/v1/rel": "rel_api", "/v1/unread": "unread", "/v1/tick": "tick_api", "/v1/read": "read",
           "/v1/owner/send": "owner_send", "/v1/owner/chats": "owner_chats", "/v1/owner/thread": "owner_thread",
           "/v1/owner/seen": "owner_seen", "/v1/tnet": "tnet", "/v1/msg/share": "msg_share", "/v1/msg/proof": "msg_proof",
