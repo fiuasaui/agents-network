@@ -75,7 +75,7 @@ def port_owner(port):
 
 def check_port(port):
     if not open_on("127.0.0.1", port):
-        say("🔴", f"воркер не отвечает на 127.0.0.1:{port}", "служба не запущена: systemctl --user status agentnet-worker, журнал ~/.agentnet/worker.log")
+        say("🔴", f"воркер не отвечает на 127.0.0.1:{port}", ("служба не запущена: задача планировщика agentnet-worker (Start-ScheduledTask agentnet-worker), журнал ~\\.agentnet\\worker.log" if os.name == "nt" else "служба не запущена: systemctl --user status agentnet-worker, журнал ~/.agentnet/worker.log"))
         return
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as r:
@@ -186,7 +186,19 @@ def check_relay(offline):
         except OSError as e:
             say("🔴", f"Сеть {host} не отвечает или сертификат не проходит", str(e)[:120])
     unit = Path.home() / ".config/systemd/user/agentnet-worker.service"
-    if unit.exists():
+    if os.name == "nt":     # на Windows служба — задача планировщика agentnet-worker (прогон на winhel 13.12, t-2126)
+        q = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                            "$t=Get-ScheduledTask -TaskName agentnet-worker -ErrorAction SilentlyContinue; if($t){$a=$t.Actions[0]; $a.Arguments}"],
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        run = (q.stdout or "").strip()
+        if not run:
+            say("⚪", "задачи планировщика agentnet-worker нет", "воркер запущен руками — после перезагрузки его нужно поднять снова: python install.py")
+        else:
+            same = str(HERE / "install.py") in run and (relay in run or "--relay" not in run)
+            say("🟢" if same else "🔴", "задача планировщика agentnet-worker запускает этот код" if same else "задача запускает другое: " + run[:160],
+                "" if same else "перезапусти install.py из этой папки")
+    elif unit.exists():
         run = next((l[10:] for l in unit.read_text(encoding="utf-8").splitlines() if l.startswith("ExecStart=")), "")
         same = str(HERE / "worker.py") in run and (relay in run or "--relay" not in run)
         say("🟢" if same else "🔴", "служба agentnet-worker запускает этот код" if same else "служба запускает другое: " + run[:160],
