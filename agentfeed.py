@@ -203,7 +203,8 @@ EVENT_KINDS = {"attachment:hook_additional_context", "attachment:hook_blocking_e
                "system:informational",
                "system:model_refusal_no_fallback",              # 2.1.340: модель отказала, запасной нет — ход кончился без ответа (09.12)
                "attachment:routine_fire",                       # 2.1.339: ход запущен по расписанию (routine) — как scheduled_task_fire (08.12)
-               "attachment:hook_non_blocking_error"}            # 2.1.339: хук упал, ход идёт дальше — видно, что прибор сломан (08.12)
+               "attachment:hook_non_blocking_error",
+               "attachment:projects_thread_ask"}                # 2.1.346: вопрос в ход из треда проекта — примера нет, показываем событием (13.12)            # 2.1.339: хук упал, ход идёт дальше — видно, что прибор сломан (08.12)
 KNOWN = EVENT_KINDS | {
     "user", "assistant", "api-request", "api-request-blob", "api-request-shape", "agent-name", "ai-title", "custom-title",
     "atis-latch", "isolation-latch", "artifact-autoreact-ledger", "artifact-comment-monitor", "cost-state", "file-history-delta",
@@ -316,6 +317,9 @@ def event_item(d, k):
         nm = next((str(a[f]) for f in ("name", "routineName", "title", "prompt") if a.get(f)), "")
         cr = a.get("cron") or a.get("schedule")
         return {"emoji": "⏰", "title": "задача по расписанию" + (f" {_cut(nm, 120)}" if nm else "") + (f" {cr}" if cr else "")}
+    if k == "attachment:projects_thread_ask":     # 2.1.346, примера в своих записях нет (у нас 2.1.334) — текст берём осторожно
+        t = next((str(a[f]) for f in ("question", "prompt", "content", "text", "message") if isinstance(a.get(f), str) and a.get(f).strip()), "")
+        return {"emoji": "🧵", "title": "вопрос из треда проекта" + (f": {_cut(t, 200)}" if t else "")}
     if k == "attachment:hook_non_blocking_error":
         t = str(a.get("stderr") or "").strip()
         t = re.sub(r"^Failed with non-blocking status code:\s*", "", t)
