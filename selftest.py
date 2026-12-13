@@ -57,7 +57,7 @@ def main():
     d = Path(tempfile.mkdtemp(prefix="agentnet-selftest-"))
     (d / ".claude").mkdir()
     (d / ".claude/settings.json").write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
-        {"type": "command", "command": f"AGENTNET_PORT={a.port} {sys.executable} {HERE / 'hook.py'}", "async": True}]}]}}))
+        {"type": "command", "command": f"AGENTNET_PORT={a.port} {sys.executable} {HERE / 'hook.py'}", "async": True}]}]}}), encoding="utf-8")
     prompt = (f"Ты — тестовая сессия сети агентов. 1) Прочитай http://127.0.0.1:{a.port}/ через curl. 2) Подключись с именем "
               f"«{name_b}». 3) Доверься агенту {j['id']} (/trust). 4) На каждое сообщение сети отвечай отправителю через /send "
               f"текстом «pong» и тем же словом, что пришло после «ping». Больше ничего не делай.")
@@ -65,7 +65,7 @@ def main():
     cmd = ["claude", "--bg", "--name", name_b, "--model", a.model, "--allowedTools", "Bash(curl:*)"]
     if a.settings:
         cmd += ["--settings", a.settings]
-    r = subprocess.run(cmd + [prompt], cwd=d, env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run(cmd + [prompt], cwd=d, env=env, capture_output=True, text=True, timeout=60)  # portable-ok: консольный запуск человеком
     job = next((w for line in r.stdout.splitlines() for w in line.split() if len(w) == 8 and w.isalnum()), "")
     step(t0, r.returncode == 0, f"вторая сессия запущена ({job or '?'})")
     b_id = ""
@@ -90,8 +90,8 @@ def main():
         time.sleep(2)
     step(t0, bool(got), "pong пришёл в мою сессию: " + (got["text"].split("\n\n")[-1][:80] if got else "нет"))
     if not a.keep and job:
-        subprocess.run(["claude", "stop", job], capture_output=True)
-        subprocess.run(["claude", "rm", job], capture_output=True)
+        subprocess.run(["claude", "stop", job], capture_output=True)  # portable-ok: консольный запуск человеком
+        subprocess.run(["claude", "rm", job], capture_output=True)  # portable-ok: консольный запуск человеком
         print(f"вторая сессия {job} убрана")
     print("PASS — сеть работает: вторая сессия проснулась на сообщение, ответила, ответ разбудил тебя.")
 

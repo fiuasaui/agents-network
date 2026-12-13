@@ -24,7 +24,7 @@ HOME = Path(os.environ.get("AGENTNET_HOME", Path.home() / ".agentnet"))
 
 
 def add_hook(settings: Path, cmd: str, dry: bool):
-    d = json.loads(settings.read_text()) if settings.exists() else {}
+    d = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
     hooks = d.setdefault("hooks", {}).setdefault("SessionStart", [])
     if any(h.get("command") == cmd for g in hooks for h in g.get("hooks", [])):
         return "хук уже стоит: " + str(settings)
@@ -34,7 +34,7 @@ def add_hook(settings: Path, cmd: str, dry: bool):
     settings.parent.mkdir(parents=True, exist_ok=True)
     if settings.exists():
         shutil.copy2(settings, settings.with_suffix(".json.bak-agentnet"))
-    settings.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
+    settings.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return "хук дописан в " + str(settings) + " (копия прежнего — .bak-agentnet)"
 
 
@@ -75,7 +75,7 @@ def win_service(relay: str, port: int, dry: bool, system: bool = False):
     (без входа человека; нужен администратор). Процесс из ssh или фоновой задачи Claude Code умирает вместе с ними, задача — нет."""
     pyw = Path(sys.executable).with_name("pythonw.exe")
     pyw = pyw if pyw.exists() else Path(sys.executable)
-    args = f'"{HERE / "install.py"}" --ensure --port {port} --relay {relay}'
+    args = f'"{HERE / "install.py"}" --ensure --port {port} --relay "{relay}" --home "{HOME}"'   # дом явно: AGENTNET_HOME первой консоли задача не видит (аудит t-2126 п.27)
     if dry:
         return 0, "будет задача планировщика agentnet-worker: " + str(pyw) + " " + args
     user = (os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")).lstrip("\\")
@@ -89,12 +89,12 @@ def win_service(relay: str, port: int, dry: bool, system: bool = False):
            "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2); "
            "Register-ScheduledTask -TaskName 'agentnet-worker' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; "
            "Start-ScheduledTask -TaskName 'agentnet-worker'; (Get-ScheduledTask -TaskName 'agentnet-worker').State")
-    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", reg], capture_output=True, text=True,
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", reg], capture_output=True, text=True,  # portable-ok: консольный запуск человеком
                        encoding="utf-8", errors="replace")
     if r.returncode or not r.stdout.strip():
         hint = (" Нет прав администратора — запусти без --system." if system and "denied" in (r.stderr or "").lower() else "")
         return 1, ("задача планировщика не встала (" + (r.stderr.strip()[:300] or "?") + ")." + hint +
-                   " Запусти воркер сам: " + str(Path(sys.executable)) + " " + str(HERE / "worker.py") + f" --port {port}")
+                   f' Запусти воркер сам: "{Path(sys.executable)}" "{HERE / "worker.py"}" --port {port} --relay "{relay}"')
     kind = "S4U, при старте системы" if system else "твой пользователь, при входе"
     return 0, f"задача планировщика agentnet-worker поставлена ({kind} и раз в 5 мин, без окна): {pyw} {args}"
 
@@ -113,9 +113,9 @@ def service(relay: str, port: int, dry: bool, system: bool = False):
     if dry:
         return 0, "будет служба " + str(unit) + ": " + run
     unit.parent.mkdir(parents=True, exist_ok=True)
-    unit.write_text(text)
+    unit.write_text(text, encoding="utf-8")
     for c in (["daemon-reload"], ["enable", "--now", "agentnet-worker"]):
-        r = subprocess.run(["systemctl", "--user", *c], capture_output=True, text=True)
+        r = subprocess.run(["systemctl", "--user", *c], capture_output=True, text=True)  # portable-ok: консольный запуск человеком
         if r.returncode:
             return 1, "служба не запустилась (" + (r.stderr.strip() or "?") + ") — запусти сам: nohup " + run + " &"
     return 0, "служба agentnet-worker запущена: " + run
@@ -143,9 +143,11 @@ def save_config(relay: str, port: int, autoupdate: bool):
     """Повторная установка меняет только свои поля: feed, localnet, node и прочее, что поставили позже, остаётся."""
     f = HOME / "config.json"
     try:
-        d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
-    except ValueError:
-        d = {}
+        d = json.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}     # utf-8-sig: Блокнот Windows пишет BOM (аудит t-2126 п.26)
+    except ValueError as e:
+        raise SystemExit(f"✗ {f} — не JSON ({e}); файл не трогаю: поправь его руками или удали и запусти install.py снова")
+    if not isinstance(d, dict):
+        raise SystemExit(f"✗ {f} — ожидал объект JSON; файл не трогаю")
     d.update({"relay": relay, "port": port, "autoupdate": autoupdate})
     f.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -165,10 +167,11 @@ if __name__ == "__main__":
     ap.add_argument("--no-autoupdate", action="store_true", help="не обновлять воркер самому из открытого репозитория")
     ap.add_argument("--system", action="store_true", help="Windows: задача от S4U при старте системы (нужен администратор)")
     ap.add_argument("--ensure", action="store_true", help=argparse.SUPPRESS)     # зовёт задача планировщика: поднять воркер, если лежит
+    ap.add_argument("--home", help=argparse.SUPPRESS)       # задача планировщика передаёт дом установки явно
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     if a.ensure:
-        sys.exit(win_ensure(a.relay, a.port, HOME))
+        sys.exit(win_ensure(a.relay, a.port, Path(a.home) if a.home else HOME))
     fail = []
     if a.hook and os.name == "nt":      # хук слушает AF_UNIX и проверяет PID через os.kill — на Windows не годится (t-2126)
         print("хук на Windows не ставлю: воркер сам доставляет письма в сессию через её канал, хук не нужен")
@@ -191,10 +194,10 @@ if __name__ == "__main__":
             fail.append("воркер не поднялся")
         else:
             print("\nПроверка установки (" + str(HERE / "check.py") + "):")
-            if subprocess.run([sys.executable, str(HERE / "check.py"), "--port", str(a.port)]).returncode:
+            if subprocess.run([sys.executable, str(HERE / "check.py"), "--port", str(a.port)]).returncode:  # portable-ok: консольный запуск человеком
                 fail.append("проверка установки")
     link = [sys.executable, str(HERE / "worker.py"), "link", "--port", str(a.port)]
-    url = "" if a.dry_run or fail else subprocess.run(link, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
+    url = "" if a.dry_run or fail else subprocess.run(link, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()  # portable-ok: консольный запуск человеком
     if fail:
         print("\n✗ Установка не закончена: " + ", ".join(fail) + ". Исправь по строкам выше и запусти install.py снова.")
         sys.exit(1)

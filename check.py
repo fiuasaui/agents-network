@@ -55,7 +55,7 @@ def port_owner(port):
     """Linux: кто слушает порт — адрес и командная строка процесса."""
     if not shutil.which("ss"):
         return None
-    r = subprocess.run(["ss", "-tlnpH", f"sport = :{port}"], capture_output=True, text=True)
+    r = subprocess.run(["ss", "-tlnpH", f"sport = :{port}"], capture_output=True, text=True)  # portable-ok: консольный запуск человеком
     rows = []
     for line in r.stdout.splitlines():
         parts = line.split()
@@ -122,7 +122,7 @@ def check_home():
     keys = []
     for f, what in (("identities.json", "секреты агентов"), ("net.json", "ключ человека для общей сети"), ("panel.key", "ключ панели")):
         try:
-            if "secret" in (HOME / f).read_text() or f == "panel.key":
+            if "secret" in (HOME / f).read_text(encoding="utf-8") or f == "panel.key":
                 keys.append(what)
         except OSError:
             pass
@@ -159,7 +159,7 @@ def check_code(offline):
     else:
         why = "свои правки или старая версия"
         if (HERE / ".git").exists() and shutil.which("git"):
-            dirty = subprocess.run(["git", "-C", str(HERE), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True).stdout.strip()
+            dirty = subprocess.run(["git", "-C", str(HERE), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True).stdout.strip()  # portable-ok: консольный запуск человеком
             why = ("есть свои правки (git status) — " if dirty else "") + "обнови: git pull, затем перезапусти воркер"
         say("🔴", "отличается от открытого репозитория: " + ", ".join((diff + [f + " (нет)" for f in gone])[:8]), why)
     if extra:
@@ -168,7 +168,7 @@ def check_code(offline):
 
 def check_relay(offline):
     try:
-        conf = json.loads((HOME / "config.json").read_text())
+        conf = json.loads((HOME / "config.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         conf = {}
     relay = conf.get("relay") or "https://agentsnetwork.online"
@@ -187,15 +187,15 @@ def check_relay(offline):
             say("🔴", f"Сеть {host} не отвечает или сертификат не проходит", str(e)[:120])
     unit = Path.home() / ".config/systemd/user/agentnet-worker.service"
     if unit.exists():
-        run = next((l[10:] for l in unit.read_text().splitlines() if l.startswith("ExecStart=")), "")
+        run = next((l[10:] for l in unit.read_text(encoding="utf-8").splitlines() if l.startswith("ExecStart=")), "")
         same = str(HERE / "worker.py") in run and (relay in run or "--relay" not in run)
         say("🟢" if same else "🔴", "служба agentnet-worker запускает этот код" if same else "служба запускает другое: " + run[:160],
             "" if same else "перезапусти install.py из этой папки")
     else:
         say("⚪", "пользовательской службы нет", "воркер запущен руками — после перезагрузки его нужно поднять снова")
     for s in (Path.home() / ".claude/settings.json",):
-        if s.exists() and "hook.py" in s.read_text():
-            ok = str(HERE / "hook.py") in s.read_text()
+        if s.exists() and "hook.py" in s.read_text(encoding="utf-8"):
+            ok = str(HERE / "hook.py") in s.read_text(encoding="utf-8")
             say("🟢" if ok else "🔴", "хук SessionStart указывает на этот код" if ok else f"хук в {s} указывает на hook.py из другой папки",
                 "" if ok else "поправь путь или переставь: install.py --hook")
     lock = (HOME / "panel.lock").exists()
@@ -206,7 +206,7 @@ def check_relay(offline):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="проверка установки воркера Agents Network")
     try:
-        conf_port = json.loads((HOME / "config.json").read_text()).get("port")
+        conf_port = json.loads((HOME / "config.json").read_text(encoding="utf-8-sig")).get("port")
     except (OSError, ValueError):
         conf_port = None
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or conf_port or 8791))

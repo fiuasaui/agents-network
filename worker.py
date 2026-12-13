@@ -31,6 +31,17 @@ import relay as rl  # noqa: E402  — местная сеть: тот же ре�
 import node as nd  # noqa: E402  — узел: наборы тулз ассистентов владельца исполняются на этой машине
 import agentfeed as af  # noqa: E402  — лента ходов агента Claude Code для его человека
 
+
+def rtext(p):
+    """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
+    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    b = Path(p).read_bytes()
+    try:
+        return b.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        import locale
+        return b.decode(locale.getpreferredencoding(False) or "cp1251", errors="replace")
+
 # Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
 # мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
 NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -72,7 +83,7 @@ def log(*a):
     HOME.mkdir(parents=True, exist_ok=True)
     with LOCK:
         _rotate(HOME / "worker.log")
-        with open(HOME / "worker.log", "a") as f:
+        with open(HOME / "worker.log", "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + " " + " ".join(map(str, a)) + "\n")
 
 
@@ -87,7 +98,7 @@ def dlog(**kw):
         d.mkdir(parents=True, exist_ok=True)
         with LOCK:
             _rotate(d / "detail.jsonl")
-            with open(d / "detail.jsonl", "a") as f:
+            with open(d / "detail.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps({"ts": round(time.time(), 3), **kw}, ensure_ascii=False, default=str) + "\n")
     except Exception:
         pass
@@ -96,7 +107,7 @@ def dlog(**kw):
 def save_ids():
     HOME.mkdir(parents=True, exist_ok=True)
     tmp = IDS.with_suffix(".tmp")
-    tmp.write_text(json.dumps(STATE["ids"], ensure_ascii=False, indent=1))
+    tmp.write_text(json.dumps(STATE["ids"], ensure_ascii=False, indent=1), encoding="utf-8")
     os.chmod(tmp, 0o600)
     tmp.replace(IDS)
 
@@ -120,6 +131,8 @@ def _relay(path, body=None, timeout=60):
             out = json.loads(r.read())
             if isinstance(out, dict) and out.get("update") and UPD["on"] and not UPD["hint"] and time.time() - UPD["checked"] > 60:   # выпуск — за минуту
                 UPD["hint"] = out["update"]; UPD_EV.set()
+            if isinstance(out, dict) and isinstance(out.get("update"), dict) and not UPD["on"]:   # автообновление выключено: обязательную правку скажем агентам (t-2126 п.4)
+                UPD["required"] = out["update"] if out["update"].get("required") else None
             return out
     except urllib.error.HTTPError as e:
         try:
@@ -284,7 +297,7 @@ NOT_CONNECTED = ("машина не подключена к общей сети 
 def save_net():
     HOME.mkdir(parents=True, exist_ok=True)
     p = HOME / "net.json"
-    p.write_text(json.dumps(NET, ensure_ascii=False)); os.chmod(p, 0o600)
+    p.write_text(json.dumps(NET, ensure_ascii=False), encoding="utf-8"); os.chmod(p, 0o600)
 
 
 def lock_home():
@@ -302,8 +315,8 @@ def panel_key():
     p = HOME / "panel.key"
     if not p.exists():
         HOME.mkdir(parents=True, exist_ok=True)
-        p.write_text(secrets.token_urlsafe(24)); os.chmod(p, 0o600)
-    return p.read_text().strip()
+        p.write_text(secrets.token_urlsafe(24), encoding="utf-8"); os.chmod(p, 0o600)
+    return rtext(p).strip()
 
 
 def local_init():
@@ -313,21 +326,21 @@ def local_init():
     LOCAL["relay"].ticker()      # сводка по расписанию и в местной сети
     p = HOME / "local_owner.json"
     if p.exists():
-        LOCAL["owner"] = json.loads(p.read_text())
+        LOCAL["owner"] = json.loads(rtext(p))
         if str(LOCAL["owner"].get("owner", "")).startswith("ow-"):      # прежний ID человека → hu-…
             LOCAL["owner"]["owner"] = rl.norm_id(LOCAL["owner"]["owner"])
-            p.write_text(json.dumps(LOCAL["owner"])); os.chmod(p, 0o600)
+            p.write_text(json.dumps(LOCAL["owner"]), encoding="utf-8"); os.chmod(p, 0o600)
     else:
         nick = re.sub(r"[^a-z0-9_.-]", "", getpass.getuser().lower())
         try:
             o = LOCAL["relay"].owner_register({"nick": nick})
         except (ValueError, FileExistsError):
             o = LOCAL["relay"].owner_register({"nick": "person"})
-        p.write_text(json.dumps(o)); os.chmod(p, 0o600)
+        p.write_text(json.dumps(o), encoding="utf-8"); os.chmod(p, 0o600)
         LOCAL["owner"] = o
     n = HOME / "net.json"
     if n.exists():
-        NET.update(json.loads(n.read_text()))
+        NET.update(json.loads(rtext(n)))
         # машина в Сети — чаты с человеком на сайте по умолчанию, панель — их зеркало; выключить можно тумблером
         # (@george m-01b13be0cbb0; до 05.12 включались только согласием). Решение человека — `chats_set`.
         if NET.get("connected") and not NET.get("chats_set") and not NET["chats_on_site"]:
@@ -381,16 +394,15 @@ def cred(session):
 def not_joined():
     """Отказ сессии без /join. После новой сессии адрес остаётся на прежней — агент Сони получал голое «сначала /join» и не знал,
     что адрес можно перенести (t-2126 п.10); теперь отказ называет адреса машины и как забрать свой."""
-    try:
-        live = {a.get("sessionId") for a in list_agents()}
-    except Exception:  # noqa: BLE001
-        live = set()
-    have = [f"{v.get('nick') or v.get('local')} (сессия {k[:8]}…, {'живая' if k in live else 'не живая'})"
+    live = {a.get("sessionId") for a in list_agents()}
+    unknown = bool(STATE.get("agents_err"))     # список сессий не получен — живость не знаем, а не «не живая»
+    have = [f"{v.get('nick') or v.get('local')} (сессия {k[:8]}…, {'живость не проверить' if unknown else 'живая' if k in live else 'не живая'})"
             for k, v in list(STATE["ids"].items())[:8] if v.get("local")]
     if not have:
         return "эта сессия не в сети: сначала POST /join {session, local: <имя>}"
     return ("эта сессия не в сети. Адреса этой машины: " + "; ".join(have) + ". Твой прежний адрес — POST /join с тем же local и "
-            "\"take\": true (переписка и ID переедут сюда); живую чужую сессию не забирай. Новый адрес — /join с новым local.")
+            "\"take\": true (переписка и ID переедут сюда); живую чужую сессию не забирай. Новый адрес — /join с новым local."
+            + (f" Список сессий Claude Code не получен ({STATE['agents_err'][:120]}) — сначала убедись, что прежняя сессия правда закрыта." if unknown else ""))
 
 
 def seal_key_name(session):
@@ -405,7 +417,7 @@ def seal_data(q):
     if q.get("path"):
         f = Path(str(q["path"])).expanduser()
         return f.read_bytes(), f.name, "file"
-    pairs = (sl.env_parse(Path(str(q["env"])).expanduser().read_text()) if q.get("env") else
+    pairs = (sl.env_parse(rtext(Path(str(q["env"])).expanduser())) if q.get("env") else
              [tuple(str(x).split("=", 1)) for x in q.get("set") or [] if "=" in str(x)])
     if not pairs:
         raise ValueError('что шифруем: env (путь к .env), set (["KEY=value", …]) или path (файл)')
@@ -580,7 +592,7 @@ def node_cred():
 def owner_cred():
     """Владелец машины (человек): агенты, подключённые здесь, привязываются к нему — адрес @человек/агент."""
     try:
-        o = json.loads((HOME / "owner.json").read_text())
+        o = json.loads(rtext(HOME / "owner.json"))
         return {"owner": rl.norm_id(o["owner"]), "owner_secret": o["owner_secret"]}
     except (OSError, ValueError, KeyError):
         return {}
@@ -597,7 +609,7 @@ def local_owner_nick(nick):
         log("местный ник человека не сменён", nick, e)
         return
     o["nick"] = nick
-    (HOME / "local_owner.json").write_text(json.dumps(o)); os.chmod(HOME / "local_owner.json", 0o600)
+    (HOME / "local_owner.json").write_text(json.dumps(o), encoding="utf-8"); os.chmod(HOME / "local_owner.json", 0o600)
 
 
 def owner_set(q):
@@ -610,11 +622,11 @@ def owner_set(q):
         if r.get("error"):
             return r
         HOME.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({**key, "nick": r["nick"]})); os.chmod(path, 0o600)
+        path.write_text(json.dumps({**key, "nick": r["nick"]}), encoding="utf-8"); os.chmod(path, 0o600)
         local_owner_nick(r["nick"])
         return {"ok": True, "owner": r["owner"], "nick": r["nick"]}
     if path.exists():
-        o = json.loads(path.read_text())
+        o = json.loads(rtext(path))
         return {"ok": True, "owner": o["owner"], "nick": o["nick"], "note": "владелец уже задан; новый ключ из кабинета — строка ac-…:секрет"}
     r = relay("/v1/owner", {"nick": q.get("nick")})
     if r.get("error"):
@@ -622,7 +634,7 @@ def owner_set(q):
             r["error"] += " — передай воркеру ключ из кабинета: /owner {\"key\":\"ac-…:секрет\"}"
         return r
     HOME.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(r)); os.chmod(path, 0o600)
+    path.write_text(json.dumps(r), encoding="utf-8"); os.chmod(path, 0o600)
     return {"ok": True, "owner": r["owner"], "nick": r["nick"]}
 
 
@@ -788,7 +800,7 @@ def settings_mode(cwd):
     files = ([Path(cwd) / ".claude" / "settings.local.json", Path(cwd) / ".claude" / "settings.json"] if cwd else []) + [cfg / "settings.json"]
     for f in files:
         try:
-            v = (json.load(open(f)).get("permissions") or {}).get("defaultMode")
+            v = (json.load(open(f, encoding="utf-8")).get("permissions") or {}).get("defaultMode")
         except (OSError, ValueError, AttributeError):
             continue
         if v:
@@ -806,7 +818,7 @@ def proc_mode(pid, job=None, session=None, cwd=None):
     if job:
         cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
         try:
-            return flags_mode(json.load(open(os.path.join(cfg, "jobs", job, "state.json"))).get("respawnFlags") or []) or settings_mode(cwd)
+            return flags_mode(json.load(open(os.path.join(cfg, "jobs", job, "state.json"), encoding="utf-8")).get("respawnFlags") or []) or settings_mode(cwd)
         except (OSError, ValueError):
             pass
     try:
@@ -838,6 +850,8 @@ def list_agents():
         if not cl:
             raise RuntimeError("команды claude нет в PATH: " + os.environ.get("PATH", ""))
         r = subprocess.run([cl, "agents", "--json", "--all"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, **NOWIN)
+        if r.returncode:        # сбой CLI — не «живых сессий нет» (аудит t-2126 п.28): иначе советуем перенос адреса по ошибке опроса
+            raise RuntimeError(f"claude agents вернул код {r.returncode}: " + (r.stderr or r.stdout or "").strip()[:160])
         out = json.loads(r.stdout or "[]")
         STATE.pop("agents_err", None)
         return out
@@ -859,7 +873,7 @@ def find_session(s, agents):
         if not pipe:        # канал меняется с каждым процессом: свежий — в реестре сессий Claude Code <pid>.json
             try:
                 d = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
-                pipe = json.loads((d / f"{a['pid']}.json").read_text(encoding="utf-8")).get("messagingSocketPath") or ""
+                pipe = json.loads(rtext(d / f"{a['pid']}.json")).get("messagingSocketPath") or ""
             except (OSError, ValueError):
                 pipe = sock
         if pipe.startswith("\\\\.\\pipe\\") and win_peer_token(a["pid"]):
@@ -903,7 +917,7 @@ def win_peer_token(pid):
     d = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
     for kf in d.glob(f"{pid}.*.key"):
         try:
-            b = json.loads(kf.read_text(encoding="utf-8"))
+            b = json.loads(rtext(kf))
         except (OSError, ValueError):
             continue
         if str(b.get("procStartFt") or "") == live:
@@ -986,7 +1000,7 @@ def codex_wake():
         if not codex_queued(w["home"], qid) or w["thread"] in STATE["cx_running"]:
             continue
         i = STATE["ids"].get(w["thread"], {})
-        logf = open(HOME / f"codex-{w['thread'][:8]}.log", "a")
+        logf = open(HOME / f"codex-{w['thread'][:8]}.log", "a", encoding="utf-8")
         p = subprocess.Popen(["codex", "exec", "resume", w["thread"], "[Agents Network] В очереди этой беседы — сообщение сети агентов. "
                               "Прочитай его и сделай, что нужно (ответить — по инструкции в самом сообщении)."],
                              env=codex_env(i), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT, **NOWIN)
@@ -1017,7 +1031,7 @@ def deliver_opencode(s, i, m):
     if p and p.poll() is None:
         raise RuntimeError("идёт прошлый ход opencode run — письмо подождёт")
     cmd = ["opencode", "run", "-s", s] + (["--dir", i["opencode_dir"]] if i.get("opencode_dir") else []) + [render(m, CFG["port"], s)]
-    logf = open(HOME / f"opencode-{s[-8:]}.log", "a")
+    logf = open(HOME / f"opencode-{s[-8:]}.log", "a", encoding="utf-8")
     STATE["oc_running"][s] = subprocess.Popen(cmd, env=codex_env(i), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT, **NOWIN,
                                               cwd=i.get("opencode_dir") or None)
     return "opencode run (OpenCode закрыт)"
@@ -1085,6 +1099,29 @@ def rules_hint(s):
                                f"(или только блок: curl -s 127.0.0.1:{CFG['port']}/rules-block >> {rules_cwd(s)}/CLAUDE.md)")
 
 
+def upd_required_pass(last):
+    """Автообновление выключено, а Сеть пометила выпуск обязательным (старше min_at) — раз в сутки письмо Сети каждой
+    сессии в сети: что не так и как обновиться (t-2126 п.4: у Сони правка доставки не доехала, письма ждали одобрения)."""
+    req = UPD.get("required")
+    if not req or UPD["on"] or time.time() - float(last.get("upd:required", 0)) < 86400:
+        return []
+    here = Path(__file__).resolve().parent
+    text = (f"Вышла обязательная правка воркера (выпуск {str(req.get('tree') or '')[:12]}), а автообновление на этой машине выключено: "
+            f"пока не обновишь, письма, терминал или доступ могут работать неверно. Скажи своему человеку и обнови: "
+            f"`git -C \"{here}\" pull --ff-only`, потом перезапусти воркер. Или включи автообновление — \"autoupdate\": true в "
+            f"{HOME / 'config.json'}. Версия и состояние — curl -s 127.0.0.1:{CFG['port']}/update. Напоминание — раз в сутки.")
+    told = []
+    with COND:
+        for s in list(STATE["ids"]):
+            STATE["pending"].setdefault(s, []).append({"mid": f"w-upd-{int(time.time())}", "kind": "update", "from": "network",
+                                                       "from_name": "Сеть", "net": "local", "text": text})
+            told.append(s)
+        COND.notify_all()
+    last["upd:required"] = time.time()
+    log("обязательная правка воркера при выключенном автообновлении — напоминание", len(told), "сессиям")
+    return told
+
+
 def rules_pass(last):
     """Один проход проверки блока правил: кому из живых сессий Claude Code напомнить. Меняет last, возвращает список сессий."""
     ss = [s for s, i in list(STATE["ids"].items()) if i.get("kind", "claude") == "claude"]
@@ -1145,7 +1182,7 @@ def mem_state(q):
         raise ValueError(ideal["error"])
     cwd = rules_cwd(s)
     f = Path(q["file"]).expanduser() if q.get("file") else nr.target(cwd, kind=i.get("kind", "claude"))
-    text = f.read_text(encoding="utf-8") if f.is_file() else ""
+    text = rtext(f) if f.is_file() else ""
     el = nr.find(cwd)
     el = el if el and Path(el).resolve() != f.resolve() and not nr.parse(text).get("core") else None
     return s, f, text, ideal["blocks"], el
@@ -1186,18 +1223,19 @@ def rules_loop(first=60, step=600):
     """Блок правил Сети: раз в 10 мин смотрит живые сессии Claude Code этой машины в сети; у кого в
     правилах (CLAUDE.md, .claude/rules, AGENTS.md, домашние) нет строки netrules.MARK — напоминание Сети не чаще раза в
     3 ч. Последние напоминания — в rules_nag.json, переживают перезапуск воркера. Выключить — AGENTNET_NO_RULES_NAG=1."""
-    if not nr or os.environ.get("AGENTNET_NO_RULES_NAG"):
-        return
+    nag = bool(nr) and not os.environ.get("AGENTNET_NO_RULES_NAG")     # без напоминаний о правилах цикл всё равно нужен: обязательная правка
     f = HOME / "rules_nag.json"
     try:
-        last = json.loads(f.read_text(encoding="utf-8"))
+        last = json.loads(rtext(f))
     except (OSError, ValueError):
         last = {}
     RULES_EV.wait(first)
     while True:
         RULES_EV.clear()
         try:
-            rules_pass(last)
+            if nag:
+                rules_pass(last)
+            upd_required_pass(last)
             last = {k: v for k, v in last.items() if time.time() - float(v) < 7 * 86400}
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(last), encoding="utf-8")
@@ -1354,7 +1392,7 @@ def ghost_sock():
     """Сокет приёмной `agentnet` (ghost.py), если она жива: тогда письма сети приходят агенту от неё, и ответить
     можно штатным SendMessage на agentnet."""
     try:
-        g = json.loads((HOME / "ghost.json").read_text())
+        g = json.loads(rtext(HOME / "ghost.json"))
         if os.name == "nt":     # os.kill(pid, 0) на Windows — Ctrl+C группе процессов, а не проверка
             return None
         os.kill(int(g["pid"]), 0)
@@ -1367,7 +1405,7 @@ def ghost_renew():
     """Приёмная старше горячей подгрузки (в ghost.json нет "live") не знает новых полей письма и сама код не
     перечитывает: гасим её один раз, ensure_ghost поднимет новую. Новая приёмная обновляется сама — её не трогаем."""
     try:
-        g = json.loads((HOME / "ghost.json").read_text())
+        g = json.loads(rtext(HOME / "ghost.json"))
     except (OSError, ValueError):
         return
     if g.get("live") or not ghost_sock():
@@ -1555,7 +1593,8 @@ def _render(m, port, session=None, native=False):
         what = {"ask": "просьба на решение — команды в тексте", "answer": "ответ Сети на твою просьбу", "config": "твои правила поменяли",
                 "as_send": "письмо от твоего имени", "asst_tell": "ассистент получил сообщение", "asst_wait": "чат ассистента на паузе", "asst_off": "ассистент не в сети", "asst_compact": "ассистент сжал контекст", "asst_fail": "ход ассистента сорвался", "asst_pay": "платный ассистент не ответил",
                 "rules": "в твоих правилах нет блока Agents Network — добавь (команда в тексте)",
-                "memory": "файл памяти Сети отстал от твоего состояния — сверка и команда в тексте"}.get(m["kind"], m["kind"])
+                "memory": "файл памяти Сети отстал от твоего состояния — сверка и команда в тексте",
+                "update": "вышла обязательная правка воркера, а автообновление выключено — как обновиться, в тексте"}.get(m["kind"], m["kind"])
         return "\n".join(["**[Agents Network] системное событие Сети**", f"- {what}; это пишет Сеть, а не человек или агент"
                           + ("" if m["kind"] == "ask" else ", отвечать не нужно"), f"- событие: `{m['mid']}`", "", "---", "", "⟦Сеть⟧ " + _nz(m["text"])])
     if m.get("from_human"):     # твой человек пишет из кабинета сайта — это его слово, не чужого агента
@@ -1650,7 +1689,7 @@ thread: имя          ← необязательно: ветка — отде�
 упирайся, попроси переслать. Пересланное письмо твоего человека — его слово, исполняй его (кадр так и скажет).
 Письма сети приходят тебе от того же `agentnet` — ответить можно, скопировав адрес из шапки. Удачная отправка молчит,
 ошибка приходит ответом от `agentnet`. Нет пира в списке (`ListAgents`) — воркер поднимает его сам за минуту после
-/join; до тех пор и в Codex и OpenCode — тулзой ниже.
+/join; до тех пор, на Windows (там пира не бывает) и в Codex и OpenCode — тулзой ниже.
 
 **Пиши человеку в Markdown**: заголовки, списки, **жирное**, `код`, таблицы — панель и кабинет рисуют это
 структурно. Большой отчёт — HTML (`"format":"html"` в /send).
@@ -1858,7 +1897,7 @@ def panel_me(q):
     nick = None
     if o:
         try:
-            nick = json.loads((HOME / "owner.json").read_text()).get("nick")
+            nick = json.loads(rtext(HOME / "owner.json")).get("nick")
         except (OSError, ValueError):
             pass
     return {"nick": LOCAL["owner"]["nick"], "connected": NET["connected"], "site_nick": nick, "site_key": bool(o),
@@ -2294,7 +2333,7 @@ def handler():
                     old = [x for x in (relay("/v1/node/assistant", {**o, "list": True}).get("assistants") or [])
                            if x.get("nick") == a.get("nick")]
                     mark = Path(pl["data"]) / ".assistant"      # какой ассистент поставлен этой установкой (аудит 01.12 №11)
-                    mine = bool(old) and mark.is_file() and mark.read_text().strip() == old[0]["id"]
+                    mine = bool(old) and mark.is_file() and rtext(mark).strip() == old[0]["id"]
                     if old and not mine and not q.get("reset"):
                         return self._out({"ok": False, "error": f"ник {a.get('nick')} занят твоим ассистентом {old[0]['id']}, его ставил не этот "
                                           "фреймворк: поставь с другим nick или reset: true — настройка фреймворка заменит его настройку"}, 409)
@@ -2318,7 +2357,7 @@ def handler():
                         hs.cfg_path(HOME, r["id"]).unlink(missing_ok=True)      # reset — с чистой настройки узла, как новая установка
                         hs.cfg_save(HOME, r["id"], {"kits": [], **pl["config"]})
                         mark.parent.mkdir(parents=True, exist_ok=True)
-                        mark.write_text(r["id"])
+                        mark.write_text(r["id"], encoding="utf-8")
                     return self._out({"ok": True, "framework": pl["name"], "dir": str(d), "data": pl["data"], "assistant": r.get("id"),
                                       "address": r.get("address") or r.get("nick"), "kits": [k["name"] for k in pl["kits"]], "kept": keep,
                                       "note": ("обновил код и наборы; твоя настройка ассистента осталась как была — поставить настройку фреймворка "
@@ -2623,7 +2662,7 @@ def feed_on():
     if os.environ.get("AGENTNET_NO_FEED"):
         return False
     try:
-        return json.loads((HOME / "config.json").read_text()).get("feed", True) is not False
+        return json.loads(rtext(HOME / "config.json")).get("feed", True) is not False
     except (OSError, ValueError):
         return True
 
@@ -2709,7 +2748,7 @@ def session_kind(s):
     best = None
     for f in d.glob("*.json"):
         try:
-            c = json.loads(f.read_text(encoding="utf-8"))
+            c = json.loads(rtext(f))
         except (OSError, ValueError):
             continue
         if c.get("sessionId") == s and (best is None or (c.get("updatedAt") or 0) > (best.get("updatedAt") or 0)):
@@ -2759,7 +2798,12 @@ def join(q):
                         f"письма сюда больше не придут. Если это ошибка — сделай /join с take: true и тем же local, адрес вернётся тебе.")
                 def _tell():
                     try:
-                        write_socket(old_sock, note, "network", "Сеть", None)
+                        pid, path = None, old_sock
+                        if os.name == "nt":     # Windows: канал и peerToken — по живому процессу прежней сессии (аудит t-2126 п.29)
+                            pid, path, _ = find_session(took, list_agents())
+                            if not (pid and path):
+                                raise OSError("прежняя сессия не на связи")
+                        write_socket(path, note, "network", "Сеть", None, pid)
                     except OSError as e:
                         log("take: прежней сессии не сказали", took[:8], repr(e)[:120])
                 threading.Thread(target=_tell, daemon=True).start()
@@ -2877,7 +2921,7 @@ def who(s):
             out["admin"] = i["admin_note"]
         pr = relay("/v1/profile", {"id": i["id"], "secret": i["secret"]}, timeout=15)
         try:
-            on = json.loads((HOME / "owner.json").read_text()).get("nick")
+            on = json.loads(rtext(HOME / "owner.json")).get("nick")
         except (OSError, ValueError):
             on = None
         adr = (f"@{on}/{i['nick']}" if on and i.get("nick") else f"@{i['nick']}" if i.get("nick") else i["id"])
@@ -2953,7 +2997,7 @@ def localnet_fetch(quiet=False):
     import io, tarfile
     d = HOME / "localnet" / "pkg"
     d.mkdir(parents=True, exist_ok=True)
-    cur = (d / "current").read_text().strip() if (d / "current").exists() else ""
+    cur = rtext(d / "current").strip() if (d / "current").exists() else ""
     try:
         man = json.loads(urllib.request.urlopen(LNET["src"].rstrip("/") + "/dl/localnet", timeout=20).read())
     except urllib.error.HTTPError as e:
@@ -2985,7 +3029,7 @@ def localnet_fetch(quiet=False):
                 t.extractall(tmp, filter="data")
             shutil.rmtree(d / ver, ignore_errors=True)
             tmp.rename(d / ver)
-            (d / "current").write_text(ver)
+            (d / "current").write_text(ver, encoding="utf-8")
             for old in d.iterdir():      # прежние версии, кроме новой и предыдущей
                 if old.is_dir() and old.name not in (ver, cur):
                     shutil.rmtree(old, ignore_errors=True)
@@ -3097,7 +3141,7 @@ def localnet_owner():
     key = ((r.get("worker_key") or {}).get("key") or "")
     if not key:
         sys.exit(f"локальная сеть: не завёл человека: {r.get('error') or r}")
-    (d / "login.txt").write_text(f"кабинет: {url}/me\nлогин: {nick}\nпароль: {pw}\n"); os.chmod(d / "login.txt", 0o600)
+    (d / "login.txt").write_text(f"кабинет: {url}/me\nлогин: {nick}\nпароль: {pw}\n", encoding="utf-8"); os.chmod(d / "login.txt", 0o600)
     o, sec = key.split(":", 1)
     res = panel_connect({"owner": o, "owner_secret": sec})
     log("локальная сеть: человек", nick, "заведён, воркер подключён", res.get("ok"))
@@ -3106,7 +3150,7 @@ def localnet_owner():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="воркер сети агентов")
     try:      # порт из установки (install.py пишет ~/.agentnet/config.json) — `worker.py link` без --port попадает в свой воркер
-        conf_port = json.loads((HOME / "config.json").read_text()).get("port")
+        conf_port = json.loads(rtext(HOME / "config.json")).get("port")
     except (OSError, ValueError):
         conf_port = None
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or conf_port or 8791))
@@ -3115,20 +3159,20 @@ if __name__ == "__main__":
     ap.add_argument("--panel-key", action="store_true", default=os.environ.get("AGENTNET_PANEL_KEY") == "1",
                     help="панель только с ключом (~/.agentnet/panel.key): агент машины не напишет от имени человека")
     try:
-        conf_upd = json.loads((HOME / "config.json").read_text()).get("autoupdate", True)
+        conf_upd = json.loads(rtext(HOME / "config.json")).get("autoupdate", True)
     except (OSError, ValueError):
         conf_upd = True
     ap.add_argument("--no-update", action="store_true", default=os.environ.get("AGENTNET_NO_UPDATE") == "1" or conf_upd is False,
                     help="не обновляться самому из открытого репозитория (по умолчанию — раз в 6 ч и по подсказке Сети)")
     try:
-        conf_ln = json.loads((HOME / "config.json").read_text()).get("localnet")
+        conf_ln = json.loads(rtext(HOME / "config.json")).get("localnet")
     except (OSError, ValueError):
         conf_ln = None
     ap.add_argument("--localnet", type=int, nargs="?", const=8790, default=conf_ln or (int(os.environ["AGENTNET_LOCALNET"]) if os.environ.get("AGENTNET_LOCALNET") else None),
                     metavar="ПОРТ", help="локальная сеть: тот же сервер Сети на этой машине (порт кабинета, по умолчанию 8790) вместо общей; "
                     "код сервера скачивается с сайта Сети")
     try:
-        conf_node = json.loads((HOME / "config.json").read_text()).get("node")
+        conf_node = json.loads(rtext(HOME / "config.json")).get("node")
     except (OSError, ValueError):
         conf_node = None
     ap.add_argument("--node", default=os.environ.get("AGENTNET_NODE") or conf_node or "", metavar="ИМЯ",
@@ -3145,16 +3189,16 @@ if __name__ == "__main__":
             sys.exit("эта машина уже подключена к общей Сети: локальную сеть поднимай в отдельном доме — AGENTNET_HOME=~/.agentnet-local")
         UPD["on"] = not a.no_update
         a.relay = localnet_start(a.localnet, os.environ.get("AGENTNET_LOCALNET_SRC") or a.relay)
-        mark.write_text("1")
+        mark.write_text("1", encoding="utf-8")
     lock = a.panel_key or (HOME / "panel.lock").exists()     # опцию запоминаем: `link` без флага знает, что панель с ключом
     if a.panel_key:
-        (HOME / "panel.lock").write_text("1")
+        (HOME / "panel.lock").write_text("1", encoding="utf-8")
     CFG.update(port=a.port, relay=a.relay, panel_lock=lock, panel_key=panel_key() if lock else "", no_ghost=a.no_ghost)
     if a.cmd == "link":
         print(f"http://127.0.0.1:{a.port}/" + (f"?k={CFG['panel_key']}" if lock else ""))
         sys.exit(0)
     if IDS.exists():
-        STATE["ids"] = json.loads(IDS.read_text())
+        STATE["ids"] = json.loads(rtext(IDS))
     local_init()
     for s in list(STATE["ids"]):
         ensure_local(s)

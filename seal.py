@@ -23,6 +23,17 @@ ChaCha20-Poly1305 (RFC 8439) — шифр с проверкой целостно
 import base64, hashlib, hmac, io, json, os, re, secrets, struct, sys, urllib.request, zipfile
 from pathlib import Path
 
+
+def rtext(p):
+    """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
+    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    b = Path(p).read_bytes()
+    try:
+        return b.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        import locale
+        return b.decode(locale.getpreferredencoding(False) or "cp1251", errors="replace")
+
 FORMAT = "agentnet-seal/1"
 PUB_RE = re.compile(r"\banpk1([A-Za-z0-9_-]{43})\b")
 MAX_PLAIN = 1 << 20
@@ -162,7 +173,7 @@ def keygen(name="default", force=False, root=None):
     fd = os.open(kf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write("ansk1" + b64(sk) + "\n")
-    (root / (n + ".pub")).write_text("anpk1" + b64(pk) + "\n")
+    (root / (n + ".pub")).write_text("anpk1" + b64(pk) + "\n", encoding="utf-8")
     return {"name": n, "public": "anpk1" + b64(pk), "fingerprint": fingerprint(pk), "key_file": str(kf), "existed": False}
 
 
@@ -170,7 +181,7 @@ def _sk(name, root=None):
     kf = Path(root or SEAL_DIR) / (_name(name) + ".key")
     if not kf.exists():
         raise LookupError(f"нет закрытого ключа {kf} — выпусти пару: keygen")
-    s = kf.read_text().strip()
+    s = rtext(kf).strip()
     if not s.startswith("ansk1"):
         raise ValueError(f"{kf}: не ключ посылок")
     return unb64(s[5:])
@@ -301,7 +312,7 @@ def open_parcel(blob: bytes, name=None, root=None):
 def env_append(path, pairs, replace=False):
     """Дописать в .env новые ключи; совпадающие оставить; другие значения — только с replace. Файл 600, если создаём."""
     p = Path(path).expanduser()
-    old = p.read_text() if p.exists() else ""
+    old = rtext(p) if p.exists() else ""
     have = dict(env_parse(old))
     added, same, kept, replaced = [], [], [], []
     lines = old.splitlines()
@@ -320,7 +331,7 @@ def env_append(path, pairs, replace=False):
         if not p.exists():
             p.parent.mkdir(parents=True, exist_ok=True)
             os.close(os.open(p, os.O_WRONLY | os.O_CREAT, 0o600))
-        p.write_text("\n".join(lines) + "\n")
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {"file": str(p), "added": added, "same": same, "kept_old": kept, "replaced": replaced}
 
 
@@ -382,7 +393,7 @@ def main(argv):
             if a.file:
                 data, name, kind = Path(a.file).read_bytes(), Path(a.file).name, "file"
             else:
-                pairs = env_parse(Path(a.env).read_text()) if a.env else [tuple(x.split("=", 1)) for x in a.set if "=" in x]
+                pairs = env_parse(rtext(Path(a.env))) if a.env else [tuple(x.split("=", 1)) for x in a.set if "=" in x]
                 if not pairs:
                     raise ValueError("ни одной строки KEY=value")
                 data, name, kind = env_text(pairs).encode(), "secrets.env", "env"

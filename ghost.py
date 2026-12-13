@@ -28,6 +28,17 @@
 import argparse, json, os, re, signal, socket, subprocess, sys, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
+
+def rtext(p):
+    """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
+    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    b = Path(p).read_bytes()
+    try:
+        return b.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        import locale
+        return b.decode(locale.getpreferredencoding(False) or "cp1251", errors="replace")
+
 # Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
 # мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
 NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -40,18 +51,18 @@ FIELD = re.compile(r"^([a-z_]+):\s*(.*)$")
 
 def log(*a):
     HOME.mkdir(parents=True, exist_ok=True)
-    with open(HOME / "ghost.log", "a") as f:
+    with open(HOME / "ghost.log", "a", encoding="utf-8") as f:
         f.write(time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + " " + " ".join(map(str, a)) + "\n")
 
 
 def proc_start(pid):
-    return int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19])
+    return int(open(f"/proc/{pid}/stat", encoding="utf-8").read().rsplit(")", 1)[1].split()[19])
 
 
 def register(sock, name):
     """Запись в ~/.claude/sessions/<pid>.json делает сокет адресуемым; карточка фоновой задачи — видимым в списках."""
     jd = os.environ.get("CLAUDE_JOB_DIR")
-    st = json.loads((Path(jd) / "state.json").read_text()) if jd else {}
+    st = json.loads(rtext(Path(jd) / "state.json")) if jd else {}
     now = int(time.time() * 1000)
     reg = {"pid": os.getpid(), "procStart": proc_start(os.getpid()), "sessionId": st.get("sessionId") or "agentnet-" + uuid.uuid4().hex[:8],
            "name": name, "messagingSocketPath": sock, "status": "idle", "kind": "bg" if jd else "interactive",
@@ -62,13 +73,13 @@ def register(sock, name):
                     "nameSince": now, "statusUpdatedAt": now, "updatedAt": now})
         for f in (CFG_DIR / "sessions").glob("*.json"):     # pidDomain — как у соседей по машине
             try:
-                d = json.loads(f.read_text())
+                d = json.loads(rtext(f))
             except (OSError, ValueError):
                 continue
             if d.get("pidDomain"):
                 reg["pidDomain"] = d["pidDomain"]; break
     path = CFG_DIR / "sessions" / f"{os.getpid()}.json"
-    path.write_text(json.dumps(reg))
+    path.write_text(json.dumps(reg), encoding="utf-8")
     return path
 
 
@@ -278,7 +289,7 @@ def main():
     reg = register(sock, a.name)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))     # остановка задачи — убрать сокет и запись сессии (finally ниже)
     HOME.mkdir(parents=True, exist_ok=True)
-    (HOME / "ghost.json").write_text(json.dumps({"sock": sock, "pid": os.getpid(), "name": a.name, "live": 1}))   # live — сама берёт обновлённый код
+    (HOME / "ghost.json").write_text(json.dumps({"sock": sock, "pid": os.getpid(), "name": a.name, "live": 1}), encoding="utf-8")   # live — сама берёт обновлённый код
     log("приёмная", a.name, "слушает", sock)
     live_handle()
     try:

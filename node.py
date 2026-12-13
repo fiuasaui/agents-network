@@ -45,6 +45,17 @@ net__peers, net__attach) вместо "run" — ассистент видит е
 import json, os, re, secrets, subprocess, threading, time, urllib.request
 from pathlib import Path
 
+
+def rtext(p):
+    """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
+    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    b = Path(p).read_bytes()
+    try:
+        return b.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        import locale
+        return b.decode(locale.getpreferredencoding(False) or "cp1251", errors="replace")
+
 # Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
 # мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
 NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -67,7 +78,7 @@ def secret_load(home, kit):
     if not home:
         return {}
     try:
-        return json.loads(secret_path(home, kit).read_text())
+        return json.loads(rtext(secret_path(home, kit)))
     except (OSError, ValueError):
         return {}
 
@@ -118,7 +129,7 @@ def load(home: Path):
     out = {}
     for f in sorted(kits_dir(home).glob("*.json")):
         try:
-            k = json.loads(f.read_text())
+            k = json.loads(rtext(f))
             out[k["name"]] = k
         except (OSError, ValueError, KeyError) as e:
             ST["last_error"] = f"{f.name}: {e}"
@@ -160,7 +171,7 @@ def save(home: Path, k):
         if "timeout" in t and not (isinstance(t["timeout"], (int, float)) and 1 <= t["timeout"] <= TOOL_TIMEOUT_MAX):
             raise ValueError(f"timeout {t.get('name') or 'набора'}: секунды от 1 до {TOOL_TIMEOUT_MAX}")
     f = kits_dir(home) / (k["name"] + ".json")
-    f.write_text(json.dumps(k, ensure_ascii=False, indent=1))
+    f.write_text(json.dumps(k, ensure_ascii=False, indent=1), encoding="utf-8")
     os.chmod(f, 0o600)
     return f
 
@@ -169,7 +180,7 @@ def delete(home: Path, name):
     f = kits_dir(home) / (str(name) + ".json")
     if not f.exists():
         raise LookupError("нет такого набора на этой машине")
-    local = bool(json.loads(f.read_text()).get("local")) if f.exists() else False
+    local = bool(json.loads(rtext(f)).get("local")) if f.exists() else False
     f.unlink()
     secret_path(home, str(name)).unlink(missing_ok=True)      # секреты набора уходят вместе с ним
     return {"ok": True, "note": "удалён" if local else "локально удалён; в Сети набор останется без исполнителя — удали его и в кабинете"}
@@ -284,7 +295,7 @@ def terminal_custom(home):
     """Свой набор с именем terminal, а не штатный (обёртка icebook, аудит №24): его не перезаписываем молча."""
     f = kits_dir(Path(home)) / "terminal.json"
     try:
-        k = json.loads(f.read_text(encoding="utf-8-sig"))
+        k = json.loads(rtext(f))
     except (OSError, ValueError):
         return False
     return not any(((x.get("run") or {}).get("builtin") == "terminal") for x in k.get("tools") or [])

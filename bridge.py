@@ -34,6 +34,17 @@
 import json, os, re, threading, time, urllib.request
 from pathlib import Path
 
+
+def rtext(p):
+    """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
+    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    b = Path(p).read_bytes()
+    try:
+        return b.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        import locale
+        return b.decode(locale.getpreferredencoding(False) or "cp1251", errors="replace")
+
 ST = {"after": None, "sent": 0, "failed": 0, "last_error": None, "running": False, "live_sent": 0, "live_dropped": 0, "live_error": None,
       "steps_sent": 0}
 STEPS, STEPS_TURN, STEPS_LOCK = {}, {}, threading.Lock()    # режим шагов: (ассистент, заглушка, ветка, ход) → отдано шагов; чат → идущий ход
@@ -53,7 +64,7 @@ def load(home: Path, name=None):
     out = {}
     for f in sorted(bdir(home).glob("*.json")):
         try:
-            b = json.loads(f.read_text())
+            b = json.loads(rtext(f))
         except (OSError, json.JSONDecodeError):
             continue
         if isinstance(b, dict) and b.get("assistant"):
@@ -81,7 +92,7 @@ def save(home: Path, q, resolve):
     if twin:        # ответ уходит мосту пары «ассистент, источник» — два моста одной пары делили ответы молча (marketplaces 01.12)
         raise ValueError(f"у ассистента уже есть мост «{twin}» с источником «{b['source']}»: ответы шли бы одному из двух. "
                          "Дай этому мосту свой source или удали прежний ({\"name\":\"" + twin + "\",\"delete\":true})")
-    f.write_text(json.dumps(b, ensure_ascii=False, indent=1))
+    f.write_text(json.dumps(b, ensure_ascii=False, indent=1), encoding="utf-8")
     os.chmod(f, 0o600)
     return {"ok": True, "name": name, **{k: v for k, v in b.items() if k != "token"}, "token": bool(b["token"])}
 
@@ -96,7 +107,7 @@ def public(home: Path):
 
 def _failed(home: Path) -> list:
     try:
-        return json.loads((bdir(home) / ".failed").read_text())
+        return json.loads(rtext(bdir(home) / ".failed"))
     except (OSError, ValueError):
         return []
 
@@ -112,7 +123,7 @@ def _keep_failed(home: Path, fl: list):
     (JSON на строку: mid, user, why) и счётчиком `dropped` в GET /bridge."""
     if len(fl) > FAILED_MAX:
         out = fl[:-FAILED_MAX]
-        with open(bdir(home) / ".dropped", "a") as f:
+        with open(bdir(home) / ".dropped", "a", encoding="utf-8") as f:
             for it in out:
                 f.write(json.dumps({"mid": it["payload"].get("mid"), "user": it["payload"].get("user"), "bridge": it.get("bridge"),
                                     "route": it.get("route"), "why": it.get("why"), "dropped_at": time.time()}, ensure_ascii=False) + "\n")
@@ -138,7 +149,7 @@ def retry(home: Path, name=None):
 
 def _retry_read(home: Path) -> list:
     try:
-        return json.loads((bdir(home) / ".retry").read_text())
+        return json.loads(rtext(bdir(home) / ".retry"))
     except (OSError, ValueError):
         return []
 
@@ -193,7 +204,7 @@ def post(url, token, payload, timeout=20):
 def _save(path: Path, text: str):
     """Атомарная запись (аудит В-03): обрыв посреди записи не оставит полфайла курсора или очереди."""
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text); os.replace(tmp, path)
+    tmp.write_text(text, encoding="utf-8"); os.replace(tmp, path)
 
 
 def payload(m: dict, b) -> dict:
@@ -253,11 +264,11 @@ def loop(home: Path, relay, owner_cred, log):
     различает повторы по `mid`: после падения воркера письмо может прийти второй раз."""
     cur, pend = bdir(home) / ".cursor", bdir(home) / ".pending"
     try:
-        ST["after"] = cur.read_text().strip() or None     # «r123» — порядок записи (Л3); прежнее время сервер переведёт сам
+        ST["after"] = rtext(cur).strip() or None     # «r123» — порядок записи (Л3); прежнее время сервер переведёт сам
     except OSError:
         ST["after"] = None
     try:
-        q = json.loads(pend.read_text())
+        q = json.loads(rtext(pend))
     except (OSError, ValueError):
         q = []
     q = _take_retry(home, q, pend)      # повтор, заказанный до остановки воркера, переживает её (аудит К3)

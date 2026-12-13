@@ -33,6 +33,8 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+
+NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}   # узел в pythonw: без окна (t-2126)
 from pathlib import Path
 
 MAX_TAR = 20 * 1024 * 1024
@@ -81,7 +83,7 @@ def fetch(home: Path, src, ref, opener=None):
         dst = fdir(home) / f"{man['name']}@{ref[:12]}"
         shutil.rmtree(dst, ignore_errors=True)
         shutil.move(str(base), dst)
-        (dst / ".source.json").write_text(json.dumps({"src": src, "ref": ref}, ensure_ascii=False))
+        (dst / ".source.json").write_text(json.dumps({"src": src, "ref": ref}, ensure_ascii=False), encoding="utf-8")
         return dst
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -91,7 +93,7 @@ def load(d: Path):
     f = Path(d) / "framework.json"
     if not f.is_file():
         raise ValueError("в папке нет framework.json")
-    m = json.loads(f.read_text())
+    m = json.loads(f.read_text(encoding="utf-8"))
     if m.get("format") != 1:
         raise ValueError("framework.json: format 1")
     if not NAME_RE.match(str(m.get("name") or "")):
@@ -143,10 +145,10 @@ def plan(d: Path, vars_=None, nick=None, home=None):
         vals[k] = "" if v is None else v
     if miss:
         raise ValueError("нужны переменные (поле vars): " + "; ".join(miss))
-    kits = [subst(json.loads((d / k).read_text()), vals) for k in m.get("kits") or []]
+    kits = [subst(json.loads((d / k).read_text(encoding="utf-8")), vals) for k in m.get("kits") or []]
     a = dict(m["assistant"])
     if a.get("prompt_file"):
-        a["prompt"] = (d / a.pop("prompt_file")).read_text()
+        a["prompt"] = (d / a.pop("prompt_file")).read_text(encoding="utf-8")
     a = subst(a, vals)
     if nick and str(nick) != a["nick"]:
         # вторая установка под другим ником: наборы с её папкой данных — свои экземпляры, иначе пути второй установки затрут
@@ -193,7 +195,7 @@ def deploy(pl, dir_):
     out, logf = [], data / "setup.log"
 
     def run(cmd, timeout, cwd):
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **NOWIN,
                            env={**os.environ, "FRAMEWORK_DIR": str(dir_), "FRAMEWORK_DATA": str(data)})
         out.append(f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}")
         if r.returncode:
@@ -210,7 +212,7 @@ def deploy(pl, dir_):
         res = {"ok": True}
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
         res = {"ok": False, "error": f"развёртывание фреймворка не прошло: {e}"}
-    logf.write_text("\n".join(out)[-200_000:])
+    logf.write_text("\n".join(out)[-200_000:], encoding="utf-8")
     return {**res, "log": "\n".join(out)[-1500:]}
 
 
@@ -218,7 +220,7 @@ def installed(home: Path):
     out = []
     for p in sorted(fdir(home).iterdir()):
         if p.is_dir() and not p.name.startswith(".") and (p / "framework.json").is_file():
-            m = json.loads((p / "framework.json").read_text())
-            src = json.loads((p / ".source.json").read_text()) if (p / ".source.json").is_file() else {}
+            m = json.loads((p / "framework.json").read_text(encoding="utf-8"))
+            src = json.loads((p / ".source.json").read_text(encoding="utf-8")) if (p / ".source.json").is_file() else {}
             out.append({"name": m.get("name"), "title": m.get("title"), "dir": str(p), **src})
     return out

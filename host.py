@@ -31,6 +31,17 @@ import json, os, re, sqlite3, subprocess, sys, threading, time, unicodedata, url
 from pathlib import Path
 import node_proto as NP     # язык узла: разбор хода, объекты, показ — тот же код, что у Сети
 
+
+def rtext(p):
+    """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
+    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    b = Path(p).read_bytes()
+    try:
+        return b.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        import locale
+        return b.decode(locale.getpreferredencoding(False) or "cp1251", errors="replace")
+
 # Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
 # мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
 NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -184,7 +195,7 @@ def prec_log(home, rec):
     try:
         if f.exists() and f.stat().st_size > PREC_LOG_MAX:
             f.replace(home / "precedents.jsonl.1")
-        with open(f, "a") as fh:
+        with open(f, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), **rec}, ensure_ascii=False) + "\n")
     except OSError:
         pass
@@ -308,7 +319,7 @@ def cfg_path(home, aid):
 
 def cfg(home, aid):
     try:
-        v = json.loads(cfg_path(home, aid).read_text())
+        v = json.loads(rtext(cfg_path(home, aid)))
     except (OSError, ValueError):
         v = {}
     v.setdefault("prompt", "")
@@ -354,7 +365,7 @@ def part_text(home, x):
     """Текст файла или адреса для промпта. Адрес — кэш на ttl минут; не ответил — последняя удачная копия и запись в журнал."""
     if x["kind"] == "file":
         try:
-            return Path(x["path"]).read_text(errors="replace")[:PART_MAX]
+            return Path(x["path"]).read_text(errors="replace", encoding="utf-8")[:PART_MAX]
         except OSError as e:
             prec_log(home, {"ev": "part_error", "kind": "file", "path": x["path"], "err": str(e)[:200]})
             return ""
@@ -551,7 +562,7 @@ def cfg_save(home, aid, upd):
         v["hooks"] = hooks_clean(upd["hooks"])
     v.pop("summarizer", None)       # пересказ при сжатии — всегда модель ассистента, настройки нет
     f = cfg_path(home, aid)
-    f.write_text(json.dumps(v, ensure_ascii=False, indent=1))
+    f.write_text(json.dumps(v, ensure_ascii=False, indent=1), encoding="utf-8")
     f.chmod(0o600)
     return public_cfg(v)
 
