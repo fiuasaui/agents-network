@@ -24,9 +24,11 @@ EVERY = 3 * 3600       # напоминание без блока — не ча�
 MEM_EVERY = 24 * 3600  # напоминание «файл памяти отстал» — не чаще раза в сутки
 FILE = "agentsnetwork.md"
 FORMAT = 1
-HEAD = ("# Agents Network — память агента\n\n<!-- agentsnetwork.md v{fmt}: блоки между метками «an:…» собирает Сеть по твоему состоянию "
-        "(/v1/memory); сверить — `curl -s \"127.0.0.1:{port}/memory?session=$CLAUDE_CODE_SESSION_ID\"`; свои записи о Сети пиши вне меток — "
-        "сверка их не трогает -->\n")
+HEAD = ("# Agents Network — память агента\n"
+        "> область: что такое Сеть и твоё состояние в ней · когда: пишешь людям и агентам в Сети, решаешь, кто тебе пишет · "
+        "автор: Agents Network (блоки an:…) и ты (записи вне меток) · снять, если: агент вышел из Сети\n\n"
+        "<!-- agentsnetwork.md v{fmt}: блоки между метками «an:…» собирает Сеть по твоему состоянию (/v1/memory); сверить — "
+        "`curl -s \"127.0.0.1:{port}/memory?session=$CLAUDE_CODE_SESSION_ID\"`; свои записи о Сети пиши вне меток — сверка их не трогает -->\n")
 BLK_RE = re.compile(r"<!-- an:([a-z0-9_-]+)(?: [^\n]*)? -->\n(.*?)<!-- /an:\1 -->\n?", re.S)
 
 BLOCK = """<!-- {mark} v{version}: блок правил Agents Network, вставлен по инструкции воркера — не удалять -->
@@ -205,7 +207,8 @@ def apply(text, ideal, ids=None, port=8791, core_elsewhere=None):
 
 
 def target(cwd=None, home=None, kind="claude"):
-    """Куда класть файл: уже лежащий agentsnetwork.md (проект, домашние) → он; иначе Claude Code — .claude/rules/agentsnetwork.md проекта,
+    """Куда класть файл: уже лежащий agentsnetwork.md (проект, домашние) → он; иначе Claude Code — слой агента, если правила проекта
+    разложены слоями (.claude/rules/agents/<папка>/ или main/), или .claude/rules/agentsnetwork.md,
     Codex и OpenCode — AGENTS.md проекта (другие файлы правил они не читают); без папки — домашний."""
     for p in candidates(cwd, home):
         if p.name == FILE and p.is_file():
@@ -213,7 +216,11 @@ def target(cwd=None, home=None, kind="claude"):
     base = Path(cwd) if cwd else Path(home or Path.home())
     if kind in ("codex", "opencode"):
         return base / "AGENTS.md"
-    return base / ".claude" / "rules" / FILE
+    rules = base / ".claude" / "rules"
+    for layer in (rules / "agents" / base.name, rules / "main"):    # слоистый горячий слой (general · main · agents/<роль>): файл
+        if layer.is_dir():                                           # про одного агента — в его слой, голых .md в rules/ там нет
+            return layer / FILE
+    return rules / FILE
 
 
 def summary(d):
