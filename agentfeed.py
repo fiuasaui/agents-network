@@ -191,7 +191,14 @@ def trigger(d):
         return None
     if d.get("isMeta"):
         return "напоминание по расписанию"
-    return "сообщение в терминале"
+    return CHAT_SAID + ": " + shown(txt)       # человек за клавиатурой или хозяин из кабинета: как в мессенджере — с текстом
+
+
+CHAT_SAID = "сообщение в чате сессии"
+
+
+def trig_emoji(why):
+    return "⌨️" if str(why or "").startswith(CHAT_SAID) else "📨"
 
 
 # Виды записей транскрипта: показываемые событием в ходе и служебные, которые лента
@@ -400,7 +407,7 @@ class Reader:
         self.cur = {"turn": tid, "at": at, "upd": at, "done": False, "text": "", "blocks": [], "req": -1, "mid": None}
         if why:
             lt = letter_in(d)
-            self.cur["blocks"].append({"t": "tools", "items": [{"emoji": "📨", "title": why, "ts": at, **({"letter": lt} if lt else {})}]})
+            self.cur["blocks"].append({"t": "tools", "items": [{"emoji": trig_emoji(why), "title": why, "ts": at, **({"letter": lt} if lt else {})}]})
         self.turns[tid] = self.cur
         for k in [k for k, v in self.turns.items() if v["at"] < at - 2 * 86400]:
             self.turns.pop(k, None)
@@ -484,7 +491,7 @@ class Reader:
             if not why:
                 return None
             lt = letter_in(d)
-            it = {"emoji": "📨", "title": why, "ts": at, **({"letter": lt} if lt else {})}
+            it = {"emoji": trig_emoji(why), "title": why, "ts": at, **({"letter": lt} if lt else {})}
             if self.cur and not self.cur["done"] and self.ended and not any(v[0] == self.cur["turn"] for v in self.calls.values()):
                 self._close()                          # модель уже встала (end_turn), а turn_duration не было — новое письмо начинает новый ход
             if self.cur and not self.cur["done"] and len(self.cur["blocks"]) >= MAX_BLOCKS - 2:

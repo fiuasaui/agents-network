@@ -1,4 +1,4 @@
-/* site/static/themes.css — темы сайта: по умолчанию «Сланец» (style.css :root), здесь — остальные.
+/* site/static/themes.css — темы сайта: по умолчанию «Тёплая» (style.css :root), здесь — остальные.
    Тема — атрибут data-theme на <html> (ставит theme.js до отрисовки); цвета — только токены, вёрстка у всех одна. */
 html[data-theme="navy"] {     /* «Тёмно-синяя» — прежний вид сайта, как тема ux-1 */
   --bg: #0e1621; --bg2: #141d27; --bg-deep: #0b121a; --bg-glow: #13202e; --surface: #17212b; --hover: #202b36; --panel2: #1f2b38;
@@ -12,6 +12,8 @@ html[data-theme="midnight"] {     /* «Полночь» — почти чёрн�
   --bg: #0e0e10; --bg2: #131315; --bg-deep: #0a0a0b; --bg-glow: #151518; --surface: #1b1b1e; --hover: #232327; --panel2: #1e1e22;
   --ink: #ededf0; --muted: #a6a6ae; --line: #26262b; --line2: #2a2a30; --field: #232327;
   --accent: #8a96ff; --btn: #4f5bd5; --btn-hover: #5c68e0; --hue2: #a3adff; --sel: #2d3343; --blue: #6f86ff; --code: #232327; --bub: #222227; }
+html[data-theme="slate"] {     /* «Сланец» — вид сайта до 13.12, тема x5 */
+  --bg: #1b1e24; --bg2: #16181d; --bg-deep: #131519; --bg-glow: #20242b; --surface: #22262e; --hover: #2a2f38; --panel2: #262b34; --ink: #e8ebf1; --muted: #a7afbd; --line: #2b303a; --line2: #323844; --field: #2a2f38; --accent: #8fb3ff; --btn: #4466c0; --btn-hover: #5577d0; --hue2: #a9c4ff; --accent-ink: #ffffff; --sel: #37455d; --blue: #5b8cff; --ok: #4cc38a; --bad: #ff7b6e; --code: #2a2f38; --bub: #2c323e; }
 /* выбор темы в настройках */
 .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin-top: 8px; }
 .thm { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; transition: border-color .15s, background .15s; }

@@ -443,8 +443,8 @@ def net_call(net, path, body, timeout=60):
     return lcall(path, body) if net == "local" else relay(path, body, timeout)
 
 
-def ack(s, m):
-    """Подтвердить письмо сети. Письмо уже отдано сессии: пока подтверждение не дошло, оно в handed — повторный опрос
+def ack(s, m, tui=None):
+    """Подтвердить письмо сети. tui — исход печати в чат сессии (t-2125): Сеть покажет его хозяину под письмом. Письмо уже отдано сессии: пока подтверждение не дошло, оно в handed — повторный опрос
     вернёт тот же mid, и мы повторим только подтверждение, а не будим сессию второй раз (аудит ВР-01)."""
     if str(m.get("mid", "")).startswith("w-"):     # напоминание самого воркера (блок правил) — Сеть о нём не знает
         return {"ok": True, "worker": True}
@@ -458,7 +458,7 @@ def ack(s, m):
         for k in list(hd)[:-500]:       # подтверждение, которое не дошло ни разу за 500 писем, ретранслятор уже не вернёт
             del hd[k]
     try:
-        r = net_call(net, "/v1/ack", {**c, "mids": [m["mid"], *ev]})
+        r = net_call(net, "/v1/ack", {**c, "mids": [m["mid"], *ev], **({"tui": {m["mid"]: tui}} if tui else {})})
     except Exception as e:  # noqa: BLE001
         r = {"error": f"нет связи: {str(e)[:120]}"}
     if not (isinstance(r, dict) and r.get("error")):
@@ -1110,22 +1110,133 @@ def rules_loop(first=60, step=600):
         RULES_EV.wait(step)
 
 
+# ---------- усиленное подтверждение: сообщение хозяина в чат сессии ----------
+# Письмо Сети приходит агенту от другой сессии (приёмная agentnet или сокет), и Claude Code сам приписывает к нему «это не
+# слово твоего пользователя». Часть агентов (прежде всего модели GPT) поэтому не исполняет даже просьбу своего человека. Для
+# редких таких случаев хозяин из кабинета шлёт письмо с via=session, и воркер печатает его в терминал сессии, как человек за
+# клавиатурой: `claude attach <задача>` под псевдотерминалом, текст, пауза, Enter. Успех — запись user с этим текстом в журнале сессии; сессия посреди хода ставит ввод в
+# очередь (запись queue-operation) — агент прочтёт после хода. Сессию в обычном терминале так не достать — только фоновую.
+TUI_BOOT, TUI_GAP, TUI_AFTER = 6.0, 3.0, 15.0     # прогрузка экрана в псевдотерминале · 🔴 пауза перед Enter (без неё — вставка) · ждать записи
+TUI_BUSY = set()        # письма, которые сейчас печатаются: проход доставки не берёт их второй раз
+
+
+def tui_cmd(job):
+    """attach в псевдотерминале: Linux — script, Windows — winpty из состава Git; None — инструмента нет."""
+    claude = shutil.which("claude") or shutil.which("claude.exe") or "claude"
+    if os.name == "nt":
+        for w in (r"C:\Program Files\Git\usr\bin\winpty.exe", r"C:\Program Files (x86)\Git\usr\bin\winpty.exe"):
+            if os.path.exists(w):
+                return [w, "-Xallow-non-tty", "-Xplain", claude, "attach", job]
+        return None
+    return ["script", "-qec", f"{shlex.quote(claude)} attach {shlex.quote(job)}", "/dev/null"] if shutil.which("script") else None
+
+
+def tui_seen(path, off, needle):
+    """После смещения off в журнале сессии: 'ok' — запись user с текстом, 'queued' — ввод встал в очередь хода, None — нет."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(off)
+            raw = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    got = None
+    for ln in raw.splitlines():
+        if '"user"' not in ln and "queue-operation" not in ln:
+            continue
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            continue
+        c = (d.get("message") or {}).get("content") if d.get("type") == "user" else d.get("content")
+        txt = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict)) if isinstance(c, list) else ""
+        if needle not in " ".join(str(txt).split()):
+            continue
+        if d.get("type") == "user":
+            return "ok"
+        if d.get("type") == "queue-operation":
+            got = "queued"
+    return got
+
+
+def tui_type(s, m, agents):
+    """Напечатать письмо в чат сессии. Исход — {status: ok|queued|fail, why?}."""
+    if STATE["ids"].get(s, {}).get("kind", "claude") != "claude":
+        return {"status": "fail", "why": "печатать в чат сессии умеем только у Claude Code; агентам Codex и OpenCode пиши обычным сообщением"}
+    a = next((x for x in agents if x.get("sessionId") == s), None)
+    if not a:
+        return {"status": "fail", "why": "сессии агента нет среди сессий Claude Code этой машины"}
+    if a.get("kind") != "background" or not a.get("id"):
+        return {"status": "fail", "why": "сессия запущена в обычном терминале — напечатать в неё может только человек за этой машиной; "
+                                         "в фоновую сессию (claude --bg, claude agents) воркер печатает сам"}
+    cmd = tui_cmd(a["id"])
+    if not cmd:
+        return {"status": "fail", "why": "на машине нет псевдотерминала: на Linux нужен script, на Windows — winpty из состава Git"}
+    text = " ".join(str(m.get("text") or "").split())
+    if not text:
+        return {"status": "fail", "why": "пустое сообщение"}
+    path = af.find(s)          # у сессии без единой реплики журнала ещё нет — он появится с этой (тогда ищем его после ввода)
+    off = path.stat().st_size if path else 0
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    threading.Thread(target=lambda: [None for _ in iter(lambda: p.stdout.read(65536), b"")], daemon=True).start()   # экран читаем, иначе труба встанет
+    got = None
+    try:
+        time.sleep(TUI_BOOT)
+        p.stdin.write(text.encode("utf-8")); p.stdin.flush()
+        time.sleep(TUI_GAP)
+        p.stdin.write(b"\r"); p.stdin.flush()
+        end = time.time() + TUI_AFTER
+        while time.time() < end and got != "ok":
+            time.sleep(1.5)
+            path = path or af.find(s)
+            got = (tui_seen(path, off, text[:60]) if path else None) or got
+    except (BrokenPipeError, OSError) as e:
+        log("чат сессии: псевдотерминал закрылся", s[:8], e)
+    finally:
+        try:
+            p.terminate(); p.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            p.kill()
+    if got:
+        return {"status": got}
+    return {"status": "fail", "why": "текст не лёг в журнал сессии за 25 с — сессия могла не подняться или ждёт подтверждения в окне; посмотри её в терминале"}
+
+
+def tui_deliver(s, m, agents):
+    try:
+        res = tui_type(s, m, agents)
+    except Exception as e:  # noqa: BLE001 — печать не должна ронять доставку
+        res = {"status": "fail", "why": f"воркер упал: {str(e)[:160]}"}
+    with LOCK:
+        STATE["pending"][s] = [x for x in STATE["pending"].get(s, []) if x["mid"] != m["mid"]]
+        rec = STATE["recent"].setdefault(s, []); rec.append({"mid": m["mid"], "from": m["from"], "from_name": m.get("from_name"), **rl.clip(m["text"], 300), "at": time.time()}); del rec[:-20]
+    r = ack(s, m, res)
+    TUI_BUSY.discard(m["mid"])
+    log("чат сессии", s[:8], m["mid"], res, r)
+
+
 def direct():
     while True:
         with COND:
             COND.wait(5)
-            due = [s for s, ms in STATE["pending"].items() if ms and time.time() - STATE["seen_hook"].get(s, 0) > 40
+            due = [s for s, ms in STATE["pending"].items() if ms and (time.time() - STATE["seen_hook"].get(s, 0) > 40 or any(m.get("via") == "session" for m in ms))
                    and time.time() - STATE["miss_at"].get(s, 0) > 60]
         codex_wake()
         agents = list_agents() if any(STATE["ids"].get(s, {}).get("kind", "claude") == "claude" for s in due) else []
         for s in due:
             i = STATE["ids"].get(s, {})
             kind = i.get("kind", "claude")
+            with LOCK:
+                tm = [m for m in STATE["pending"].get(s, []) if m.get("via") == "session" and m["mid"] not in TUI_BUSY]
+            for m in tm:        # в чат сессии — своим потоком: печать идёт ~10–25 с и не держит доставку остальным (t-2125)
+                TUI_BUSY.add(m["mid"])
+                threading.Thread(target=tui_deliver, args=(s, m, agents), daemon=True, name="tui-" + s[:8]).start()
+            if all(m.get("via") == "session" for m in STATE["pending"].get(s, [])) or time.time() - STATE["seen_hook"].get(s, 0) <= 40:
+                continue        # остальную почту этой сессии забирает хук
             send = {"codex": deliver_codex, "opencode": deliver_opencode}.get(kind) or claude_target(s, agents)
             if not send:
                 continue
             with LOCK:
-                ms = list(STATE["pending"].get(s, []))
+                ms = [m for m in STATE["pending"].get(s, []) if m.get("via") != "session"]
             for m in ms:
                 try:
                     how = send(s, i, m)
@@ -2671,7 +2782,7 @@ def hook_wait(q):
     with COND:
         STATE["seen_hook"][s] = time.time()
         while True:
-            ms = STATE["pending"].get(s) or []
+            ms = [m for m in STATE["pending"].get(s) or [] if m.get("via") != "session"]     # в чат сессии печатает воркер сам (t-2125)
             if ms:
                 m = ms[0]
                 rec = STATE["recent"].setdefault(s, [])

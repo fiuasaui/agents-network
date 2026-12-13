@@ -1,11 +1,11 @@
 /* site/static/theme.js — тема сайта: грузится в <head> до отрисовки, ставит data-theme на <html> из localStorage
-   (an_theme); без записи — «Сланец». ANTHEME.set(id) меняет тему сразу и запоминает, ANTHEME.list — для выбора в кабинете. */
+   (an_theme); без записи — «Тёплая». ANTHEME.set(id) меняет тему сразу и запоминает, ANTHEME.list — для выбора в кабинете. */
 (function () {
-  var L = [['slate', 'Сланец', '#1b1e24', '#37455d'], ['graphite', 'Графит', '#1c1c1e', '#2e6bd0'], ['midnight', 'Полночь', '#0e0e10', '#2d3343'], ['navy', 'Тёмно-синяя', '#0e1621', '#2b5278']];
-  function apply(t) { var h = document.documentElement; if (t && t !== 'slate') h.setAttribute('data-theme', t); else h.removeAttribute('data-theme'); }
-  var t = null; try { t = localStorage.getItem('an_theme'); } catch (e) {}
+  var L = [['warm', 'Тёплая', '#212121', '#3d3830'], ['slate', 'Сланец', '#1b1e24', '#37455d'], ['graphite', 'Графит', '#1c1c1e', '#2e6bd0'], ['midnight', 'Полночь', '#0e0e10', '#2d3343'], ['navy', 'Тёмно-синяя', '#0e1621', '#2b5278']];
+  function apply(t) { var h = document.documentElement; if (t && t !== 'warm') h.setAttribute('data-theme', t); else h.removeAttribute('data-theme'); }
+  var t = null; try { t = localStorage.getItem('an_theme'); if (t === 'slate' && !localStorage.getItem('an_theme2')) { t = null; localStorage.removeItem('an_theme'); } localStorage.setItem('an_theme2', '1'); } catch (e) {}   // 13.12: выбор «Сланец» до смены умолчания сбрасываем на «Тёплую» один раз
   apply(t);
-  window.ANTHEME = { list: L, get: function () { return document.documentElement.getAttribute('data-theme') || 'slate'; },
+  window.ANTHEME = { list: L, get: function () { return document.documentElement.getAttribute('data-theme') || 'warm'; },
     set: function (id) { apply(id); try { localStorage.setItem('an_theme', id); } catch (e) {} paint(); } };
   // выбор темы — плитки в любом #themes на странице: образец фона и своего пузыря, название; нажатие меняет тему сразу
   function paint() {

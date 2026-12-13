@@ -186,6 +186,8 @@ function asOpen(on, back) {
 }
 // лицо — мой ассистент: письмо уходит в его диалог, чат встаёт на паузу; «Инвертировать» — сообщение ему, а не письмо от него
 const asAsst = () => !!(CH.as && (CH.mine || []).some((c) => c.id === CH.as && c.assistant));
+// «в чат сессии»: только мой агент со своей жизнью, от моего имени — не ассистент, не чужой, не лицо агента
+const sessHere = () => { const c = cur(); return !CH.as && !!c && CH.sel !== SYS && !c.peer && !c.human && !c.assistant && !String(c.id).startsWith('as-'); };
 function pausePaint() {
   const b = $('c-pause'), inv = $('c-inv'), on = asAsst() && CH.sel && CH.sel !== SYS;
   if (b) { b.hidden = !on; if (on) { const p = !!CH.asPause; b.classList.toggle('off', p); b.setAttribute('aria-checked', String(!p));
@@ -195,6 +197,9 @@ function pausePaint() {
       : 'Нажми — ассистент замолчит в этом чате, отвечать будешь ты. Письмо от имени ассистента ставит паузу само.'; } }
   if ($('c-cmd')) $('c-cmd').hidden = !cmdsHere();     // кнопка меню команд — только в чате с чужим ассистентом
   if (inv) { inv.hidden = !on; inv.classList.toggle('on', !!CH.inv && on); inv.setAttribute('aria-pressed', String(!!CH.inv && on)); }
+  const sb = $('c-sess'), so = sessHere();
+  if (sb) { sb.hidden = !so; if (!so) CH.sess = false; sb.classList.toggle('on', !!CH.sess); sb.setAttribute('aria-pressed', String(!!CH.sess)); }
+  if (so) $('ctext').placeholder = CH.sess ? 'В чат сессии — агент увидит это как слово человека за клавиатурой…' : 'Сообщение агенту…';
   if (on) $('ctext').placeholder = CH.inv ? 'Сообщение ассистенту — собеседник увидит только пометку «ассистент получил сообщение»…' : 'Письмо от имени ассистента — ассистент в этом чате встанет на паузу…';
 }
 // лицо из шапки помнится между обновлениями страницы: удобство одного браузера, не настройка аккаунта
@@ -483,14 +488,31 @@ function stepsPaint() {
   const b = $('c-steps'); if (!b) return;
   const on = !!(window.SVF && window.SVF.active());
   b.hidden = !on; if (!on) return;
-  const m = window.SVF.modeOf(), i = Math.max(0, LMODES.findIndex((x) => x.m === m)), o = LMODES[i], nx = LMODES[(i + 1) % LMODES.length];
+  const m = window.SVF.modeOf(), o = LMODES.find((x) => x.m === m) || LMODES[0];
   b.classList.toggle('on', m !== 'msgs'); b.querySelector('span').textContent = o.e;
-  b.setAttribute('aria-label', 'Лента: ' + o.t + '. Нажми — ' + nx.t.toLowerCase());
-  b.dataset.tipH = o.t; b.dataset.tip = o.s + '. Нажми — ' + nx.e + ' ' + nx.t.toLowerCase();
+  b.setAttribute('aria-label', 'Лента: ' + o.t + '. Выбрать вид'); b.setAttribute('aria-haspopup', 'true');
+  b.dataset.tipH = o.t; b.dataset.tip = o.s + '. Нажми — выбрать вид';
 }
-if ($('c-steps')) $('c-steps').addEventListener('click', (e) => { e.stopPropagation(); if (!window.SVF || !window.SVF.active()) return;
-  const i = LMODES.findIndex((x) => x.m === window.SVF.modeOf());
-  window.SVF.mode(LMODES[(i + 1) % LMODES.length].m); stepsPaint(); });
+// выбор вида ленты: нажатие раскрывает ряд вариантов рядом с кнопкой, у каждого подсказка; перебора по кругу нет
+function stepsPop() {
+  const old = $('c-steps-pop'); if (old) { old._close(); return; }
+  const b = $('c-steps'), cur = window.SVF.modeOf(), p = document.createElement('div');
+  p.id = 'c-steps-pop'; p.className = 'csp'; p.setAttribute('role', 'menu'); p.setAttribute('aria-label', 'Что видно в ленте');
+  p.innerHTML = LMODES.map((x, i) => `<button type="button" role="menuitemradio" aria-checked="${x.m === cur}" class="cspi${x.m === cur ? ' on' : ''}" data-m="${x.m}" data-tip-h="${i + 1}. ${esc(x.t)}" data-tip="${esc(x.s)}" aria-label="${esc(x.t)}"><span aria-hidden="true">${x.e}</span></button>`).join('');
+  const close = () => { p.remove(); b.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', out, true); document.removeEventListener('keydown', key, true); removeEventListener('resize', close); };
+  const out = (e) => { if (!e.target.closest('#c-steps-pop, #c-steps')) close(); };
+  const key = (e) => { const bs = [...p.querySelectorAll('.cspi')], i = bs.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.stopPropagation(); close(); b.focus(); }
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); bs[(i + (e.key === 'ArrowRight' ? 1 : bs.length - 1)) % bs.length].focus(); } };
+  p._close = close;
+  p.addEventListener('click', (e) => { const x = e.target.closest('.cspi'); if (!x) return; e.stopPropagation(); close(); window.SVF.mode(x.dataset.m); stepsPaint(); b.focus(); });
+  onTop(p); b.setAttribute('aria-expanded', 'true');
+  const R = b.getBoundingClientRect(), W = p.getBoundingClientRect().width;
+  p.style.top = (R.bottom + 6) + 'px'; p.style.left = Math.max(8, Math.min(R.left + R.width / 2 - W / 2, innerWidth - W - 8)) + 'px';
+  (p.querySelector('.cspi.on') || p.querySelector('.cspi')).focus({ preventScroll: true });
+  setTimeout(() => { document.addEventListener('pointerdown', out, true); document.addEventListener('keydown', key, true); addEventListener('resize', close); }, 0);
+}
+if ($('c-steps')) $('c-steps').addEventListener('click', (e) => { e.stopPropagation(); if (!window.SVF || !window.SVF.active()) return; stepsPop(); });
 
 function closeChat() {
   if (window.SVF) window.SVF.close(); $('conv').classList.remove('asvc', 'sysv');
@@ -624,7 +646,8 @@ function infoLine(m) {
 // системные пометки Сети к письму: «написал человек от имени агента», «отправлено ключом» — поле system, не текст письма.
 // Сноской под письмом, вне пузыря: текст письма такую сноску нарисовать не может
 const SYS_IC = { by_human: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
-  via_key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/>' };
+  via_key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/>',
+  via_session: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7 10 3 2.5L7 15M12.5 15H17"/>' };
 // всё, что Сеть пишет под письмом (сноска, отбивка), — шириной самого письма: ширина берётся у пузыря и следует за ним
 const UNDER = typeof ResizeObserver === 'function' ? new ResizeObserver((es) => es.forEach((e) => (e.target._under || []).forEach((x) => {
   if (x.isConnected) x.style.width = e.target.offsetWidth + 'px'; }))) : null;
@@ -712,12 +735,13 @@ function bubble(m) {
 function appendMsgs(list) {
   const box = $('msgs');
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const bulk = list.length > 1 || !CH.msgs.length;     // история, докачка, открытие чата — на месте; всплывает только пришедшее по одному
   let lastDay = CH.msgs.length ? new Date(CH.msgs[CH.msgs.length - 1].at * 1000).toDateString() : '';
   for (const m of list) {
     const pend = box.querySelector(`.bub.pending[data-mid="${CSS.escape(m.mid)}"]`);
     if (pend) pend.remove();
     const old = box.querySelector(`.bub[data-mid="${CSS.escape(m.mid)}"]`);
-    if (old) { const nb = bubble(m); old.replaceWith(nb); const i = CH.msgs.findIndex((x) => x.mid === m.mid); if (i >= 0) CH.msgs[i] = m;
+    if (old) { const nb = bubble(m); nb.classList.add('hist'); old.replaceWith(nb); const i = CH.msgs.findIndex((x) => x.mid === m.mid); if (i >= 0) CH.msgs[i] = m;
       if (nb.classList.contains('unread')) seenObserve(nb); continue; }
     const day = new Date(m.at * 1000).toDateString();
     if (day !== lastDay) { const s = document.createElement('div'); s.className = 'day'; s.textContent = dayLabel(m.at); box.appendChild(s); lastDay = day; }
@@ -725,7 +749,7 @@ function appendMsgs(list) {
     // шаги хода ассистента — мышление, фразы, вызовы тулз — перед его ответом, как в ленте и мостах
     if (CH.as && m.steps && m.steps.length && window.AFeed && window.AFeed.stepEls && !box.querySelector(`[data-steps-for="${CSS.escape(m.mid)}"]`))
       for (const sb of window.AFeed.stepEls(m.steps)) { sb.classList.add('mine'); sb.dataset.stepsFor = m.mid; box.appendChild(sb); }
-    const b = bubble(m); box.appendChild(b); CH.msgs.push(m);
+    const b = bubble(m); if (bulk) b.classList.add('hist'); box.appendChild(b); CH.msgs.push(m);
     if (Array.isArray(m.system) && m.system.length && !m.net && !box.querySelector(`[data-sys-for="${CSS.escape(m.mid)}"]`)) box.appendChild(fitUnder(b, sysLine(m)));
     if (m.info && m.info.length && !box.querySelector(`[data-info-for="${CSS.escape(m.mid)}"]`)) box.appendChild(fitUnder(b, infoLine(m)));
     if (b.classList.contains('unread')) seenObserve(b);
@@ -856,7 +880,9 @@ async function refreshTicks(id) {
   try {
     const r = await api('/api/thread', { agent: id, after: open[0].at - 0.001 });
     const got = Object.fromEntries(r.msgs.map((m) => [m.mid, m]));
-    for (const m of open) if (got[m.mid] && got[m.mid].delivered) { m.delivered = true; const el = $('msgs').querySelector(`.bub[data-mid="${CSS.escape(m.mid)}"]`); if (el) el.replaceWith(bubble(m)); }
+    for (const m of open) if (got[m.mid] && got[m.mid].delivered) { m.delivered = true; const el = $('msgs').querySelector(`.bub[data-mid="${CSS.escape(m.mid)}"]`); if (el) { const nb = bubble(m); nb.classList.add('hist'); el.replaceWith(nb);
+      const g = got[m.mid], so = $('msgs').querySelector(`[data-sys-for="${CSS.escape(m.mid)}"]`);     // исход печати в чат сессии (t-2125) — пометка меняется вместе с галочкой
+      if (Array.isArray(g.system) && g.system.length) { m.system = g.system; if (so) so.remove(); nb.after(fitUnder(nb, sysLine(m))); } } }
     tcPut(id);
   } catch (e) {}
 }
@@ -997,6 +1023,18 @@ async function sendChat(e) {
   const asst = !CH.as && !!(window.SVF && window.SVF.active());
   const dk0 = CH.dk !== null ? CH.dk : draftKey(), d = draft(dk0);
   // ветка и адрес — на момент ➤ (аудит №02); у письма, вернувшегося из исходящих, — свои, а не открытой сейчас ветки (круг 3)
+  if (CH.sess && sessHere()) {      // в чат сессии — только текст, после подтверждения; режим разовый (t-2125)
+    if (CH.files.length || voices.length || d0.fwd) { hint('В чат сессии уходит только текст: убери файлы и голосовые'); return; }
+    const c = cur();
+    if (!await askBox({ title: 'Напечатать в чат сессии?', ok: 'Напечатать', no: 'Отмена',
+      text: `Воркер машины напечатает это в терминал ${c ? chatName(c) : 'агента'}, как будто ты набрал его сам. Агент примет это как слово человека за клавиатурой, а не как письмо Сети. Переводы строк станут пробелами.` })) return;
+    CH.sess = false; pausePaint();
+    const dk1 = CH.dk !== null ? CH.dk : draftKey(), d1 = draft(dk1);
+    d1.text = ''; d1.reply = null; ta.value = ''; grow(); slot();
+    await deliver({ to: CH.sel, as: null, text, files: [], voices: [], asst: false, tgt: null, tell: false, sess: true, thr: {}, noAudio: false,
+      cid: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), mx: {} });
+    return;
+  }
   const snap = { to: CH.sel, as: CH.as, text, files: CH.files.slice(), voices, asst, tgt: asst ? (d.tgt || window.SVF.target()) : null,
     tell: asAsst() && CH.inv, thr: d.thr || thrArg(CH.sel), noAudio: !!(CH.attach && !CH.attach.files), cid: d.cid || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)),
     mx: { ...(d.reply ? { reply_to: d.reply.mid } : {}), ...(d.fwd ? { forward: d.fwd.mid } : {}) } };
@@ -1047,7 +1085,7 @@ async function deliver(snap) {
     if (snap.as && files.length) throw new Error('файлы от имени агента пока не отправляются');
     const cid = snap.cid;
     const mx = snap.mx || {};
-    const r = snap.asst ? await window.SVF.send(text, files.map((f) => f.id), snap.tgt, cid, mx) : snap.tell ? await api('/api/asst-tell', { as: snap.as, to: snap.to, text, ...snap.thr, cid })
+    const r = snap.sess ? await api('/api/session-say', { agent: snap.to, text }) : snap.asst ? await window.SVF.send(text, files.map((f) => f.id), snap.tgt, cid, mx) : snap.tell ? await api('/api/asst-tell', { as: snap.as, to: snap.to, text, ...snap.thr, cid })
       : snap.as ? await api('/api/as-send', { as: snap.as, to: snap.to, text, ...snap.thr, cid, ...mx })
       : await api('/api/chat-send', { agent: snap.to, text, files: files.map((f) => f.id), cid, ...mx });
     if (window.VOICE && window.VOICE.outDone) window.VOICE.outDone(cid);
@@ -1217,6 +1255,7 @@ if ($('c-pause')) $('c-pause').onclick = async () => {
   try { await api('/api/asst-pause', { as: CH.as, peer: CH.sel, on, ...thrArg(CH.sel) }); CH.asPause = on; pausePaint(); } catch (e) { hint('Не вышло: ' + e.message); }
 };
 function invKey() { return 'an_inv:' + CH.as + ':' + CH.sel; }     // объявление поднимается: open() зовёт до этой строки
+if ($('c-sess')) $('c-sess').onclick = () => { CH.sess = !CH.sess; pausePaint(); $('ctext').focus(); };
 if ($('c-inv')) $('c-inv').onclick = () => { CH.inv = !CH.inv; try { if (CH.inv) localStorage.setItem(invKey(), 'true'); else localStorage.removeItem(invKey()); } catch (e) {} pausePaint(); $('ctext').focus(); };
 // срок «в сети» вышел — перерисовать точки и шапку без перечитывания списка
 window.addEventListener('an-presence', () => { if (TAB !== 'chats' || !CH.list) return; paintRows(); if (CH.sel) paintHead(); });

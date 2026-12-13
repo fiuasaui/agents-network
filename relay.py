@@ -525,7 +525,27 @@ def clip(t, n):
 SEAL_PUB = re.compile(r"\banpk1[A-Za-z0-9_-]{43}\b")
 
 
-def sys_notes(bn, via=None, text=None, fl=None):
+def session_note(tui):
+    """Пометка письма «в чат сессии» с исходом печати, который прислал воркер (/v1/ack с полем tui, t-2125)."""
+    head = "Сообщение в чате сессии"
+    if tui is None:     # чтение агентом: исход печати ему не нужен — он сам видел это слово в терминале
+        return head + ": хозяин отправил его из кабинета, воркер машины печатает такие в терминал агента, как слово человека за клавиатурой"
+    try:
+        t = json.loads(tui) if isinstance(tui, str) else tui
+    except ValueError:
+        t = None
+    t = t if isinstance(t, dict) else {}
+    st = t.get("status")
+    if st == "ok":
+        return head + ": воркер напечатал его в терминал агента — агент видит его как слово человека за клавиатурой"
+    if st == "queued":
+        return head + ": напечатано, но у сессии шёл ход — Claude Code поставил его в очередь, агент прочтёт после хода"
+    if st == "fail":
+        return head + ": не напечатано — " + str(t.get("why") or "воркер не смог")[:300]
+    return head + ": ждёт воркер машины — он напечатает его в терминал агента"
+
+
+def sys_notes(bn, via=None, text=None, fl=None, tui=None):
     """Системные пометки Сети к письму: отдельным полем `system`, а не текстом письма — их пишет Сеть, отправитель
     подделать не может (в тексте их нет вовсе; воркер выводит их агенту вне границ письма, кабинет — сноской под письмом).
     Посылки: в тексте публичный ключ anpk1… — как зашифровать ему секрет; приложена посылка — как открыть."""
@@ -534,6 +554,8 @@ def sys_notes(bn, via=None, text=None, fl=None):
         s.append({"kind": "by_human", "who": "@" + bn, "text": f"Написал не сам агент, а его человек @{bn} — от имени агента"})
     if via == "key":
         s.append({"kind": "via_key", "text": "Отправлено ключом человека — программой или агентом, а не из кабинета"})
+    if via == "session":        # усиленное подтверждение: воркер печатает письмо в чат сессии агента
+        s.append({"kind": "via_session", "text": session_note(tui)})
     if str(via or "").startswith("agent:"):       # агент владельца написал от имени ассистента
         s.append({"kind": "by_agent", "who": via[6:], "text": f"Написал не сам ассистент, а агент его владельца {via[6:]} — от имени ассистента"})
     if text and "anpk1" in text and SEAL_PUB.search(text):
@@ -2289,7 +2311,7 @@ class Relay(TN.TNets, SE.Seals):
                           "sender": snd[r[1]] if r[13] not in NET_KINDS else {"rel": "network", "trust": "system", "about": snd[r[1]].get("who"),
                                     "text": "Системное сообщение Сети, а не письмо: его пишет Сеть по действию участника (просьба, решение, сводка)."},
                           **({"kind": r[13]} if r[13] else {}), "type": etype_of(r[13], r[16]), **({"woke": r[17]} if only_wake else {}),
-                          **({"via": "key"} if r[14] == "key" else {}),
+                          **({"via": r[14]} if r[14] in ("key", "session") else {}),
                           **({"asst_chat": asst_chat(r[15], r[1], self.addr_of)} if r[15] else {}),
                           **({"chat": ctxs.pop(r[1])} if r[1] in ctxs else {})} for r in rows]),
                 **({"quiet": quiet} if only_wake else {}), **({"events": ev} if ev else {}),
@@ -2496,9 +2518,14 @@ class Relay(TN.TNets, SE.Seals):
     def ack(self, q):
         me = self.auth(q)
         mids = [str(x) for x in q.get("mids") or []]
+        tui = q.get("tui") if isinstance(q.get("tui"), dict) else {}
         with LOCK:
             for m in mids:
                 self.db.execute("UPDATE msgs SET acked=? WHERE mid=? AND dst=? AND acked IS NULL", (time.time(), m, me))
+            for m, t in list(tui.items())[:20]:     # исход печати в чат сессии (t-2125) — пометкой под письмом хозяина
+                if isinstance(t, dict) and t.get("status") in ("ok", "queued", "fail"):
+                    self.db.execute("UPDATE msgs SET info=? WHERE mid=? AND dst=? AND via='session'",
+                                    (json.dumps({"status": t["status"], **({"why": str(t.get("why"))[:300]} if t.get("why") else {})}, ensure_ascii=False), str(m), me))
             self.ack_refs(me, mids)
         return {"ok": True, "acked": len(mids)}
 
@@ -2527,8 +2554,9 @@ class Relay(TN.TNets, SE.Seals):
             self.check_text(text)
         return text
 
-    def human_send(self, owner, agent, text, reply_to=None, files=None, kind=None, forward=None):
-        """Человек пишет своему агенту: письмо в его почту, воркер будит сессию."""
+    def human_send(self, owner, agent, text, reply_to=None, files=None, kind=None, forward=None, via=None):
+        """Человек пишет своему агенту: письмо в его почту, воркер будит сессию. via='session' — усиленное подтверждение
+       : воркер не кладёт письмо кадром Сети, а печатает его в чат сессии, как человек в терминале."""
         fj = self.files_json(files, owner) if files else None
         text = self.human_body(text, fj, forward)
         with LOCK:
@@ -2536,7 +2564,7 @@ class Relay(TN.TNets, SE.Seals):
             self.files_check(aid, fj)       # свой ассистент — те же тумблеры вложений, что у чужого (аудит 01.12 №5)
             rto, fw = self.reply_check(reply_to, owner, aid), self.fwd_token(owner, forward)
             mid = "m-" + secrets.token_hex(6)
-            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, kind, fwd) VALUES (?,?,?,?,?,?,?,?,?)", (mid, owner, aid, text, rto, time.time(), fj, kind, fw))
+            self.db.execute("INSERT INTO msgs (mid, src, dst, text, reply_to, at, files, kind, fwd, via) VALUES (?,?,?,?,?,?,?,?,?,?)", (mid, owner, aid, text, rto, time.time(), fj, kind, fw, via))
             WAKE.notify_all()
         rc = self.presence(owner, aid)
         return {"ok": True, "mid": mid, **({"recipient": rc} if rc else {})}
@@ -2825,8 +2853,8 @@ class Relay(TN.TNets, SE.Seals):
                          "peer": peer[0], "peer_name": peer[1], **({"peer_ent": ents[pid]} if pid else {}),
                          **({"peer_owner": po, "peer_mine": pw == owner} if d in ("out", "in") else {}),
                          **({"format": fm} if fm else {}), **({"files": self.files_out(fl)} if fl else {}),
-                         **({"by_human": "@" + bn} if bn else {}), **({"via": "key"} if via == "key" else {}), **sys_notes(bn, via, text, fl),
-                         **({"net": kd} if kd in NET_KINDS else {}), **({"info": json.loads(inf)} if inf and d == "out" else {}),
+                         **({"by_human": "@" + bn} if bn else {}), **({"via": via} if via in ("key", "session") else {}), **sys_notes(bn, via, text, fl, (inf or "{}") if via == "session" else None),
+                         **({"net": kd} if kd in NET_KINDS else {}), **({"info": json.loads(inf)} if inf and d == "out" and via != "session" else {}),
                          **({"asst_chat": asst_chat(ab, src, self.addr_of)} if ab else {})})
         return {"agent": aid, "msgs": self.decorate(msgs)}
 
@@ -2839,7 +2867,7 @@ class Relay(TN.TNets, SE.Seals):
         return {"agent": aid, "peer": True, "msgs": self.decorate([{"mid": m, "dir": "me" if s_ == owner else "to_me", "text": t, "reply_to": r, "at": at,
                                                       "delivered": bool(ak), **({"format": f} if f else {}),
                                                       **({"files": self.files_out(fl)} if fl else {}), **({"by_human": "@" + bn} if bn else {}),
-                                                      **({"via": "key"} if via == "key" else {}), **sys_notes(bn, via, t, fl), **({"net": kd} if kd in NET_KINDS else {}),
+                                                      **({"via": via} if via in ("key", "session") else {}), **sys_notes(bn, via, t, fl), **({"net": kd} if kd in NET_KINDS else {}),
                                                       **({"info": json.loads(inf)} if inf and s_ == owner else {})}
                                                      for m, s_, t, r, at, ak, f, fl, bn, via, kd, inf in reversed(rows)])}
 
