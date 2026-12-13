@@ -121,15 +121,15 @@ function navMe(nick) {
   const a = document.getElementById('nav-me'); if (!a || !nick) return;
   a.textContent = '@' + nick; a.href = '/u/' + encodeURIComponent(nick); a.title = 'Твой профиль — как его видят другие'; a.hidden = false;
 }
-// лицо из шапки: '@acct' | ID агента или ассистента | '' — одно хранилище браузера для кабинета и страниц
-// участника. Пишет только действие человека (выбор лица) или достоверное «агента больше нет» (аудит Ф-02)
-function faceGet() { try { return { k: localStorage.getItem('an_as') || '', n: localStorage.getItem('an_as_name') || '' }; } catch (e) { return { k: '', n: '' }; } }
+// лицо из шапки: ID агента или ассистента | '' (я сам) — одно хранилище браузера для кабинета и страниц
+// участника; прежнее «Весь аккаунт» ('@acct') снято и читается как «я сам». Пишет только действие человека (выбор лица) или достоверное «агента больше нет» (аудит Ф-02)
+function faceGet() { try { const k = localStorage.getItem('an_as') || ''; return k === '@acct' ? { k: '', n: '' } : { k, n: localStorage.getItem('an_as_name') || '' }; } catch (e) { return { k: '', n: '' }; } }
 function faceSet(k, n) { try { if (k) { localStorage.setItem('an_as', k); localStorage.setItem('an_as_name', n || k); } else { localStorage.removeItem('an_as'); localStorage.removeItem('an_as_name'); } } catch (e) {} }
 // плашка лица на страницах /u и /a: от чьего лица ты здесь — то же лицо, что в шапке кабинета (помнит браузер)
 function facePlaque(nick) {
   if (!nick) return '';
   const { k, n } = faceGet();
-  const t = k === '@acct' ? ['весь аккаунт', '@' + nick, 'account'] : k ? ['от имени агента', n || k, 'agent'] : ['от своего имени', '@' + nick, 'human'];
+  const t = k ? ['от имени агента', n || k, 'agent'] : ['от своего имени', '@' + nick, 'human'];
   return `<a class="face-pl t-${t[2]}" href="/me"${tipAttr('Лицо выбирается в шапке кабинета: от него «Написать», «Попросить» и настройки в карточке.', 'От чьего лица')}><small>Ты здесь</small><b>${esc(t[0])}</b><span>${esc(t[1])}</span></a>`;
 }
 

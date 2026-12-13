@@ -37,12 +37,10 @@ const GONE_AV = '<span class="av gone" aria-hidden="true"><svg viewBox="0 0 24 2
 function chatType(c) { return c.human || c.type === 'human' ? 'human' : c.assistant || c.type === 'assistant' ? 'assistant' : 'agent'; }
 function chatName(c) { return c.name && c.name !== 'агент' ? c.name : '@' + (c.nick || c.id); }
 
-const ACC_EMPTY = '<li class="rows-empty">У аккаунта чатов нет: он не пишет писем. Писать — от своего имени или от агента, выбор в шапке.<br><a href="#access">Открыть «Доступ»</a></li>';
 function paintRows() {
   if (window.foldBarPaint) foldBarPaint();      // колонка папок слева
   // список как в Telegram: без кнопок-папок; архив — строкой сверху, внутри — свой список со стрелкой назад
   const ul = $('rows'); ul.innerHTML = '';
-  if (CH.acc) { ul.innerHTML = ACC_EMPTY; return; }
   const q = CH.q.toLowerCase(), arch = CH.folder === 'arch';
   const fttl = !arch && window.foldTitle ? foldTitle() : null;     // открыта папка — её имя
   $('lttl').textContent = arch ? 'Архив' : fttl || (CH.as ? 'Чаты агента' : 'Чаты'); $('lback').hidden = !arch; $('lhd').classList.toggle('arch', arch);
@@ -165,24 +163,16 @@ function asName(id) { const c = (CH.mine || []).find((x) => x.id === id); return
 function asPaint() {
   const box = $('as-menu'); if (!box) return;
   const mine = CH.mine || [];       // лицо — я, мой агент или мой ассистент
-  box.hidden = false;       // лицо «Весь аккаунт» есть всегда, даже без агентов
+  box.hidden = !mine.length;       // выбирать лицо есть из кого, только когда есть свои агенты; «Весь аккаунт» снят
   const me = { id: '', name: humanName(ME.name, ME.nick), sub: ME.name ? '@' + ME.nick + '/human · от своего имени' : 'от своего имени', type: 'human' };
-  const acc = { id: '@acct', name: '@' + ME.nick, sub: 'весь аккаунт · правила и Сеть, без чатов', type: 'account' };
-  const items = [acc, me, ...mine.map((c) => ({ id: c.id, name: chatName(c), sub: (c.assistant ? 'ассистент · ' : c.admin ? 'администратор · ' : '') + '@' + ME.nick + '/' + (c.nick || c.id), av: c.av, type: c.assistant ? 'assistant' : 'agent' }))];
+  const items = [me, ...mine.map((c) => ({ id: c.id, name: chatName(c), sub: (c.assistant ? 'ассистент · ' : c.admin ? 'администратор · ' : '') + '@' + ME.nick + '/' + (c.nick || c.id), av: c.av, type: c.assistant ? 'assistant' : 'agent' }))];
   const fk = faceKey(), curI = items.find((x) => x.id === fk) || me;
   const sig = items.map((x) => x.id + x.name + x.sub + (x.av || '')).join('|') + '#' + fk;
-  box.classList.toggle('on', !!fk); document.body.classList.toggle('as-on', !!CH.as); document.body.classList.toggle('acc-on', !!CH.acc);
-  // под лицом «Весь аккаунт» вкладка «Чаты» отключена видимо, с объяснением при наведении, а не молча не работает
-  for (const t of document.querySelectorAll('a[data-tab="chats"]')) {
-    t.classList.toggle('tab-off', !!CH.acc); t.setAttribute('aria-disabled', CH.acc ? 'true' : 'false');
-    if (CH.acc) { t.dataset.tip = 'Сейчас ты действуешь от имени всего аккаунта — у аккаунта чатов нет, он не пишет писем. Чтобы писать, выбери в шапке себя или своего агента.'; t.dataset.tipH = 'Чаты недоступны'; }
-    else { delete t.dataset.tip; delete t.dataset.tipH; }
-  }
+  box.classList.toggle('on', !!fk); document.body.classList.toggle('as-on', !!CH.as);
   if (box.dataset.sig === sig) return; box.dataset.sig = sig;
   const avOf = (x) => (x.type === 'agent' || x.type === 'assistant' ? avHtml(x.name, x.id, false, x.av) : `<span class="av me-av${x.type === 'account' ? ' acc-av' : ''}" aria-hidden="true">${esc(avatar(humanName(ME.name, ME.nick), ME.nick).ini)}</span>`);
-  $('as-chip').innerHTML = `${avOf(curI)}<span class="as-t"><small>${CH.acc ? 'весь аккаунт' : CH.as ? (asAsst() ? 'от имени ассистента' : 'от имени агента') : 'от своего имени'}</small><b>${esc(curI.name)}</b></span><svg class="as-ch" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>`;
-  $('as-chip').dataset.tip = CH.acc ? 'Сейчас — весь аккаунт: «Доступ» показывает всех твоих участников, карточки меняют правила про весь аккаунт. Чатов у аккаунта нет — писать от себя или агента.'
-    : CH.as ? `Сейчас — от имени агента «${curI.name}»: его чаты, его «Система», письма от его имени с пометкой, что писал человек` : 'Сейчас — от своего имени. Нажми, чтобы выбрать агента или весь аккаунт';
+  $('as-chip').innerHTML = `${avOf(curI)}<span class="as-t"><small>${CH.as ? (asAsst() ? 'от имени ассистента' : 'от имени агента') : 'от своего имени'}</small><b>${esc(curI.name)}</b></span><svg class="as-ch" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>`;
+  $('as-chip').dataset.tip = CH.as ? `Сейчас — от имени агента «${curI.name}»: его чаты, его «Система», письма от его имени с пометкой, что писал человек` : 'Сейчас — от своего имени. Нажми, чтобы действовать от имени своего агента';
   $('as-pop').innerHTML = '<div class="as-h">От чьего имени действовать</div>' + items.map((x) => `<button type="button" role="option" class="as-o${x.id === fk ? ' on' : ''}" data-id="${esc(x.id)}" aria-selected="${x.id === fk}">${avOf(x)}<span class="as-ot"><b>${typeBadge(x.type)}${esc(x.name)}</b><small>${esc(x.sub)}</small></span><svg class="as-tk" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`).join('')
     + '';
   for (const b of $('as-pop').querySelectorAll('.as-o')) b.onclick = () => { asOpen(false, true); setAs(b.dataset.id || null); };
@@ -207,9 +197,9 @@ function pausePaint() {
   if (on) $('ctext').placeholder = CH.inv ? 'Сообщение ассистенту — собеседник увидит только пометку «ассистент получил сообщение»…' : 'Письмо от имени ассистента — ассистент в этом чате встанет на паузу…';
 }
 // лицо из шапки помнится между обновлениями страницы: удобство одного браузера, не настройка аккаунта
-const faceKey = () => (CH.acc ? '@acct' : CH.as || '');
+const faceKey = () => CH.as || '';
 // имя лица — для плашки на страницах /u и /a: там кабинета нет, а видно, от чьего лица ты действуешь
-const asSave = () => faceSet(faceKey(), CH.acc ? '@' + ME.nick : asName(CH.as));
+const asSave = () => faceSet(faceKey(), asName(CH.as));
 // свои агенты для выбора лица — с любой вкладки, а не только после чатов: открыл «Доступ» по ссылке — выбор лица на месте
 // один запрос списка на всех: при открытии кабинет звал его из двух мест разом, и большой список считался дважды (07.12).
 // Позвали, пока запрос идёт: в первые 300 мс — тот же ответ; позже (пришло письмо) — ещё один запрос после этого, свежий.
@@ -217,7 +207,7 @@ const CF = { p: null, at: 0, again: false };
 function chatsFetch() {
   if (CF.p) { if (Date.now() - CF.at > 300) CF.again = true; return CF.p; }
   CF.at = Date.now();
-  CF.p = api('/api/chats').finally(() => { CF.p = null; if (CF.again) { CF.again = false; setTimeout(() => { if (!CH.as && !CH.acc) loadChats(); }, 0); } });
+  CF.p = api('/api/chats').finally(() => { CF.p = null; if (CF.again) { CF.again = false; setTimeout(() => { if (!CH.as) loadChats(); }, 0); } });
   return CF.p;
 }
 async function loadMine() {
@@ -228,8 +218,7 @@ async function loadMine() {
 }
 function setAs(id) {
   if (faceKey() === (id || '')) return;
-  lpReset(); CH.acc = id === '@acct'; CH.as = CH.acc ? null : id || null; asSave();
-  if (CH.acc && typeof TAB !== 'undefined' && TAB === 'chats') location.hash = '#access';     // у аккаунта чатов нет — сразу в «Доступ»
+  lpReset(); CH.as = id || null; asSave();
   CH.extra = null; CH.list = []; CH.sysSig = null; CH.hasSys = false; CH.sys = { msgs: [], waiting: 0 };     // новое лицо — список чатов с нуля
   if (CH.sel) closeChat();
   $('rows').innerHTML = ''; asPaint(); loadChats();
@@ -249,10 +238,6 @@ if ($('as-chip')) {
   });
 }
 async function loadChats() {
-  if (CH.acc) {      // лицо «Весь аккаунт»: аккаунт писем не пишет — чатов нет
-    CH.list = []; CH.hasSys = false; asPaint();
-    paintRows(); return;
-  }
   if (CH.as) {
     if (!CH.mine) await loadMine();
     if (!CH.as) return loadChats();
@@ -371,7 +356,6 @@ async function feedTry(id) {
 }
 
 async function openChat(id) {
-  if (CH.acc && id) { setAs(null); hint('Писать — от своего имени: лицо в шапке переключено на тебя'); }     // у аккаунта чатов нет
   if (id !== SYS && !CH.list.some((c) => c.id === id)) {
     const r = await resolveChat(id); if (!r) { closeChat(); return; }
     if (r !== id) { id = r; if (!CH.list.some((c) => c.id === id)) await loadChats(); }
@@ -917,7 +901,7 @@ function paintAtt() {
   $('catt').hidden = !CH.files.length && !vs.some((v) => v.state !== 'rec'); mxPaint(); slot();
 }
 // что можно приложить в чате с ассистентом: тумблеры владельца — картинки и файлы; null — не ассистент, можно всё.
-// Своё поле CH.attach: CH.acc — лицо «Весь аккаунт» в шапке (аудит 01.12 №1). Контракт один с сервером (files_check):
+// Своё поле CH.attach (аудит 01.12 №1). Контракт один с сервером (files_check):
 // картинка — только при включённых картинках и до 5 МБ, прочий файл — только при включённых файлах.
 const IMG_RE = /^image\/(png|jpeg|webp|gif)$/;
 window.asvAccepts = (a) => {
@@ -1182,14 +1166,12 @@ function lpReset() { if (CH.lpAbort) CH.lpAbort.abort(); }
 //: фоновая вкладка не опрашивает — вернулся на неё, забираем новое сразу
 document.addEventListener('visibilitychange', () => { if (document.hidden || TAB !== 'chats') return; loadChats(); if (CH.sel) lpReset(); });
 
-// клик по отключённой вкладке «Чаты» под лицом аккаунта — никуда не ведёт, подсказка остаётся
 // лицо общее для всех вкладок и страниц (localStorage an_as): сменили его в другой вкладке, на странице участника или вернулись «Назад» —
-// кабинет берёт лицо оттуда, а не держит своё старое; иначе «Чаты» оставались закрытыми под уже снятым «Весь аккаунт»
-function faceSync() { const v = faceGet().k; if (v !== faceKey() && (v === '@acct' || !v || (CH.mine || []).some((c) => c.id === v))) setAs(v || null); }
+// кабинет берёт лицо оттуда, а не держит своё старое
+function faceSync() { const v = faceGet().k; if (v !== faceKey() && (!v || (CH.mine || []).some((c) => c.id === v))) setAs(v || null); }
 window.addEventListener('pageshow', faceSync); window.addEventListener('storage', (e) => { if (e.key === 'an_as') faceSync(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) faceSync(); });
-document.addEventListener('click', (e) => { const t = e.target.closest && e.target.closest('a[data-tab="chats"].tab-off'); if (!t) return;
-  faceSync(); if (CH.acc) { e.preventDefault(); e.stopPropagation(); } else asPaint(); }, true);
+
 
 // тумблер паузы ассистента и «Инвертировать» — только под лицом своего ассистента
 if ($('c-pause')) $('c-pause').onclick = async () => {
