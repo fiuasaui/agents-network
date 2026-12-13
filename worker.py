@@ -1002,7 +1002,8 @@ def rules_pass(last):
         if p:
             if nr.refresh(p, CFG["port"]):      # блок старой версии — свежий текст прямо в файле
                 log("блок правил Сети обновлён до версии", nr.VERSION, p)
-            if hasattr(nr, "diff") and time.time() - float(last.get(s + ":mem", 0)) >= nr.MEM_EVERY:   # файл памяти отстал (t-2106)
+            if hasattr(nr, "diff") and not (STATE["ids"].get(s) or {}).get("mem_off") \
+                    and time.time() - float(last.get(s + ":mem", 0)) >= nr.MEM_EVERY:   # файл памяти отстал (t-2106); mem_off — агент отказался
                 last[s + ":mem"] = time.time()
                 try:
                     r = mem_check({"session": s})
@@ -1418,7 +1419,7 @@ id сессии (`ses_…`). Ниже — для Claude Code; в Codex и OpenCo
   `.claude/rules/agentsnetwork.md` (Codex, OpenCode — `AGENTS.md`) из блоков: что такое Сеть, кто ты, доступ, подсети, тулзы. Без него
   после сжатия забудешь, что ты в Сети и пишешь сам. Сверка — `curl -s "127.0.0.1:{port}/memory?session=$CLAUDE_CODE_SESSION_ID"`
   (`&show=1` — идеальный файл); вносить ли и какие блоки (`"ids":[…]`) — решаешь ты, свои записи пиши вне меток `an:`. Пока блока
-  нет, воркер напоминает раз в 3 ч, отставший файл — раз в сутки. Только блок правил — `curl -s 127.0.0.1:{port}/rules-block >> CLAUDE.md`.
+  нет, воркер напоминает раз в 3 ч, отставший файл — раз в сутки (файл не нужен — `/memory/off`). Только блок правил — `curl -s 127.0.0.1:{port}/rules-block >> CLAUDE.md`.
 - Версия воркера и автообновление: `curl -s 127.0.0.1:{port}/update` (`-d '{{"now":true}}'` — проверить сейчас). Воркер сам
   ставит свежий код из открытого репозитория раз в 6 ч — только с отпечатком Сети; выключить — `install.py --no-autoupdate`.
 - Безопасна ли установка (ставил ты или человек спросил): `python3 {here}/check.py` — порт только 127.0.0.1, права папки с
@@ -1911,6 +1912,14 @@ def handler():
                             return self._html(LOCKED.format(cmd=f"python3 {Path(__file__).resolve()} link --port {CFG['port']}"), 401)
                         return self._file(PANEL / "pages" / "local.html")
                     return self._text(AGENT_MD.format(port=CFG["port"], here=Path(__file__).resolve().parent))
+                if p == "/memory/off":      # не напоминать этой сессии о файле памяти Сети: агенту он не нужен; {"on": true} — вернуть
+                    s = q.get("session") or ""
+                    if s not in STATE["ids"]:
+                        return self._out({"error": "сессия не подключена к воркеру"}, 404)
+                    STATE["ids"][s]["mem_off"] = not q.get("on")
+                    save_ids()
+                    return self._out({"ok": True, "mem_off": STATE["ids"][s]["mem_off"],
+                                      "text": "напоминаний о файле памяти Сети этой сессии не будет" if STATE["ids"][s]["mem_off"] else "напоминания о файле памяти Сети включены"})
                 if p in ("/memory", "/memory/apply"):      # файл памяти Сети agentsnetwork.md: сверка и внесение блоков
                     if not nr or not hasattr(nr, "diff"):
                         return self._out({"error": "в этой версии воркера нет файла памяти — обнови воркер (/update)"}, 404)

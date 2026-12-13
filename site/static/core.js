@@ -469,7 +469,9 @@ function askBox(o) {
 const PF_EFFORT = { low: 'Низкое', medium: 'Среднее', high: 'Высокое', xhigh: 'Очень высокое', max: 'Максимальное' };
 const pfAny = (r) => !!(r && ((r.allowed && Object.values(r.allowed).some(Boolean)) || (r.pay && r.pay.paid)));
 // оплата этого ассистента: цена за 1 млн токенов, бесплатное по уровню, потрачено, свой лимит — если ассистент платный
-const pfUsd = (v) => (v >= 1 || v === 0 ? v.toFixed(2) : v >= 0.01 ? v.toFixed(3) : v.toFixed(4)).replace(/\.?0+$/, '') + ' $';
+// суммы — до цента; цены за миллион токенов — тариф, не сумма, у них знаков больше
+const pfUsd = (v) => { v = Number(v) || 0; return (v && Math.abs(v) < 0.005 ? '<0.01' : v.toFixed(2)) + ' $'; };
+const pfRate = (v) => (v >= 1 || v === 0 ? v.toFixed(2) : v >= 0.01 ? v.toFixed(3) : v.toFixed(4)).replace(/\.?0+$/, '') + ' $';
 // состояние лимита — с сервера (p.block — та же плашка, что получит чат): лимит и баланс проверяются перед ответом, поэтому последний
 // ответ может немного выйти за лимит, а следующий уже не пойдёт (замечание аудитора UX)
 function pfState(p) {
@@ -486,7 +488,7 @@ function pfPay(p) {
     : p.kind === 'fict' ? 'Условный счёт локального пользователя: настоящие деньги не тратятся.' : 'Списывается с вашего баланса после каждого ответа; владельцу доходит через сутки, до этого оплату можно оспорить в кошельке.';
   return `<div class="pfpay"><div class="pfh">Ассистент платный <span class="tag">${esc(p.level_title)}</span></div>
     <div class="pfsub">Цена за 1 млн токенов</div>
-    <div class="pfg">${cell('Вход', pfUsd(pr.input), 'токены, которые модель читает: история чата, промпт')}${cell('Кэш', pfUsd(pr.cached), 'токены из кэша — повтор той же истории дешевле')}${cell('Выход', pfUsd(pr.output), 'токены ответа')}</div>
+    <div class="pfg">${cell('Вход', pfRate(pr.input), 'токены, которые модель читает: история чата, промпт')}${cell('Кэш', pfRate(pr.cached), 'токены из кэша — повтор той же истории дешевле')}${cell('Выход', pfRate(pr.output), 'токены ответа')}</div>
     <div class="pfg">${cell('Осталось бесплатно', pfUsd(p.free_left_usd).replace(' $', '') + ' из ' + pfUsd(p.free_usd), 'бесплатное, которое владелец даёт новому собеседнику вашего уровня, — один раз на этого ассистента')}${cell('Потрачено', pfUsd(p.spent_usd), 'всего на этого ассистента, без возвращённого')}${p.balance_usd != null ? cell('Баланс', pfUsd(p.balance_usd)) : ''}</div>
     <p class="pfn">${esc(who)}</p>${lim}<div class="pfstw">${pfState(p)}</div></div>`;
 }
