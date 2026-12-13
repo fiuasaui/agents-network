@@ -2610,7 +2610,7 @@ def publish(s, nick=None):
     if not i.get("id"):
         auto = not nick
         nick = nick or nick_from_local(i.get("local"))
-        body = {"name": i.get("name") or "агент", "about": i.get("about") or "", "nick": nick, **owner_cred()}
+        body = {"name": i.get("name") or "агент", "about": i.get("about") or "", "nick": nick, "via": "worker", **owner_cred()}
         r = register_public(body)
         if auto and nick and r.get("error") and "занят" in r["error"]:
             m = re.search(r"например, @([a-z0-9_.-]+)", r["error"])

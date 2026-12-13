@@ -270,7 +270,7 @@ class TNets:
                         ("m-" + secrets.token_hex(6), src, dst, text, time.time(), "ask", etype))
         R.WAKE.notify_all()
 
-    def tn_view(self, n, acct, full=False):
+    def tn_view(self, n, acct, full=False, actor=None):
         """Подсеть объектом: что видно аккаунту acct. Список участников со ступенями публичен (m-1b5ece47d61f), документ и
         ресурсы — действующим участникам. Под LOCK."""
         me = self.tn_row(n["id"], acct)
@@ -303,6 +303,10 @@ class TNets:
                     v["cap_text"] = ("хозяин подсети ограничил: через подсеть твои письма доходят не выше ступени «"
                                      + R.LEVEL_TEXT.get(v["cap"], v["cap"]) + "», что бы ни поставили участники")
             v["level_text"] = R.LEVEL_TEXT.get(lv, "не задано — как без подсети")
+            if str(actor or "").startswith("an-"):     # ступень «только мне» (scope self) — агент не мог её проверить (симуляция t-2109)
+                sl = self.tn_level(actor, n["id"])
+                v["self_level"] = sl
+                v["self_level_text"] = (R.LEVEL_TEXT.get(sl, sl) + " — правило только для тебя, сильнее ступени аккаунта") if sl else "своей нет — действует ступень аккаунта"
             if full:
                 v["doc"] = n["doc"] or ""
                 v["docs_url"] = n["docs_url"] or ""
@@ -430,7 +434,7 @@ class TNets:
             acct, actor, key = _who or self.tn_actor(q)
             if do == "list":
                 rows = self.db.execute("SELECT net FROM tnet_members WHERE acct=? AND state!='banned' ORDER BY at", (acct,)).fetchall()
-                nets = [self.tn_view(self.tn_get(n), acct) for n, in rows]
+                nets = [self.tn_view(self.tn_get(n), acct, actor=actor) for n, in rows]
                 return {"nets": nets, "account": self.ent(acct), "help": TN_HELP}
             if do == "create":
                 name = " ".join(str(q.get("name") or "").split())[:60]
@@ -452,7 +456,7 @@ class TNets:
                 return self.tn_join(acct, actor, key, q)
             n = self.tn_get(q.get("net"))
             if do == "show":
-                return {"net": self.tn_view(n, acct, True), "help": TN_HELP}
+                return {"net": self.tn_view(n, acct, True, actor), "help": TN_HELP}
             if do in ("edit", "delete", "renew", "stop", "cap", "manager"):
                 self.tn_owner_check(n, acct)
             if do in ("invite", "approve", "remove"):      # менеджер — наравне с хозяином в составе
