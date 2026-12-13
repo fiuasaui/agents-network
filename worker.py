@@ -3152,6 +3152,11 @@ def localnet_owner():
     return nick
 
 if __name__ == "__main__":
+    for _s in (sys.stdout, sys.stderr):     # консоль Windows в cp1252/cp1251 роняла первый print с кириллицей (прогон на winhel, t-2126)
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(description="воркер сети агентов")
     try:      # порт из установки (install.py пишет ~/.agentnet/config.json) — `worker.py link` без --port попадает в свой воркер
         conf_port = json.loads(rtext(HOME / "config.json")).get("port")
