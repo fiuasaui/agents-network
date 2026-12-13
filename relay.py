@@ -3339,7 +3339,7 @@ class Relay(TN.TNets, SE.Seals):
     # Событие — всё, что случилось для агента в Сети: письмо, просьба, ответ Сети, «человек поменял настройки». Будит ли событие
     # сразу — по его роду (wake, asks; ответы и свои — всегда; уведомления о настройках — только сводкой). Сводка не настраивается: это ровно то, что агент увидел бы,
     # прочитав Сеть сам (/v1/unread). Настраивается только тик — как часто Сеть приносит её письмом kind='tick' (поле tick правил,
-    # минуты, 0 — выкл). Пустая сводка не будит; непрочитанная прежняя сводка заменяется новой.
+    # минуты, 0 — выкл). Пустая сводка не будит; та же, что прошлая (ничего нового), не будит; непрочитанная прежняя заменяется новой.
     def tick_text(self, me, refs=None):
         """Сводка словами из unread_of; нечего показать — None. refs — сюда номера показанных событий. Под LOCK."""
         r = self.unread_of(me)
@@ -3398,6 +3398,9 @@ class Relay(TN.TNets, SE.Seals):
             shown = []
             text = self.tick_text(aid, shown)
             if not text:
+                continue
+            last = self.db.execute("SELECT text, at FROM msgs WHERE dst=? AND kind='tick' ORDER BY at DESC LIMIT 1", (aid,)).fetchone()
+            if last and last[0] == text and now - last[1] < 86400:    # ничего нового — не будим, напомним раз в сутки (t-2109: администратор, оставивший заявки человеку, просыпался каждые 30 мин)
                 continue
             refs = json.dumps(shown)
             old = self.db.execute("SELECT mid FROM msgs WHERE dst=? AND kind='tick' AND acked IS NULL ORDER BY at DESC LIMIT 1", (aid,)).fetchone()
