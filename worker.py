@@ -1105,6 +1105,10 @@ def upd_required_pass(last):
     req = UPD.get("required")
     if not req or UPD["on"] or time.time() - float(last.get("upd:required", 0)) < 86400:
         return []
+    if "public" not in UPD:     # воркер не из клона открытого репозитория (рабочий код Сети, свой форк) — git pull ему не о чем
+        UPD["public"] = "agents-network" in (git("remote", "get-url", "origin") or "") if UPD["wv"] else True
+    if not UPD["public"]:
+        return []
     here = Path(__file__).resolve().parent
     text = (f"Вышла обязательная правка воркера (выпуск {str(req.get('tree') or '')[:12]}), а автообновление на этой машине выключено: "
             f"пока не обновишь, письма, терминал или доступ могут работать неверно. Скажи своему человеку и обнови: "
