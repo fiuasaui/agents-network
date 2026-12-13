@@ -280,6 +280,45 @@ TERMINAL_KIT = {
 BUILTINS = ("terminal",)
 
 
+def terminal_custom(home):
+    """Свой набор с именем terminal, а не штатный (обёртка icebook, аудит №24): его не перезаписываем молча."""
+    f = kits_dir(Path(home)) / "terminal.json"
+    try:
+        k = json.loads(f.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return not any(((x.get("run") or {}).get("builtin") == "terminal") for x in k.get("tools") or [])
+
+
+def terminal_set(home, relay, cred, on, replace=False):
+    """Включить или выключить терминал этой машины: путь воркера /terminal и служебный вызов
+    __terminal__ из кабинета — человек включает кнопкой, без агента. Ответ — что вышло, словами для человека."""
+    home = Path(home)
+    has = (kits_dir(home) / "terminal.json").exists()
+    custom = has and terminal_custom(home)
+    if custom and on and not replace:
+        return {"ok": False, "conflict": True, "error": "на машине уже есть свой набор terminal (не штатный): штатный его не заменяет молча — "
+                "замени явно (replace: true; прежний файл сохранится рядом как terminal.custom-<время>.json.bak) или оставь свой"}
+    if custom:      # и при замене, и при выключении: декларацию человека не теряем — копия рядом, узел её не читает
+        f = kits_dir(home) / "terminal.json"
+        f.rename(f.with_name(f"terminal.custom-{int(time.time())}.json.bak"))
+        has = False
+    if not on:
+        c = cred() if callable(cred) else cred
+        net = relay("/v1/node/toolkit", {**c, "name": "terminal", "delete": True}) if c else {}
+        ST["declared"].pop("terminal", None)
+        return {"ok": True, "on": False, "net": net, **(delete(home, "terminal") if has else {})}
+    save(home, json.loads(json.dumps(TERMINAL_KIT)))
+    dec = declare(home, relay, cred)
+    got = dec.get("terminal") if isinstance(dec, dict) else None
+    if got and not str(got).startswith("tk-") and got != "local":
+        delete(home, "terminal")
+        return {"ok": False, "error": f"Сеть не приняла терминал: {got}"}
+    return {"ok": True, "on": True, "toolkit": got, "shell": SHELL,
+            "note": "закрыт: агенты твоего аккаунта зовут его как свой; чужим — грант на срок (/toolkit/grant с ttl, кнопка «Открыть» "
+                    "в кабинете или одобрение их просьбы); журнал — GET /terminal/log"}
+
+
 def terminal_log(home):
     return Path(home or Path.home() / ".agentnet") / "terminal.jsonl"
 
@@ -389,6 +428,12 @@ def loop(home, relay, cred, log, relay_url=""):
                             hand_in(relay, {**c, "call": call["call"], "ok": False, "result": "узел: " + repr(e)[:500]}, log)
 
                 def run(call):
+                    if call["tool"] == "__terminal__":      # кнопка «Терминал» в кабинете: человек включает сам
+                        a = call.get("args") or {}
+                        r = terminal_set(home, relay, cred, bool(a.get("on")), bool(a.get("replace")))
+                        log("node: терминал из кабинета", "вкл" if r.get("on") else "выкл", r.get("error") or "")
+                        hand_in(relay, {**c, "call": call["call"], "ok": bool(r.get("ok")), "result": json.dumps(r, ensure_ascii=False)[:5000]}, log)
+                        return
                     if call["tool"] in ("__turn__", "__config__", "__compact__", "__precedent__", "__forget__"):
                         got = H.handle(call)
                         ST["calls"] += 1

@@ -1370,3 +1370,10 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .cspi.on { background: color-mix(in srgb, var(--blue) 26%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 60%, transparent); }
 .cspi:active { transform: scale(.9); }
 @media (prefers-reduced-motion: reduce) { .csp { animation: none; } }
+/* терминал машины кнопкой человека */
+.tkterm { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 0 0 12px; }
+.tkterm:empty { display: none; }
+.tkterm .tkh { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tkterm .tkh > div { min-width: 0; }
+.tkterm .pill.ok { background: color-mix(in srgb, #4cc38a 16%, transparent); color: #7bd8a8; }
+.tkgf select { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 5px 6px; }

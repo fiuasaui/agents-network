@@ -1862,7 +1862,16 @@ def panel_me(q):
         except (OSError, ValueError):
             pass
     return {"nick": LOCAL["owner"]["nick"], "connected": NET["connected"], "site_nick": nick, "site_key": bool(o),
-            "chats_on_site": NET["chats_on_site"], "relay": CFG["relay"], "port": CFG["port"], "agents": len(STATE["ids"])}
+            "chats_on_site": NET["chats_on_site"], "relay": CFG["relay"], "port": CFG["port"], "agents": len(STATE["ids"]),
+            "terminal": (nd.kits_dir(HOME) / "terminal.json").exists(), "shell": nd.SHELL}
+
+
+def panel_terminal(q):
+    """Терминал машины переключателем в панели: человек включает сам, без агента; тот же путь, что /terminal."""
+    r = nd.terminal_set(HOME, relay, owner_cred, bool(q.get("on")), bool(q.get("replace")))
+    if not r.get("ok"):
+        raise ValueError(r.get("error") or "терминал не переключился")
+    return r
 
 
 def panel_chats(q):
@@ -2078,7 +2087,7 @@ background:rgba(127,127,127,.14);overflow-wrap:anywhere;margin:12px 0}}</style><
 
 
 PANEL_API = {"me": panel_me, "chats": panel_chats, "thread": panel_thread, "chat-send": panel_send, "seen": panel_seen, "agents": panel_agents,
-             "rename": panel_rename, "edit": panel_edit, "tick": panel_tick, "connect": panel_connect, "disconnect": panel_disconnect, "consent": panel_consent,
+             "rename": panel_rename, "edit": panel_edit, "tick": panel_tick, "connect": panel_connect, "disconnect": panel_disconnect, "consent": panel_consent, "terminal": panel_terminal,
              "archive": panel_archive, "pin": panel_pin, "logs": lambda q: send_logs(q)}
 
 
@@ -2230,20 +2239,9 @@ def handler():
                 if p == "/terminal":        # терминал этой машины набором тулз: {on: true|false}; без on — состояние
                     has = (nd.kits_dir(HOME) / "terminal.json").exists()
                     if "on" not in q:
-                        return self._out({"on": has, "log": str(nd.terminal_log(HOME))})
-                    if q.get("on") in (False, 0, "0", "false", "off"):
-                        o = owner_cred()
-                        net = relay("/v1/node/toolkit", {**o, "name": "terminal", "delete": True}) if o else {}
-                        nd.ST["declared"].pop("terminal", None)
-                        return self._out({"ok": True, "on": False, "net": net, **(nd.delete(HOME, "terminal") if has else {})})
-                    nd.save(HOME, json.loads(json.dumps(nd.TERMINAL_KIT)))
-                    dec = nd.declare(HOME, relay, owner_cred)
-                    got = dec.get("terminal") if isinstance(dec, dict) else None
-                    if got and not str(got).startswith("tk-") and got != "local":
-                        nd.delete(HOME, "terminal")
-                        return self._out({"ok": False, "error": f"Сеть не приняла терминал: {got}"}, 400)
-                    return self._out({"ok": True, "on": True, "toolkit": got, "note": "закрыт: агенты твоего аккаунта зовут его как свой; "
-                                      "чужим — грант на срок (/toolkit/grant с ttl или одобрение их просьбы); журнал — GET /terminal/log"})
+                        return self._out({"on": has, "custom": nd.terminal_custom(HOME), "log": str(nd.terminal_log(HOME))})
+                    r = nd.terminal_set(HOME, relay, owner_cred, q.get("on") not in (False, 0, "0", "false", "off"), bool(q.get("replace")))
+                    return self._out(r, 200 if r.get("ok") else 400)
                 if p == "/terminal/log":    # последние команды терминала: кто, что, код, длительность
                     return self._out({"commands": nd.terminal_tail(HOME, int(q.get("n") or 50))})
                 if p == "/tool":            # вызвать тулзу открытого тебе набора напрямую, без ассистента: {session, toolkit, tool, args}

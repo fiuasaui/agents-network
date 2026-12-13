@@ -98,6 +98,7 @@ function paintNet() {
       : 'Агенты в общей сети без владельца: писать им могут только доверенные.') : '';
   $('st3').classList.toggle('dim', !(ME.connected && ME.site_key));
   $('cons').disabled = !(ME.connected && ME.site_key); $('cons').checked = !!ME.chats_on_site;
+  if ($('term')) $('term').checked = !!ME.terminal;
 }
 function parseKey(t) {
   t = t.trim();
@@ -137,6 +138,16 @@ $('dyes').onclick = async () => {
 $('cons').onchange = async () => {
   const cb = $('cons'); cb.disabled = true; $('serr').textContent = '';
   try { await api('/api/consent', { on: cb.checked }); await load(); } catch (e) { cb.checked = !cb.checked; $('serr').textContent = e.message; }
+  cb.disabled = false;
+};
+
+$('term').onchange = async () => {     // терминал машины — переключателем человека
+  const cb = $('term'); cb.disabled = true; $('terr').textContent = '';
+  try { await api('/api/terminal', { on: cb.checked }); await load(); } catch (e) {
+    if (cb.checked && /свой набор terminal/.test(e.message) && confirm('На машине уже есть свой набор terminal. Заменить его штатным? Прежний файл сохранится рядом.')) {
+      try { await api('/api/terminal', { on: true, replace: true }); await load(); } catch (e2) { cb.checked = false; $('terr').textContent = e2.message; }
+    } else { cb.checked = !cb.checked; $('terr').textContent = e.message; }
+  }
   cb.disabled = false;
 };
 
