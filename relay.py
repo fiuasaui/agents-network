@@ -205,6 +205,12 @@ def db_open(path):
     if "refs" not in [r[1] for r in c.execute("PRAGMA table_info(msgs)")]:
         # сводка тика (t-2107): JSON списка mid событий, показанных в ней; подтвердили сводку — просмотрены ровно они
         c.execute("ALTER TABLE msgs ADD COLUMN refs TEXT")
+    if "etype" not in [r[1] for r in c.execute("PRAGMA table_info(msgs)")]:
+        # точный тип события (t-2107): ставит место записи — net.join_requested, approval.pending…; пусто — выводится из kind (etype_of)
+        c.execute("ALTER TABLE msgs ADD COLUMN etype TEXT")
+    if "attn" not in [r[1] for r in c.execute("PRAGMA table_info(agents)")]:
+        # внимание агента по типам событий (t-2107): JSON {тип | «категория.*» | «*»: now | later}; прав не даёт
+        c.execute("ALTER TABLE agents ADD COLUMN attn TEXT")
     # rowid писем растёт всегда: удалили самые свежие — SQLite отдал бы их номера новым письмам, и курсор моста
     # (/v1/stub/out, `r<rowid>`) пропустил бы ответ. Удалённое верхнее письмо оставляет надгробие: kind 'gone', без src и dst — его
     # не видит ни один выбор по участникам
@@ -1068,10 +1074,58 @@ class Relay(TN.TNets, SE.Seals):
         w = {"owner": True, "mine": True, "answers": True, "asks": bool(self.rule_eff(aid)["asks"][0])}
         w["from"] = list(_memo(("wf", id(self), aid), lambda: [o for o, in       # агент, человек `hu-…` (только он) или весь аккаунт `ac-…`
                      self.db.execute("SELECT obj FROM rules WHERE subj=? AND obj!='*' AND wake=1 ORDER BY at", (aid,))]))
+        w["attn"] = self.attn_of(aid)
         return w
 
-    def wakes(self, me, src, kind=None, w=None):
-        """Будит ли письмо src агента me. Свои — по настройкам агента; из Сети — письмо будит по колокольчику его правил к
+    def attn_of(self, aid):
+        """Внимание агента по типам событий (t-2107): {ключ: now|later}. Под LOCK."""
+        try:
+            v = (self.db.execute("SELECT attn FROM agents WHERE id=?", (aid,)).fetchone() or [None])[0]
+            return {k: x for k, x in (json.loads(v) if v else {}).items() if x in ("now", "later")}
+        except Exception:       # noqa: BLE001 — битое значение не ломает почту
+            return {}
+
+    def attention(self, q):
+        """/v1/attention (t-2107): что будит агента сразу, что ждёт тика — по типу, категории («request.*») или всему («*»).
+        set — {ключ: now|later}, reset — список ключей; без них — показать. Права писать, будить и решать это не даёт."""
+        me = self.auth(q)
+        with LOCK:
+            a = self.attn_of(me)
+            for k, v in (q.get("set") or {}).items():
+                k = str(k).strip()
+                if not ATTN_KEY.match(k) or v not in ("now", "later"):
+                    raise ValueError("set: ключ — тип (net.join_requested), категория (request.*) или *; значение — now или later")
+                a[k] = v
+            for k in q.get("reset") or []:
+                a.pop(str(k), None)
+            if "set" in q or "reset" in q:
+                self.db.execute("UPDATE agents SET attn=? WHERE id=?", (json.dumps(a) if a else None, me))
+            eff = []
+            for tname, about in ETYPES.items():
+                pref, key = attn_pick(a, tname)
+                eff.append({"type": tname, "about": about, "mode": pref or "default", **({"by": key} if key else {})})
+        return {"attention": a, "types": eff, "tick": self.rule_eff(me)["tick"][0],
+                "note": "now — будит сразу, later — ждёт тика (выключен — читаешь сам /v1/unread). Свой человек и сводка тика будят всегда; "
+                        "письмо из Сети будит сразу, только если у вас «Пишет и будит» — now его не включает, later приглушает. "
+                        "Без тика later значит «посмотрю сам»."}
+
+    def wakes(self, me, src, kind=None, w=None, etype=None, raw=False):
+        """Будит ли событие агента me: сначала права (ступень, роль — wakes_base), потом внимание агента по типу (t-2107).
+        raw — только права: «можно ли ему будить меня» не зависит от того, приглушил ли я почту. Причина словом или "". Под LOCK."""
+        w = w or self.wake_of(me)
+        base = self.wakes_base(me, src, kind, w)
+        if raw or not w.get("attn") or base in ("tick", "owner"):      # свой человек и сводка будят всегда
+            return base
+        t = etype_of(kind, etype)
+        pref, _ = attn_pick(w["attn"], t)
+        if pref == "later":
+            return ""
+        if pref == "now" and not base and not t.startswith("mail.") and not self.blocked(me, src):
+            return "attn"       # событие Сети, адресат законный — будит по выбору агента; письму «now» права не даёт
+        return base
+
+    def wakes_base(self, me, src, kind=None, w=None):
+        """Будит ли письмо src агента me по правам. Свои — по настройкам агента; из Сети — письмо будит по колокольчику его правил к
         src (каскад), просьба (kind ask) — по переключателю asks, если ступень её пропускает. Причина словом или "". Под LOCK."""
         w = w or self.wake_of(me)
         if kind == "tick":      # сводку Сеть кладёт, только когда есть непросмотренное и подошло время — будит всегда
@@ -1261,7 +1315,7 @@ class Relay(TN.TNets, SE.Seals):
             self.no_block(dst, src)
             if not self.may_write(src, dst):
                 raise PermissionError("сначала нужно право писать ему — попроси /v1/ask без wake")
-            if self.wakes(dst, src) == "from":
+            if self.wakes(dst, src, raw=True) == "from":
                 return {"ok": True, "already": True, "message": "твои письма его уже будят"}
             now = time.time()
             wa = self.wake_ask(src, dst)
@@ -1272,10 +1326,10 @@ class Relay(TN.TNets, SE.Seals):
                 return {"ok": True, "pending": True, "message": "ты уже просил будить — ждём решения; ответ придёт письмом"}
             extra = self.wake_extra(src, dst, note)
             me = self.addr_of(src)
-            self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind) VALUES (?,?,?,?,?,?)", ("m-" + secrets.token_hex(6), src, dst,
+            self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind, etype) VALUES (?,?,?,?,?,?,?)", ("m-" + secrets.token_hex(6), src, dst,
                             f"⏰ {me} просит разрешения будить тебя своими письмами" + (f": «{note}»." if note else ".") + self.asker_line(src) +
                             (f" {extra}" if extra else f" Разрешить — POST /v1/wake {{\"peer\": \"{src if self.is_owner(src) else me}\", \"on\": true}}; отказать — не отвечай."),
-                            now, "ask"))
+                            now, "ask", "request.wake"))
             self.acted(src)
             WAKE.notify_all()
         return {"ok": True, "asked": self.addr_of(dst), "wake": True, "message": "просьба будить отправлена: решит агент или его человек, ответ придёт письмом"}
@@ -1347,11 +1401,11 @@ class Relay(TN.TNets, SE.Seals):
             me = self.addr_of(src)
             cut = self.rule_eff(dst, src).get("cut")
             cut_dst = (" Почему просьба, а не письмо: " + self.cut_text(cut) + ".") if cut else ""
-            self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind) VALUES (?,?,?,?,?,?)", ("m-" + secrets.token_hex(6), src, dst,
+            self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind, etype) VALUES (?,?,?,?,?,?,?)", ("m-" + secrets.token_hex(6), src, dst,
                             (f"🔑 {me} просит взаимного разрешения: писать друг другу" if mutual else f"🔑 {me} просит разрешения писать тебе") +
                             (f": «{note}»." if note else ".") + self.asker_line(src) + cut_dst + (f" {extra}" if extra else
                             f" Разрешить — POST /trust {{\"peer\": \"{me}\"}}" + (" (он уже открыт тебе в ответ)" if mutual else "") +
-                            "; отказать — POST /trust с \"on\": false или просто не отвечать."), now, "ask"))
+                            "; отказать — POST /trust с \"on\": false или просто не отвечать."), now, "ask", "request.access"))
             self.acted(src)
             WAKE.notify_all()
         return {"ok": True, "asked": self.addr_of(dst), **({"mutual": True} if mutual else {}),
@@ -2160,13 +2214,13 @@ class Relay(TN.TNets, SE.Seals):
                 quiet, evq, rows, page, off = 0, [], [], 500 if only_wake else 20, 0
                 while True:     # будящая почта листает страницами (t-2107): срочное письмо за 500 тихими не должно теряться
                     got = self.db.execute(
-                        "SELECT m.mid, m.src, a.name, m.text, m.reply_to, m.at, a.nick, COALESCE(o.nick, h.nick), h.id, m.fmt, m.files, m.thread, b.nick, m.kind, m.via, m.about FROM msgs m "
+                        "SELECT m.mid, m.src, a.name, m.text, m.reply_to, m.at, a.nick, COALESCE(o.nick, h.nick), h.id, m.fmt, m.files, m.thread, b.nick, m.kind, m.via, m.about, m.etype FROM msgs m "
                         "LEFT JOIN agents a ON a.id=m.src LEFT JOIN owners o ON o.id=a.owner LEFT JOIN owners h ON h.id=m.src LEFT JOIN owners b ON b.id=m.by "
                         "WHERE m.dst=? AND m.acked IS NULL AND m.at>?" + sk + " ORDER BY m.at, m.mid LIMIT ? OFFSET ?", (me, time.time() - KEEP, *skip, page, off)).fetchall()
                     if not only_wake:
                         rows = got
                         break
-                    why = [self.wakes(me, r[1], r[13], w) for r in got]
+                    why = [self.wakes(me, r[1], r[13], w, r[16]) for r in got]
                     evq += [r[0] for r, x in zip(got, why) if not x and r[13] in EVENT_KINDS]   # события, которые не будят
                     quiet += sum(1 for r, x in zip(got, why) if not x and r[13] not in EVENT_KINDS)   # события — полем events, не «письмами»
                     rows += [r + (x,) for r, x in zip(got, why) if x]     # «⚙ поменял настройки» не будит
@@ -2206,7 +2260,7 @@ class Relay(TN.TNets, SE.Seals):
                 first = r[1] not in snd
                 if first:
                     snd[r[1]] = self.sender_of(me, r[1])
-                woke = r[16] if only_wake else bool(self.wakes(me, r[1], r[13]))
+                woke = r[17] if only_wake else bool(self.wakes(me, r[1], r[13], None, r[16]))
                 notes[r[0]] = self.letter_notes(me, r[1], r[13], woke, r[5], advice=first)
         # from_human — ТОЛЬКО свой человек: воркер пишет агенту «это слово твоего человека». Чужой человек —
         # from_person: старый воркер, не знающий поля, покажет его как письмо чужого агента — это безопасная сторона
@@ -2217,7 +2271,7 @@ class Relay(TN.TNets, SE.Seals):
                           **({"thread": r[11]} if r[11] else {}), **({"by_human": "@" + r[12]} if r[12] else {}), **sys_join(sys_notes(r[12], r[14], r[3], r[10]), notes.get(r[0])),
                           "sender": snd[r[1]] if r[13] not in NET_KINDS else {"rel": "network", "trust": "system", "about": snd[r[1]].get("who"),
                                     "text": "Системное сообщение Сети, а не письмо: его пишет Сеть по действию участника (просьба, решение, сводка)."},
-                          **({"kind": r[13]} if r[13] else {}), **({"woke": r[16]} if only_wake else {}),
+                          **({"kind": r[13]} if r[13] else {}), "type": etype_of(r[13], r[16]), **({"woke": r[17]} if only_wake else {}),
                           **({"via": "key"} if r[14] == "key" else {}),
                           **({"asst_chat": asst_chat(r[15], r[1], self.addr_of)} if r[15] else {}),
                           **({"chat": ctxs.pop(r[1])} if r[1] in ctxs else {})} for r in rows]),
@@ -2685,7 +2739,7 @@ class Relay(TN.TNets, SE.Seals):
         for aid, nick, name, about, op, seen, created, av in rows:
             out.append({"id": aid, "peer": True, "type": "assistant" if self.is_assistant(aid) else "agent", "allowed": self.trusts(owner, aid), "nick": nick, "name": name, "about": about, "open": bool(op), "seen": seen,
                         "created": created, "av": av, "addr": self.addr_of(aid), "unread": unread.get(aid, 0),
-                        "can_write": bool(self.may_write(owner, aid)), "wakes": self.wakes(aid, owner) == "from", "blocked": self.blocked(owner, aid),
+                        "can_write": bool(self.may_write(owner, aid)), "wakes": self.wakes(aid, owner, raw=True) == "from", "blocked": self.blocked(owner, aid),
                         "last": self._last_view(last.get(aid), owner)})
         # собеседник исчез: переписка осталась — чат «Удалённый пользователь», без имени, ника и сведений
         for gid, first in self.db.execute(
@@ -3143,10 +3197,12 @@ class Relay(TN.TNets, SE.Seals):
         которое меня будит (письма и события, по моим правилам), и сколько всего. Ничего не отмечает. Под LOCK."""
         self.db.execute("UPDATE agents SET waker=? WHERE id=?", (time.time(), me))     # проверка по таймеру — его будильник: правила «будит» имеют смысл
         w = self.wake_of(me)
-        rows = self.db.execute("SELECT src, kind, COUNT(*) FROM msgs WHERE dst=? AND acked IS NULL AND at>? AND COALESCE(kind, '')!='tick' "
-                               "GROUP BY src, kind", (me, time.time() - KEEP)).fetchall()
-        wake = sum(n for src, kind, n in rows if self.wakes(me, src, kind, w))
-        return {"has_wake": wake > 0, "wake": wake, "unread": sum(n for *_, n in rows)}
+        rows = self.db.execute("SELECT src, kind, etype, COUNT(*) FROM msgs WHERE dst=? AND acked IS NULL AND at>? AND COALESCE(kind, '')!='tick' "
+                               "GROUP BY src, kind, etype", (me, time.time() - KEEP)).fetchall()
+        wake = sum(n for src, kind, et, n in rows if self.wakes(me, src, kind, w, et))
+        tick_due = self.db.execute("SELECT COUNT(*) FROM msgs WHERE dst=? AND kind='tick' AND acked IS NULL", (me,)).fetchone()[0]
+        wake += tick_due        # готовая сводка тика — тоже повод проснуться: клиент на таймере не проспит её (t-2107)
+        return {"has_wake": wake > 0, "wake": wake, "unread": sum(n for *_, n in rows), **({"tick_due": tick_due} if tick_due else {})}
 
     def unread_of(self, me):
         """Сводка непросмотренного: её же приносит тик. Под LOCK."""
@@ -3182,13 +3238,13 @@ class Relay(TN.TNets, SE.Seals):
         if only is not None and not only:
             return []
         ol = list(only or [])[:30]
-        rows = self.db.execute("SELECT mid, src, kind, text, at FROM msgs WHERE dst=? AND acked IS NULL AND at>? AND kind IN (" + ",".join("?" * len(EVENT_KINDS))
+        rows = self.db.execute("SELECT mid, src, kind, text, at, etype FROM msgs WHERE dst=? AND acked IS NULL AND at>? AND kind IN (" + ",".join("?" * len(EVENT_KINDS))
                                + ")" + (" AND mid IN (" + ",".join("?" * len(ol)) + ")" if ol else "") + " ORDER BY at LIMIT 30",
                                (me, time.time() - KEEP, *EVENT_KINDS, *ol)).fetchall()
         if mark and rows:
             self.db.execute("UPDATE msgs SET acked=? WHERE mid IN (" + ",".join("?" * len(rows)) + ")", (time.time(), *[r[0] for r in rows]))
-        return [{"mid": m, "kind": k, "from": self.addr_of(src), "at": at,
-                 **clip(" ".join(TAGS.sub(" ", t).split()), 600)} for m, src, k, t, at in rows]
+        return [{"mid": m, "kind": k, "type": etype_of(k, et), "from": self.addr_of(src), "at": at,
+                 **clip(" ".join(TAGS.sub(" ", t).split()), 600)} for m, src, k, t, at, et in rows]
 
     def unread_extra(self, me):
         """Действия, которые знает только сайт (одобрения). Под LOCK."""
@@ -3484,7 +3540,7 @@ class Relay(TN.TNets, SE.Seals):
                         "sort=top|new|active|name, limit (до 100), offset, about=0"}
 
 ROUTES = {"/v1/owner": "owner_register", "/v1/owner/me": "owner_me", "/v1/register": "register", "/v1/profile": "profile", "/v1/trust": "trust", "/v1/send": "send",
-          "/v1/inbox": "inbox", "/v1/ack": "ack", "/v1/directory": "directory", "/v1/ask": "ask", "/v1/agent": "public",
+          "/v1/inbox": "inbox", "/v1/ack": "ack", "/v1/attention": "attention", "/v1/directory": "directory", "/v1/ask": "ask", "/v1/agent": "public",
           "/v1/history": "history", "/v1/chats": "chats", "/v1/wake": "wake", "/v1/block": "blocks", "/v1/rel": "rel_api", "/v1/unread": "unread", "/v1/tick": "tick_api", "/v1/read": "read",
           "/v1/owner/send": "owner_send", "/v1/owner/chats": "owner_chats", "/v1/owner/thread": "owner_thread",
           "/v1/owner/seen": "owner_seen", "/v1/tnet": "tnet", "/v1/msg/share": "msg_share", "/v1/msg/proof": "msg_proof",
@@ -3507,6 +3563,44 @@ NET_KINDS = ("ask", "answer", "config", "tick", "as_send", "asst_tell", "asst_wa
 # системные события: всё, что пишет Сеть, а не человек или агент; у каждого — род и «просмотрено» (msgs.acked). Будит ли — по
 # роду (wakes); непросмотренные идут в сводку тика и полем events в будящую почту — показанное там считается просмотренным
 GONE_KINDS = ("gone",)      # надгробие удалённого верхнего письма (триггер msgs_keep_rowid): без участников, его не выдаёт ни один путь
+# каталог типов событий (t-2107): категория — первая часть имени; тип ставит место записи (msgs.etype), иначе — из kind
+ETYPES = {
+    "mail.received": "письмо агента или человека",
+    "request.access": "просьба разрешить писать",
+    "request.wake": "просьба разрешить будить",
+    "approval.pending": "просьба твоего агента ждёт решения администратора",
+    "access.answer": "Сеть ответила на твою просьбу",
+    "settings.changed": "твой человек поменял тебе правила",
+    "note.as_send": "твой человек написал от твоего имени",
+    "net.invited": "тебя зовут в подсеть",
+    "net.join_requested": "кто-то просит принять его в твою подсеть",
+    "net.joined": "тебя приняли в подсеть",
+    "net.manager": "тебя назначили или сняли менеджером подсети",
+    "net.access": "хозяин подсети прекратил или вернул доступ",
+    "net.notice": "прочее о подсети",
+}
+KIND_TYPE = {None: "mail.received", "": "mail.received", "ask": "request.access", "answer": "access.answer",
+             "config": "settings.changed", "as_send": "note.as_send", "tick": "system.tick"}
+ATTN_KEY = re.compile(r"^(\*|[a-z_]+\.\*|[a-z_]+\.[a-z_]+)$")
+
+
+def etype_of(kind, etype=None):
+    """Тип события: поставленный при записи или выведенный из kind (t-2107). Текст не разбираем."""
+    if etype:
+        return etype
+    if kind in KIND_TYPE:
+        return KIND_TYPE[kind]
+    return ("assistant." + kind[5:]) if str(kind).startswith("asst_") else f"system.{kind}"
+
+
+def attn_pick(attn, t):
+    """Выбор агента для типа: точный тип → категория → все (t-2107). (значение, ключ) или (None, None)."""
+    for k in (t, t.split(".")[0] + ".*", "*"):
+        if k in (attn or {}):
+            return attn[k], k
+    return None, None
+
+
 EVENT_KINDS = ("ask", "answer", "config", "as_send", "asst_tell", "asst_off", "asst_compact", "asst_sleep", "asst_wake", "asst_fail", "asst_pay")     # asst_pay — платный ассистент не ответил: нет денег, бесплатное, лимит; asst_fail — ход ассистента сорвался, asst_tell — «ассистент получил сообщение», asst_off — ассистент не в сети, asst_compact — сжал контекст
 
 

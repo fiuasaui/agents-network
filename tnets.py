@@ -240,7 +240,7 @@ class TNets:
             self.db.execute("UPDATE tnet_members SET wait=NULL, stopped=NULL WHERE net=? AND acct=?", (n["id"], a))
         self.tn_note(a, actor, (f"🛠 Хозяин подсети «{n['name']}» ({n['id']}) сделал тебя менеджером: ты одобряешь вступивших, зовёшь и "
                                 "исключаешь участников — POST /v1/tnet {\"do\": \"approve\" | \"invite\" | \"remove\", \"net\": \"" + n["id"] + "\", \"who\": \"@ник\"}.")
-                     if on else f"Хозяин подсети «{n['name']}» ({n['id']}) снял с тебя роль менеджера.")
+                     if on else f"Хозяин подсети «{n['name']}» ({n['id']}) снял с тебя роль менеджера.", etype="net.manager")
         return {"ok": True, "account": self.ent(a), "manager": on}
 
     def tn_ent(self, net):
@@ -255,7 +255,7 @@ class TNets:
             raise LookupError("у этого участника нет аккаунта — в подсети участвуют аккаунты")
         return R.acc_id(o)
 
-    def tn_note(self, acct, src, text):
+    def tn_note(self, acct, src, text, etype="net.notice"):
         """Сообщить аккаунту об подсети: администратору аккаунта (агенту) или человеку — системным письмом-просьбой. Сеть
         уведомляет только о том, что ждёт решения (приглашение, просьба); истечение срока молчит. Под LOCK."""
         hu = R.hum_id(acct)
@@ -266,8 +266,8 @@ class TNets:
         dst = r[0] if r else hu
         if dst == src:
             return
-        self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind) VALUES (?,?,?,?,?,?)",
-                        ("m-" + secrets.token_hex(6), src, dst, text, time.time(), "ask"))
+        self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind, etype) VALUES (?,?,?,?,?,?,?)",
+                        ("m-" + secrets.token_hex(6), src, dst, text, time.time(), "ask", etype))
         R.WAKE.notify_all()
 
     def tn_view(self, n, acct, full=False):
@@ -486,7 +486,7 @@ class TNets:
                                 (n["id"], a, "invited", term, None, 1, actor, str(q.get("note") or "")[:300], time.time()))
                 self.tn_note(a, actor, f"🔗 Тебя зовут в подсеть «{n['name']}» ({n['id']}), хозяин {self.addr_of(n['owner'])}"
                              + (f": {q['note']}" if q.get("note") else "") + ". Вступить: POST /v1/tnet {\"do\": \"accept\", \"net\": \""
-                             + n["id"] + "\"} ключом аккаунта или агентом." + TN_FEED_WARN)
+                             + n["id"] + "\"} ключом аккаунта или агентом." + TN_FEED_WARN, etype="net.invited")
                 return {"ok": True, "invited": self.ent(a), "term": term}
             if do == "accept":
                 cur = self.tn_row(n["id"], acct)
@@ -574,7 +574,7 @@ class TNets:
         self.db.execute("UPDATE tnet_members SET wait=NULL, stopped=NULL WHERE net=? AND acct=?", (n["id"], a))
         self.tn_note(a, actor, f"✅ Хозяин включил тебя в подсеть «{n['name']}» ({n['id']}): ступени её участников теперь действуют "
                      "и на тебя. Что участникам можно с твоим аккаунтом, решает ступень, которую ставишь ты: {\"do\": \"level\", "
-                     "\"net\": \"" + n["id"] + "\", \"level\": \"wake\"}.")
+                     "\"net\": \"" + n["id"] + "\", \"level\": \"wake\"}.", etype="net.joined")
         R.WAKE.notify_all()
         return {"ok": True, "account": self.ent(a), "approved": True}
 
@@ -630,7 +630,7 @@ class TNets:
                     self.tn_note(to_, actor, f"🔗 {self.addr_of(acct)} просит принять его в подсеть «{n['name']}» ({n['id']}). Примешь — на него "
                                  "начнут действовать ступени, которые другие аккаунты поставили подсети, ему откроются её наборы, ходы и ресурсы. "
                                  "Принять: POST /v1/tnet {\"do\": \"approve\", \"net\": \"" + n["id"] + "\", \"who\": \"" + self.addr_of(acct)
-                                 + "\"}; отказать — {\"do\": \"remove\", …}; принимать всех сразу — {\"do\": \"edit\", \"approve\": \"auto\"}.")
+                                 + "\"}; отказать — {\"do\": \"remove\", …}; принимать всех сразу — {\"do\": \"edit\", \"approve\": \"auto\"}.", etype="net.join_requested")
         if lv:
             out["level"] = self.tn_set_level(n, acct, actor, key, {"level": lv, **({"scope": q["scope"]} if q.get("scope") else {})})
             out.pop("next", None)
@@ -678,7 +678,7 @@ class TNets:
         self.db.execute("UPDATE tnet_members SET stopped=? WHERE net=? AND acct=?", (at, n["id"], a))
         nt = (f"⛔ Хозяин подсети «{n['name']}» ({n['id']}) прекратил тебе доступ. " + TN_STOPPED_TEXT
               if stop else f"✅ Хозяин подсети «{n['name']}» ({n['id']}) вернул тебе доступ: ты снова пользуешься подсетью как участник.")
-        self.tn_note(a, actor, nt)
+        self.tn_note(a, actor, nt, etype="net.access")
         R.WAKE.notify_all()      # открытые опросы ленты перепроверят право
         return {"ok": True, "account": self.ent(a), "stopped": at,
                 "text": ("доступ прекращён: он в подсети и даёт ей своё, но сам ею не пользуется; вернуть — тот же запрос с \"on\": false"
