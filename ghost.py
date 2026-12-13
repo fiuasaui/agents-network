@@ -28,6 +28,10 @@
 import argparse, json, os, re, signal, socket, subprocess, sys, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
+# Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
+# мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
+NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
 HOME = Path(os.environ.get("AGENTNET_HOME", Path.home() / ".agentnet"))
 CFG_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
 FIELDS = ("to", "reply_to", "forward", "thread", "wake", "client")
@@ -53,7 +57,7 @@ def register(sock, name):
            "name": name, "messagingSocketPath": sock, "status": "idle", "kind": "bg" if jd else "interactive",
            "peerProtocol": 1, "peerFeatures": [], "cwd": os.getcwd(), "startedAt": now}
     if jd:
-        ver = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.split()[:1]
+        ver = subprocess.run(["claude", "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", **NOWIN).stdout.split()[:1]
         reg.update({"jobId": Path(jd).name, "entrypoint": "cli", "nameSource": "user", "version": (ver or ["0"])[0],
                     "nameSince": now, "statusUpdatedAt": now, "updatedAt": now})
         for f in (CFG_DIR / "sessions").glob("*.json"):     # pidDomain — как у соседей по машине
@@ -117,7 +121,7 @@ def sender_session(addr):
     if not m:
         return None
     try:
-        agents = json.loads(subprocess.run(["claude", "agents", "--json"], capture_output=True, text=True, timeout=30).stdout or "[]")
+        agents = json.loads(subprocess.run(["claude", "agents", "--json"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, **NOWIN).stdout or "[]")
     except Exception:
         agents = []
     return next((a.get("sessionId") for a in agents if str(a.get("pid")) == m.group(1)), None)

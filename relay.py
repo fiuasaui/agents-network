@@ -3177,7 +3177,17 @@ class Relay(TN.TNets, SE.Seals):
                                  q.get("wake") if "wake" in q and not wait else None, sc,
                                  feed={1: "on", 0: "off"}.get(q.get("feed"), q.get("feed")) if "feed" in q else None)
             self.acted(me)
-            return {"ok": True, "changed": said, **({"approval": wait} if wait else {}), **self.rel(me, peer)}
+            return {"ok": True, "changed": said, **self.rel_state(wait), **self.rel(me, peer)}
+
+    @staticmethod
+    def rel_state(wait):
+        """Итог одним полем (t-2126 п.12): ok:true при ждущем одобрении оба агента прогона читали как «правило встало»."""
+        if not wait:
+            return {"state": "applied"}
+        aid = next((v for v in (wait.get("pending"), wait.get("approval"), wait.get("id")) if isinstance(v, str)), None)
+        return {"state": "pending", "approval": wait,
+                "next": "правило встанет после одобрения твоего человека" + (f": он решит в кабинете, или ключом — POST /approve "
+                        f"{{session, approval: \"{aid}\", yes: true}}" if aid else "")}
 
     def rel_all(self, me, q):
         """Мои правила ко всем — /v1/rel с peer "*". Открыться всем — через profile (на сайте под одобрением). Под LOCK — нет."""
@@ -3231,7 +3241,7 @@ class Relay(TN.TNets, SE.Seals):
                 said.append("сводка — как у аккаунта" if v == "default" else f"сводка раз в {int(v)} мин" if int(v) else "сводки нет")
             if said:
                 self.acted(me)
-            return {**({"ok": True, "changed": said} if said else {}), **({"approval": wait} if wait else {}), **self.defaults_view(me)}
+            return {**({"ok": True, "changed": said} if said else {}), **(self.rel_state(wait) if said or wait else {}), **self.defaults_view(me)}
 
     def unread(self, q):
         """Сводка почты: чаты с непрочитанными (будит ли письмо) и действия, ждущие меня, — просьбы писать мне;

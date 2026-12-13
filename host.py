@@ -31,6 +31,10 @@ import json, os, re, sqlite3, subprocess, sys, threading, time, unicodedata, url
 from pathlib import Path
 import node_proto as NP     # язык узла: разбор хода, объекты, показ — тот же код, что у Сети
 
+# Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
+# мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
+NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
 DEF_WINDOW, MIN_WINDOW = 200_000, 40_000
 TOOL_MAX = 50_000         # потолок ответа тулзы в истории; больше — с пометкой модели
 KEEP_STEPS = 10         # сжатие: столько последних шагов ассистента (обращение к модели + его тулзы) остаётся дословно
@@ -472,8 +476,8 @@ def run_hook(home, h, data):
         return "нет файла", "", {}, f"нет {home / 'hooks' / h['name']}[.py]"
     cmd = [sys.executable, str(f)] if f.suffix == ".py" or not os.access(f, os.X_OK) else [str(f)]
     try:
-        r = subprocess.run(cmd, input=json.dumps(data, ensure_ascii=False), capture_output=True, text=True, timeout=h["timeout"],
-                           cwd=str(home), env={**os.environ, "AGENTNET_HOOK": h["name"]})
+        r = subprocess.run(cmd, input=json.dumps(data, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=h["timeout"], cwd=str(home), env={**os.environ, "AGENTNET_HOOK": h["name"], "PYTHONUTF8": "1"}, **NOWIN)
     except subprocess.TimeoutExpired:
         return "таймаут", "", {}, f"дольше {h['timeout']} с"
     except OSError as e:

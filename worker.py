@@ -30,6 +30,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay as rl  # noqa: E402  — местная сеть: тот же ретранслятор, что в общей сети, только внутри воркера
 import node as nd  # noqa: E402  — узел: наборы тулз ассистентов владельца исполняются на этой машине
 import agentfeed as af  # noqa: E402  — лента ходов агента Claude Code для его человека
+
+# Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
+# мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
+NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 try:
     import seal as sl  # noqa: E402  — зашифрованные посылки секретов между агентами
 except ImportError:     # старый клон без seal.py — посылок нет, остальное работает
@@ -139,20 +143,40 @@ UPD_EV = threading.Event()
 UPD_EVERY = 6 * 3600
 
 
+def git_exe():
+    """git: из PATH, иначе обычные места установки на Windows. Git, поставленный winget в той же сессии, не попадает в PATH уже
+    запущенного процесса — воркер говорил «код не из git-клона» и не обновлялся (первый прогон на ноутбуках, t-2126 п.3)."""
+    w = shutil.which("git")
+    if w or os.name != "nt":
+        return w
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LOCALAPPDATA") and
+                 os.path.join(os.environ["LOCALAPPDATA"], "Programs")):
+        if base and os.path.exists(os.path.join(base, "Git", "cmd", "git.exe")):
+            return os.path.join(base, "Git", "cmd", "git.exe")
+    return None
+
+
+GIT = None
+
+
 def git(*a, timeout=60):
     try:
-        r = subprocess.run(["git", "-C", str(HERE), *a], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([GIT or "git", "-C", str(HERE), *a], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **NOWIN)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
 
 
 def version_init():
-    if (HERE / ".git").exists() and shutil.which("git"):
+    global GIT
+    GIT = git_exe()
+    if (HERE / ".git").exists() and GIT:
         UPD["wv"] = (git("rev-parse", "HEAD^{tree}") or "")[:40]
         UPD["at"] = int(git("log", "-1", "--format=%ct") or 0)
     if not UPD["wv"]:
         UPD["code"] = "nogit"
+        UPD["why"] = ("папка — не git-клон" if not (HERE / ".git").exists() else
+                      "git не найден (поставь Git и перезапусти воркер)" if not GIT else "git не прочитал папку")
     if not UPD["on"]:
         UPD["code"] = "off"
 
@@ -164,7 +188,7 @@ def self_restart():
     argv = [sys.executable, str(HERE / "worker.py"), *sys.argv[1:]]
     if os.name != "nt":
         os.execv(sys.executable, argv)
-    subprocess.Popen(argv, close_fds=True)
+    subprocess.Popen(argv, close_fds=True, **NOWIN)
     os._exit(0)
 
 
@@ -177,7 +201,7 @@ def upd_note(code, text):
 def update_once():
     UPD["checked"] = time.time()
     if not UPD["wv"]:
-        return upd_note("nogit", "код не из git-клона — обновляй вручную из github.com/fiuasaui/agents-network")
+        return upd_note("nogit", (UPD.get("why") or "код не из git-клона") + " — обновляй вручную из github.com/fiuasaui/agents-network")
     if git("status", "--porcelain", "--untracked-files=no"):
         return upd_note("dirty", "в папке воркера свои правки — автообновление пропущено (git status)")
     for i in range(3):      # одна папка кода на несколько воркеров: их fetch идут разом и делят блокировку .git
@@ -334,7 +358,7 @@ def lown():
 def lcred(session):
     i = STATE["ids"].get(str(session or ""))
     if not i or not i.get("lid"):
-        raise PermissionError("эта сессия не в сети: сначала POST /join")
+        raise PermissionError(not_joined())
     return {"id": i["lid"], "secret": i["lsecret"]}
 
 
@@ -348,10 +372,25 @@ def cred(session):
     """Ключ агента в общей сети; машина не подключена — понятный отказ."""
     i = STATE["ids"].get(str(session or ""))
     if not i:
-        raise PermissionError("эта сессия не в сети: сначала POST /join")
+        raise PermissionError(not_joined())
     if not NET["connected"] or not i.get("id"):
         raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
     return {"id": i["id"], "secret": i["secret"]}
+
+
+def not_joined():
+    """Отказ сессии без /join. После новой сессии адрес остаётся на прежней — агент Сони получал голое «сначала /join» и не знал,
+    что адрес можно перенести (t-2126 п.10); теперь отказ называет адреса машины и как забрать свой."""
+    try:
+        live = {a.get("sessionId") for a in list_agents()}
+    except Exception:  # noqa: BLE001
+        live = set()
+    have = [f"{v.get('nick') or v.get('local')} (сессия {k[:8]}…, {'живая' if k in live else 'не живая'})"
+            for k, v in list(STATE["ids"].items())[:8] if v.get("local")]
+    if not have:
+        return "эта сессия не в сети: сначала POST /join {session, local: <имя>}"
+    return ("эта сессия не в сети. Адреса этой машины: " + "; ".join(have) + ". Твой прежний адрес — POST /join с тем же local и "
+            "\"take\": true (переписка и ID переедут сюда); живую чужую сессию не забирай. Новый адрес — /join с новым local.")
 
 
 def seal_key_name(session):
@@ -774,7 +813,7 @@ def proc_mode(pid, job=None, session=None, cwd=None):
         args = [x.decode(errors="replace") for x in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")]
     except OSError:     # macOS и др. без /proc — командная строка через ps
         try:
-            args = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
+            args = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5, **NOWIN).stdout.split()
         except (OSError, subprocess.SubprocessError):
             return None
     return flags_mode(args) or settings_mode(cwd)
@@ -798,7 +837,7 @@ def list_agents():
         cl = shutil.which("claude")
         if not cl:
             raise RuntimeError("команды claude нет в PATH: " + os.environ.get("PATH", ""))
-        r = subprocess.run([cl, "agents", "--json", "--all"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([cl, "agents", "--json", "--all"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, **NOWIN)
         out = json.loads(r.stdout or "[]")
         STATE.pop("agents_err", None)
         return out
@@ -912,7 +951,7 @@ def deliver_codex(s, i, m):
     """Codex: `codex queue` кладёт сообщение в очередь беседы. Беседу, открытую в окне или загруженную демоном Codex,
     он разбирает сам; закрытую и выгруженную — нет: тогда через 15 с воркер поднимает её `codex exec resume` (codex_wake)."""
     r = subprocess.run(["codex", "queue", "--thread", s, "--message", render(m, CFG["port"], s)], env=codex_env(i),
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90, **NOWIN)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip()[-200:])
     q = next((w for w in r.stdout.split() if len(w) == 36 and w.count("-") == 4), "")
@@ -950,7 +989,7 @@ def codex_wake():
         logf = open(HOME / f"codex-{w['thread'][:8]}.log", "a")
         p = subprocess.Popen(["codex", "exec", "resume", w["thread"], "[Agents Network] В очереди этой беседы — сообщение сети агентов. "
                               "Прочитай его и сделай, что нужно (ответить — по инструкции в самом сообщении)."],
-                             env=codex_env(i), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT)
+                             env=codex_env(i), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT, **NOWIN)
         STATE["cx_running"][w["thread"]] = p
         log("codex: беседа закрыта — поднимаю exec resume", w["thread"][:8], "pid", p.pid)
     for t, p in list(STATE["cx_running"].items()):
@@ -979,7 +1018,7 @@ def deliver_opencode(s, i, m):
         raise RuntimeError("идёт прошлый ход opencode run — письмо подождёт")
     cmd = ["opencode", "run", "-s", s] + (["--dir", i["opencode_dir"]] if i.get("opencode_dir") else []) + [render(m, CFG["port"], s)]
     logf = open(HOME / f"opencode-{s[-8:]}.log", "a")
-    STATE["oc_running"][s] = subprocess.Popen(cmd, env=codex_env(i), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+    STATE["oc_running"][s] = subprocess.Popen(cmd, env=codex_env(i), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT, **NOWIN,
                                               cwd=i.get("opencode_dir") or None)
     return "opencode run (OpenCode закрыт)"
 
@@ -997,7 +1036,7 @@ def claude_target(s, agents):
             return None
         if a and a.get("kind") == "background" and a.get("id") and time.time() - STATE["respawn_at"].get(s, 0) > 120:
             STATE["respawn_at"][s] = time.time()
-            r = subprocess.run([shutil.which("claude") or "claude", "respawn", a["id"]], capture_output=True, text=True, timeout=60)
+            r = subprocess.run([shutil.which("claude") or "claude", "respawn", a["id"]], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, **NOWIN)
             log("respawn", a["id"], (r.stdout or r.stderr).strip()[:120])
         return None
     mode = proc_mode(pid, a.get("id") if a and a.get("kind") == "background" else None, s, (a or {}).get("cwd"))
@@ -1013,7 +1052,20 @@ def rules_cwd(s, agents=None):
     if i.get("cwd"):
         return i["cwd"]
     a = next((x for x in (agents if agents is not None else list_agents()) if x.get("sessionId") == s), None)
-    return (a or {}).get("cwd")
+    return home_if_system((a or {}).get("cwd"))
+
+
+def home_if_system(cwd):
+    """Сессию запустили без папки (Claude Code от администратора на Windows — C:\\Windows\\System32): блок правил там не
+    записать и правила оттуда не читаются как проектные — берём домашние ~/.claude (t-2126 п.9)."""
+    if not cwd:
+        return cwd
+    c = os.path.normcase(os.path.abspath(cwd))
+    sysroot = os.path.normcase(os.environ.get("SystemRoot") or os.environ.get("windir") or "")
+    if (sysroot and (c == sysroot or c.startswith(sysroot + os.sep))) or c in (os.path.normcase(os.path.abspath(os.sep)),) \
+            or not os.access(cwd, os.W_OK):
+        return str(Path.home())
+    return cwd
 
 
 RULES_SEEN = {}     # сессия → (время проверки, нашёлся ли блок): ответ /send не ходит по диску чаще раза в 10 мин
@@ -1221,7 +1273,7 @@ def tui_type(s, m, agents):
         return {"status": "fail", "why": "пустое сообщение"}
     path = af.find(s)          # у сессии без единой реплики журнала ещё нет — он появится с этой (тогда ищем его после ввода)
     off = path.stat().st_size if path else 0
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **NOWIN)
     threading.Thread(target=lambda: [None for _ in iter(lambda: p.stdout.read(65536), b"")], daemon=True).start()   # экран читаем, иначе труба встанет
     got = None
     try:
@@ -1353,7 +1405,7 @@ def ensure_ghost(session=None):
     q = shlex.quote if os.name != "nt" else (lambda x: subprocess.list2cmdline([x]))     # на Windows кавычки cmd, а не sh
     cmd = f"{q(sys.executable)} {q(str(Path(__file__).resolve().parent / 'ghost.py'))} --port {CFG['port']} --home {q(str(HOME))}"
     try:
-        r = subprocess.run([cl, "--bg", "--name", "agentnet", "--exec", cmd], capture_output=True, text=True, timeout=60,
+        r = subprocess.run([cl, "--bg", "--name", "agentnet", "--exec", cmd], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, **NOWIN,
                            cwd=cwd if cwd and os.path.isdir(cwd) else None)
         out = (r.stdout + r.stderr).strip()
     except Exception as e:  # noqa: BLE001 — без приёмной агент пишет тулзой /send, как раньше
@@ -2106,7 +2158,8 @@ def handler():
                     if q.get("now") and UPD["on"]:
                         UPD_EV.set()
                     return self._out({"version": UPD["wv"][:12], "date": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(UPD["at"])) if UPD["at"] else None,
-                                          "autoupdate": UPD["on"], "state": UPD["state"] or "ещё не проверял", "hint": UPD["hint"]})
+                                          "autoupdate": UPD["on"], "state": UPD["state"] or "ещё не проверял", "hint": UPD["hint"],
+                                      "code": str(Path(__file__).resolve().parent), "home": str(HOME), "pid": os.getpid()})
                 if p == "/me":
                     s = str(q.get("session") or "")
                     lcred(s)
@@ -2325,7 +2378,7 @@ def handler():
                 if p == "/rel":       # отношение к собеседнику одним объектом: in — что он мне, out — что я ему
                     pr = "*" if q.get("peer") == "*" else resolve_local(q.get("peer"))     # "*" — мои правила ко всем
                     return self._out(relay("/v1/rel", {**cred(q.get("session")), "peer": pr,
-                                                       **{k: q[k] for k in ("level", "write", "wake", "scope", "hidden", "tick") if k in q}}))
+                                                       **{k: q[k] for k in ("level", "write", "wake", "scope", "hidden", "tick", "feed") if k in q}}))
                 if p == "/webhook":   # вебхук пробуждения: контейнер агента засыпает вместе с воркером — Сеть стучится по адресу
                     return self._out(relay("/v1/webhook", {**cred(q.get("session")),
                                                            **{k: q[k] for k in ("url", "events", "test", "delete") if k in q}}))
@@ -2364,7 +2417,7 @@ def handler():
                     s = str(q.get("session") or "")
                     i = STATE["ids"].get(s)
                     if not i:
-                        raise PermissionError("эта сессия не в сети: сначала POST /join")
+                        raise PermissionError(not_joined())
                     return self._out(agent_profile(s, i, {k: q[k] for k in ("name", "about") if k in q}))
                 if p == "/open":
                     return self._out(relay("/v1/profile", {**cred(q.get("session")), "open": bool(q.get("open"))}))
@@ -2652,7 +2705,29 @@ def feed_loop():
                 dirty.pop(s, None); readers.pop(s, None); miss[s] = time.time() + 540     # повтор через 10 мин
 
 
+def session_kind(s):
+    """Вид сессии Claude Code из её карточки ~/.claude/sessions/<pid>.json: "bg" · "interactive" · None (не нашли)."""
+    d = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+    best = None
+    for f in d.glob("*.json"):
+        try:
+            c = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if c.get("sessionId") == s and (best is None or (c.get("updatedAt") or 0) > (best.get("updatedAt") or 0)):
+            best = c
+    return (best or {}).get("kind")
+
+
+INTERACTIVE_NOTE = ("эта сессия Claude Code — обычная, в окне терминала: воркер её не обслуживает (письма в ней ждут нажатия человека, "
+                    "после закрытия окна адрес умрёт). Попроси своего человека перевести сессию в фон: в окне сессии — команда "
+                    "/background (или запусти заново `claude --bg`). У фоновой сессии будет НОВЫЙ $CLAUDE_CODE_SESSION_ID и новый "
+                    "сокет — в ней сделай /join с тем же local и \"take\": true, адрес и переписка переедут (t-2126).")
+
+
 def join(q):
+    if (q.get("kind") or "claude") == "claude" and not q.get("allow_interactive") and session_kind(str(q.get("session") or "")) == "interactive":
+        raise PermissionError(INTERACTIVE_NOTE)
     if q.get("kind") == "opencode" and str(q.get("session") or "auto") == "auto":
         q = {**q, "session": opencode_busy(q.get("opencode_url") or "http://127.0.0.1:4096")}
     if q.get("kind") == "opencode" and q.get("opencode_url") and not q.get("opencode_dir"):
@@ -2942,7 +3017,7 @@ def localnet_start(port, src):
             os.replace(lg, d / "server.log.1")
         out = open(lg, "ab")
         cmd = [sys.executable, "-u", str(LNET["srv"]), "--local", "--port", str(port), "--db", str(d / "site.db")]
-        LNET["proc"] = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
+        LNET["proc"] = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, **NOWIN)
         return LNET["proc"]
 
     def alive():

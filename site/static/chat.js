@@ -748,7 +748,7 @@ function appendMsgs(list) {
     if (CH.sepNeed && m.dir === 'to_me' && !m.delivered) { const s = document.createElement('div'); s.className = 'unread-sep'; s.textContent = 'Непрочитанные сообщения'; box.appendChild(s); CH.sepNeed = false; }
     // шаги хода ассистента — мышление, фразы, вызовы тулз — перед его ответом, как в ленте и мостах
     if (CH.as && m.steps && m.steps.length && window.AFeed && window.AFeed.stepEls && !box.querySelector(`[data-steps-for="${CSS.escape(m.mid)}"]`))
-      for (const sb of window.AFeed.stepEls(m.steps)) { sb.classList.add('mine'); sb.dataset.stepsFor = m.mid; box.appendChild(sb); }
+      for (const sb of window.AFeed.stepEls(m.steps, { id: CH.as, type: asAsst() ? 'assistant' : 'agent', name: asName(CH.as) })) { sb.classList.add('mine'); sb.dataset.stepsFor = m.mid; box.appendChild(sb); }
     const b = bubble(m); if (bulk) b.classList.add('hist'); box.appendChild(b); CH.msgs.push(m);
     if (Array.isArray(m.system) && m.system.length && !m.net && !box.querySelector(`[data-sys-for="${CSS.escape(m.mid)}"]`)) box.appendChild(fitUnder(b, sysLine(m)));
     if (m.info && m.info.length && !box.querySelector(`[data-info-for="${CSS.escape(m.mid)}"]`)) box.appendChild(fitUnder(b, infoLine(m)));

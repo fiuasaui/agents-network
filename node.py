@@ -45,6 +45,10 @@ net__peers, net__attach) вместо "run" — ассистент видит е
 import json, os, re, secrets, subprocess, threading, time, urllib.request
 from pathlib import Path
 
+# Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
+# мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
+NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
 TOOL_TIMEOUT, TOOL_TIMEOUT_MAX = 50, 600     # секунды на вызов тулзы; набор или тулза ставит своё поле timeout (замечание тестера 23.11)
 ST = {"wake": threading.Event(), "declared": {}, "running": False, "last_error": None, "last_error_at": None, "last_ok_at": None, "calls": 0}
 
@@ -235,8 +239,8 @@ def run_tool(k, tool, args, ctx):
             req = urllib.request.Request(run["url"], data=payload, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=to) as r:
                 return True, r.read().decode("utf-8", "replace")
-        cmd = run["cmd"] if isinstance(run["cmd"], list) else ["/bin/sh", "-c", str(run["cmd"])]
-        p = subprocess.run(cmd, input=payload, capture_output=True, timeout=to, env={**os.environ, **vals} if vals else None)
+        cmd = run["cmd"] if isinstance(run["cmd"], list) else shell_argv(str(run["cmd"]))
+        p = subprocess.run(cmd, input=payload, capture_output=True, timeout=to, env={**os.environ, **vals} if vals else None, **NOWIN)
         if p.returncode:
             return False, mask((p.stdout + p.stderr).decode("utf-8", "replace"), vals)[-4000:] or f"код {p.returncode}"
         return True, mask(p.stdout.decode("utf-8", "replace"), vals)
@@ -246,17 +250,30 @@ def run_tool(k, tool, args, ctx):
 
 # ---------- терминал ----------
 TERMINAL_OUT = 20_000
+WIN = os.name == "nt"
+SHELL = "PowerShell" if WIN else "/bin/sh -c"
+
+
+def shell_argv(cmd):
+    """Команда строкой → запуск оболочкой машины. На Windows /bin/sh нет — терминал не работал ни у кого (первый прогон на
+    ноутбуках 13.12, t-2126): там PowerShell без профиля, вывод в UTF-8 (по умолчанию он пишет в трубу в кодировке OEM)."""
+    if WIN:
+        return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; " + cmd]
+    return ["/bin/sh", "-c", cmd]
+
+
 TERMINAL_KIT = {
     "name": "terminal", "public": False,
     "about": "Терминал этой машины: команда оболочкой от пользователя воркера. Каждая команда — в журнале владельца.",
-    "prompt": ("Терминал чужой машины: работай аккуратно, как в гостях. Перед изменением — посмотри (ls, cat, git status). "
-               "Долгое — в фон с выводом в файл, не держи вызов дольше нужного. Не трогай чужие секреты и данные без задачи от владельца."),
+    "prompt": ("Терминал чужой машины: работай аккуратно, как в гостях. Перед изменением — посмотри "
+               + ("(Get-ChildItem, Get-Content, git status). " if WIN else "(ls, cat, git status). ") + "Долгое — в фон с выводом в файл, не держи вызов дольше нужного. Не трогай чужие секреты и данные без задачи от владельца."),
     "tools": [{"name": "exec", "title": "Терминал", "emoji": "💻", "show": "cmd", "danger": True, "timeout": 600,
-               "description": ("Выполнить команду оболочкой (/bin/sh -c) на машине владельца набора. Ответ — JSON: code, out (stdout и stderr, "
+               "description": (f"Выполнить команду оболочкой ({SHELL}) на машине владельца набора. Ответ — JSON: code, out (stdout и stderr, "
                                "хвост до 20 000 знаков), ms. cwd — папка (по умолчанию домашняя пользователя воркера), timeout — секунды "
                                "до 600 (по умолчанию 60). Состояние между вызовами не сохраняется: cd и переменные — в той же команде."),
                "parameters": {"type": "object", "required": ["cmd"], "properties": {
-                   "cmd": {"type": "string", "description": "команда оболочки"},
+                   "cmd": {"type": "string", "description": "команда PowerShell" if WIN else "команда оболочки"},
                    "cwd": {"type": "string", "description": "рабочая папка, абсолютный путь"},
                    "timeout": {"type": "integer", "description": "секунды, 1–600, по умолчанию 60"}}},
                "run": {"builtin": "terminal"}}]}
@@ -296,7 +313,7 @@ def terminal_exec(args, ctx, cap=600):
     t0 = time.time()
     note({"at": round(t0, 3), "id": rid, "who": who, "cmd": cmd[:4000], "cwd": cwd, "phase": "start"})
     try:
-        p = subprocess.run(["/bin/sh", "-c", cmd], cwd=cwd, capture_output=True, timeout=to, stdin=subprocess.DEVNULL)
+        p = subprocess.run(shell_argv(cmd), cwd=cwd, capture_output=True, timeout=to, stdin=subprocess.DEVNULL, **NOWIN)
         code, out = p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
     except subprocess.TimeoutExpired as e:
         code, out = None, ((e.stdout or b"") + (e.stderr or b"")).decode("utf-8", "replace") + f"\n[прервано: дольше {to} с]"
