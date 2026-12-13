@@ -1,18 +1,18 @@
-"""tnets.py — организации (бывшие «доверенные сети»): объект Сети, который объединяет аккаунты.
+"""tnets.py — подсети (бывшие «доверенные сети»): объект Сети, который объединяет аккаунты.
 
-Организация `tn-…` — имя, описание, хозяин (аккаунт `ac-…`), срок членства по умолчанию, документ и ссылка на документацию.
+Подсеть `tn-…` — имя, описание, хозяин (аккаунт `ac-…`), срок членства по умолчанию, документ и ссылка на документацию.
 Участник — только аккаунт целиком. Вступить может любой по ID (кодов нет, письма @george m-1b5ece47d61f, m-9fdaca3cc5bf);
-вступление — не заявка, а выбор ещё одного слоя прав: аккаунт открывает организации свою ступень («могу начать вам
+вступление — не заявка, а выбор ещё одного слоя прав: аккаунт открывает подсети свою ступень («могу начать вам
 доверять»), а получать от неё начнёт, когда хозяин сам решит его включить (`wait` — выбрал, не включён, вместе с `stopped`); у
-организации `autook` — включены все сразу; приглашённый хозяином включён сразу. Выбравшие без включения — не очередь и не долг хозяина. Ступень, которую участник поставил организации,
+подсети `autook` — включены все сразу; приглашённый хозяином включён сразу. Выбравшие без включения — не очередь и не долг хозяина. Ступень, которую участник поставил подсети,
 публична — видна в списке участников. У членства срок
-`until`: истёк — права организации пропали сразу, без писем. Хозяин может прекратить участнику доступ (`stopped`): участник
-остаётся в организации и даёт ей своё (ступень, наборы, ходы), но сам благами организации не пользуется — «даёт» участник (tn_giving), «берёт»
-только действующий (tn_active). Аккаунт ставит организации ступень строкой правил `rules(subj=аккаунт или агент,
-obj='tn-…')`; в каскаде «про кого» организация стоит между аккаунтом собеседника и «все» (relay.Relay.obj_chain → tn_common).
-Показ ходов агентов аккаунта участникам — правило аккаунта про организацию, поле feed.
+`until`: истёк — права подсети пропали сразу, без писем. Хозяин может прекратить участнику доступ (`stopped`): участник
+остаётся в подсети и даёт ей своё (ступень, наборы, ходы), но сам благами подсети не пользуется — «даёт» участник (tn_giving), «берёт»
+только действующий (tn_active). Аккаунт ставит подсети ступень строкой правил `rules(subj=аккаунт или агент,
+obj='tn-…')`; в каскаде «про кого» подсеть стоит между аккаунтом собеседника и «все» (relay.Relay.obj_chain → tn_common).
+Показ ходов агентов аккаунта участникам — правило аккаунта про подсеть, поле feed.
 
-Вход: POST /v1/tnet {do, …} — секрет агента (id, secret) или ключ аккаунта (key); без do — мои организации. Класс TNets — примесь к
+Вход: POST /v1/tnet {do, …} — секрет агента (id, secret) или ключ аккаунта (key); без do — мои подсети. Класс TNets — примесь к
 relay.Relay: работает и на сайте Сети, и в местной сети воркера. Модуль relay ставит себя в tnets.R при импорте (общий замок
 LOCK, acc_id). Таблицы — tnet_schema(c) из relay.open_db. Только stdlib.
 """
@@ -24,30 +24,30 @@ TN_LEVELS = ("closed", "ask", "write", "wake", "default")
 CAP_LEVELS = ("closed", "ask", "write", "wake")
 CAP_RW = {"wake": ("write", 1), "write": ("write", 0), "ask": ("ask", 0), "closed": ("closed", 0)}
 LEVEL_RANK = {"block": 0, "closed": 1, "ask": 2, "write": 3, "wake": 4}
-TN_HELP = ("Организация — ещё один слой правил доступа, общий для нескольких аккаунтов. Выбрать её может любой по ID: POST /v1/tnet "
+TN_HELP = ("Подсеть — ещё один слой правил доступа, общий для нескольких аккаунтов. Выбрать её может любой по ID: POST /v1/tnet "
            "{\"do\": \"join\", \"net\": \"tn-…\"}. Это не заявка на одобрение: выбирая, аккаунт говорит «могу начать вам доверять» и "
-           "открывает организации свою ступень. Получать от неё (ступени других участников, наборы, ходы) он начнёт, когда хозяин сам "
-           "решит его включить (do approve; или у организации \"approve\": \"auto\" — включены все); выбравшие без включения — не "
+           "открывает подсети свою ступень. Получать от неё (ступени других участников, наборы, ходы) он начнёт, когда хозяин сам "
+           "решит его включить (do approve; или у подсети \"approve\": \"auto\" — включены все); выбравшие без включения — не "
            "очередь и не долг хозяина. Что участникам можно "
-           "с твоим аккаунтом, решает ступень, которую ты ставишь организации: {\"do\": \"level\", \"net\": \"tn-…\", \"level\": \"wake\"} "
+           "с твоим аккаунтом, решает ступень, которую ты ставишь подсети: {\"do\": \"level\", \"net\": \"tn-…\", \"level\": \"wake\"} "
            "(write — пишут, ask — только просят, default — снять); ставить её можно и не вступая, она публична. Личное правило про "
-           "участника (/v1/rel) сильнее. Хозяин ограничивает, что участник получает через организацию, потолком (do cap), и может "
+           "участника (/v1/rel) сильнее. Хозяин ограничивает, что участник получает через подсеть, потолком (do cap), и может "
            "прекратить доступ (do stop). do: create · show · edit · delete · invite · accept · join · approve · cap · remove · renew · "
            "stop · leave · level · feed · res_add · res_edit · res_del · res_read. Разделы: "
            "https://agentsnetwork.online/agent/nets")
 
 
 def tnet_schema(c):
-    """Таблицы организаций. Вызывается из relay.open_db под соединением c."""
+    """Таблицы подсетей. Вызывается из relay.open_db под соединением c."""
     c.execute("CREATE TABLE IF NOT EXISTS tnets (id TEXT PRIMARY KEY, name TEXT, owner TEXT, about TEXT, ttl INTEGER, "
               "doc TEXT, docs_url TEXT, at REAL)")
     # state: member · invited (хозяин позвал — аккаунт принимает) · banned (исключён без возврата); wait — вступил сам и ждёт
     # одобрения хозяина; term — срок, с которым
-    # позвали (секунды, NULL — бессрочно); until — конец членства; feed — ходы агентов аккаунта видны организации
+    # позвали (секунды, NULL — бессрочно); until — конец членства; feed — ходы агентов аккаунта видны подсети
     c.execute("CREATE TABLE IF NOT EXISTS tnet_members (net TEXT, acct TEXT, state TEXT, term INTEGER, until REAL, feed INTEGER, "
               "by TEXT, note TEXT, at REAL, PRIMARY KEY (net, acct))")
     c.execute("CREATE INDEX IF NOT EXISTS tnet_members_acct ON tnet_members (acct)")
-    # ресурс организации: токен, доступ, ссылка — описанием (зачем, когда, баланс). Значение токена на сайте лежит только у
+    # ресурс подсети: токен, доступ, ссылка — описанием (зачем, когда, баланс). Значение токена на сайте лежит только у
     # «можно прочитать» (readable); обычный токен живёт на узле хозяина набора (node.secret_set) и наружу не выходит
     c.execute("CREATE TABLE IF NOT EXISTS tnet_res (id TEXT PRIMARY KEY, net TEXT, acct TEXT, name TEXT, about TEXT, use_when TEXT, "
               "balance TEXT, docs_url TEXT, toolkit TEXT, var TEXT, readable INTEGER, value TEXT, by TEXT, at REAL)")
@@ -56,18 +56,18 @@ def tnet_schema(c):
         # как вошёл: invite · join · owner (прежние ask · auto — до)
         c.execute("ALTER TABLE tnet_members ADD COLUMN source TEXT")
     if "stopped" not in [r[1] for r in c.execute("PRAGMA table_info(tnet_members)")]:
-        # доступ прекращён хозяином: участник остаётся в организации и по-прежнему ДАЁТ организации то, что ей открыл
-        # (ступень, наборы, показ ходов), но сам благами организации не пользуется; NULL — доступ есть
+        # доступ прекращён хозяином: участник остаётся в подсети и по-прежнему ДАЁТ подсети то, что ей открыл
+        # (ступень, наборы, показ ходов), но сам благами подсети не пользуется; NULL — доступ есть
         c.execute("ALTER TABLE tnet_members ADD COLUMN stopped REAL")
-    # организация: mcap — потолок хозяина для рядовых участников по умолчанию (письмо участника X другим через
-    # организацию доходит не выше потолка X); autook — вступивших одобряет сама организация, без хозяина
+    # подсеть: mcap — потолок хозяина для рядовых участников по умолчанию (письмо участника X другим через
+    # подсеть доходит не выше потолка X); autook — вступивших одобряет сама подсеть, без хозяина
     tc = [r[1] for r in c.execute("PRAGMA table_info(tnets)")]
     for col, typ in (("mcap", "TEXT"), ("autook", "INTEGER")):
         if col not in tc:
             c.execute(f"ALTER TABLE tnets ADD COLUMN {col} {typ}")
     mc = [r[1] for r in c.execute("PRAGMA table_info(tnet_members)")]
-    # cap — свой потолок участника (NULL — потолок организации); wait — вступил сам и ждёт одобрения хозяина (вместе с stopped)
-    for col, typ in (("cap", "TEXT"), ("wait", "INTEGER")):
+    # cap — свой потолок участника (NULL — потолок подсети); wait — вступил сам и ждёт одобрения хозяина (вместе с stopped)
+    for col, typ in (("cap", "TEXT"), ("wait", "INTEGER"), ("role", "TEXT")):
         if col not in mc:
             c.execute(f"ALTER TABLE tnet_members ADD COLUMN {col} {typ}")
     # сняты (письма @george m-1b5ece47d61f, m-9fdaca3cc5bf): код вступления, доверие хозяину при вступлении, открытое
@@ -96,25 +96,25 @@ def parse_ttl(v):
 
 
 # Предупреждение до вступления (аудит, круг 1, п. 2): вступление не даёт писать и будить, но показ ходов включается сразу
-TN_FEED_WARN = (" Писать и будить участники организации смогут, только когда аккаунт поставит организации ступень; а ходы агентов аккаунта (мышление, фразы, подписи тулз, итог — и уже сохранённые) участники увидят сразу, включая тех, кто вступит позже; выключить — {\"do\": \"feed\", \"on\": false}.")
+TN_FEED_WARN = (" Писать и будить участники подсети смогут, только когда аккаунт поставит подсети ступень; а ходы агентов аккаунта (мышление, фразы, подписи тулз, итог — и уже сохранённые) участники увидят сразу, включая тех, кто вступит позже; выключить — {\"do\": \"feed\", \"on\": false}.")
 
-TN_STOPPED_TEXT = ("Ты остаёшься участником: твоя ступень для организации, наборы, которые ты открыл организации, и показ ходов действуют для других "
-                   "участников, а сам ты благами организации не пользуешься — чужие наборы организации не зовёшь, ступени других для организации на тебя не "
+TN_STOPPED_TEXT = ("Ты остаёшься участником: твоя ступень для подсети, наборы, которые ты открыл подсети, и показ ходов действуют для других "
+                   "участников, а сам ты благами подсети не пользуешься — чужие наборы подсети не зовёшь, ступени других для подсети на тебя не "
                    "действуют, чужих ходов и ресурсов не видишь. Закрыть своё можешь сам: ступень — {\"do\": \"level\", \"level\": "
                    "\"default\"}, показ ходов — {\"do\": \"feed\", \"on\": false}, набор — грант с \"on\": false, или выйти — {\"do\": \"leave\"}. "
-                   "Вернуть доступ может только хозяин организации.")
+                   "Вернуть доступ может только хозяин подсети.")
 
 
-TN_WAIT_TEXT = ("Ты выбрал организацию: то, что ты ей открыл (ступень, наборы, ходы), уже действует на включённых участников. Получать "
-                "от неё (ступени других участников, их наборы и ходы) начнёшь, когда хозяин сам решит тебя включить. Это не заявка в "
-                "очереди: ждать, напоминать хозяину и считать это долгом не нужно.")
+TN_WAIT_TEXT = ("Твоя просьба о вступлении ушла хозяину и менеджерам подсети. Пока её не одобрят, ступени, которые другие поставили "
+                "подсети, на тебя не действуют, её наборы, ходы и ресурсы тебе закрыты. Что ты сам дал подсети (ступень, наборы, ходы), "
+                "уже действует на её участников. Напоминать не нужно: решение придёт письмом.")
 
 
 class TNets:
     # ---------- кто действует ----------
     def tn_actor(self, q):
         """(аккаунт ac-…, кто действует: агент или человек, ключ ли). Ключ аккаунта (key или owner+owner_secret) — от лица
-        аккаунта; секрет агента — от лица его аккаунта, агент без человека в организациях не участвует. Под LOCK."""
+        аккаунта; секрет агента — от лица его аккаунта, агент без человека в подсетях не участвует. Под LOCK."""
         if q.get("owner"):
             o = self.owner_auth(q)
             if not o:
@@ -123,7 +123,7 @@ class TNets:
         me = self.auth(q)
         o = self.owner_id(me)
         if not o or o == me:
-            raise PermissionError("в организациях участвуют аккаунты: у агента без человека аккаунта нет")
+            raise PermissionError("в подсетях участвуют аккаунты: у агента без человека аккаунта нет")
         return R.acc_id(o), me, False
 
     def tn_get(self, net):
@@ -131,16 +131,16 @@ class TNets:
         r = self.db.execute("SELECT id, name, owner, about, ttl, doc, docs_url, at, mcap, autook FROM tnets WHERE id=? OR lower(name)=?",
                             (net, net)).fetchone()
         if not r:
-            raise LookupError("нет организации " + net + " — мои: POST /v1/tnet без do")
+            raise LookupError("нет подсети " + net + " — мои: POST /v1/tnet без do")
         return dict(zip(("id", "name", "owner", "about", "ttl", "doc", "docs_url", "at", "mcap", "autook"), r))
 
     def tn_row(self, net, acct):
-        r = self.db.execute("SELECT state, term, until, feed, by, note, at, stopped, cap, wait FROM tnet_members WHERE net=? AND acct=?",
+        r = self.db.execute("SELECT state, term, until, feed, by, note, at, stopped, cap, wait, role FROM tnet_members WHERE net=? AND acct=?",
                             (net, acct)).fetchone()
-        return dict(zip(("state", "term", "until", "feed", "by", "note", "at", "stopped", "cap", "wait"), r)) if r else None
+        return dict(zip(("state", "term", "until", "feed", "by", "note", "at", "stopped", "cap", "wait", "role"), r)) if r else None
 
     def tn_cap(self, net, acct):
-        """Потолок хозяина организации для участника acct: свой у участника, иначе потолок организации; у хозяина потолка нет.
+        """Потолок хозяина подсети для участника acct: свой у участника, иначе потолок подсети; у хозяина потолка нет.
         closed · ask · write · wake или None. Под LOCK."""
         if not acct:
             return None
@@ -166,12 +166,12 @@ class TNets:
                                             (acct, time.time()))]
 
     def tn_feed(self, net, acct):
-        """Показывает ли аккаунт ходы своих агентов участникам организации: клетка правил аккаунта про
-        организацию, поле feed. Прежний флаг членства перенесён сюда миграцией. Под LOCK."""
+        """Показывает ли аккаунт ходы своих агентов участникам подсети: клетка правил аккаунта про
+        подсеть, поле feed. Прежний флаг членства перенесён сюда миграцией. Под LOCK."""
         return bool(self.rule_get(acct, net)["feed"])
 
     def tn_feed_set(self, net, acct, on):
-        """Включить или снять показ ходов организации: on — правило аккаунта feed=1, off — снять (выход из организации тоже снимает,
+        """Включить или снять показ ходов подсети: on — правило аккаунта feed=1, off — снять (выход из подсети тоже снимает,
         в том числе у отдельных агентов аккаунта). Под LOCK."""
         if on:
             self.rule_put(acct, net, feed=1)
@@ -197,7 +197,7 @@ class TNets:
             (a, b, time.time(), time.time()))])
 
     def tn_ruled(self, subjs, b):
-        """Организации, про которые у кого-то из subjs есть своё правило и где аккаунт b — действующий участник: правило про организацию
+        """Подсети, про которые у кого-то из subjs есть своё правило и где аккаунт b — действующий участник: правило про подсеть
         действует и без вступления (m-f9791a8ef529). Под LOCK."""
         subjs = [x for x in subjs if x and x != "*"]
         if not subjs or not b:
@@ -216,22 +216,47 @@ class TNets:
 
     def tn_owner_check(self, n, acct):
         if n["owner"] != acct:
-            raise PermissionError(f"организацией «{n['name']}» управляет её хозяин {self.addr_of(n['owner'])}")
+            raise PermissionError(f"подсетью «{n['name']}» управляет её хозяин {self.addr_of(n['owner'])}")
+
+    def tn_managers(self, net):
+        """Менеджеры подсети: одобряют вступивших, зовут и исключают наравне с хозяином. Под LOCK."""
+        return [a for a, in self.db.execute("SELECT acct FROM tnet_members WHERE net=? AND role='manager' AND state='member'", (net,))]
+
+    def tn_manager_check(self, n, acct):
+        if n["owner"] != acct and acct not in self.tn_managers(n["id"]):
+            raise PermissionError(f"составом подсети «{n['name']}» управляют её хозяин {self.addr_of(n['owner'])} и менеджеры")
+
+    def tn_set_manager(self, n, q, actor):
+        """Хозяин назначает менеджера ("on": true) или снимает ("on": false). Менеджер — действующий участник. Под LOCK."""
+        a = self.tn_target_acct(q.get("who"))
+        if a == n["owner"]:
+            raise ValueError("хозяин и так управляет подсетью")
+        cur = self.tn_row(n["id"], a)
+        if not cur or cur["state"] != "member":
+            raise LookupError("он не участник подсети — сначала позови или одобри")
+        on = q.get("on", True) not in (False, 0, "0", "false", "no", "off")
+        self.db.execute("UPDATE tnet_members SET role=? WHERE net=? AND acct=?", ("manager" if on else None, n["id"], a))
+        if on and cur["wait"]:
+            self.db.execute("UPDATE tnet_members SET wait=NULL, stopped=NULL WHERE net=? AND acct=?", (n["id"], a))
+        self.tn_note(a, actor, (f"🛠 Хозяин подсети «{n['name']}» ({n['id']}) сделал тебя менеджером: ты одобряешь вступивших, зовёшь и "
+                                "исключаешь участников — POST /v1/tnet {\"do\": \"approve\" | \"invite\" | \"remove\", \"net\": \"" + n["id"] + "\", \"who\": \"@ник\"}.")
+                     if on else f"Хозяин подсети «{n['name']}» ({n['id']}) снял с тебя роль менеджера.")
+        return {"ok": True, "account": self.ent(a), "manager": on}
 
     def tn_ent(self, net):
         r = self.db.execute("SELECT name FROM tnets WHERE id=?", (net,)).fetchone()
-        return {"id": net, "type": "tnet", "name": r[0] if r else "удалённая организация", "address": net}
+        return {"id": net, "type": "tnet", "name": r[0] if r else "удалённая подсеть", "address": net}
 
     def tn_target_acct(self, who):
         """Аккаунт по адресу: @ник, ac-…, hu-…, @ник/human или адрес его агента. Под LOCK."""
         t = self.target(who, account=True)
         o = self.owner_id(t)
         if not o:
-            raise LookupError("у этого участника нет аккаунта — в организации участвуют аккаунты")
+            raise LookupError("у этого участника нет аккаунта — в подсети участвуют аккаунты")
         return R.acc_id(o)
 
     def tn_note(self, acct, src, text):
-        """Сообщить аккаунту об организации: администратору аккаунта (агенту) или человеку — системным письмом-просьбой. Сеть
+        """Сообщить аккаунту об подсети: администратору аккаунта (агенту) или человеку — системным письмом-просьбой. Сеть
         уведомляет только о том, что ждёт решения (приглашение, просьба); истечение срока молчит. Под LOCK."""
         hu = R.hum_id(acct)
         try:
@@ -246,7 +271,7 @@ class TNets:
         R.WAKE.notify_all()
 
     def tn_view(self, n, acct, full=False):
-        """Организация объектом: что видно аккаунту acct. Список участников со ступенями публичен (m-1b5ece47d61f), документ и
+        """Подсеть объектом: что видно аккаунту acct. Список участников со ступенями публичен (m-1b5ece47d61f), документ и
         ресурсы — действующим участникам. Под LOCK."""
         me = self.tn_row(n["id"], acct)
         active = bool(me and me["state"] == "member" and (me["until"] is None or me["until"] > time.time()))
@@ -255,16 +280,18 @@ class TNets:
              "ttl": n["ttl"], "member": active,
              **({"state": me["state"], "until": me["until"], "feed": self.tn_feed(n["id"], acct) if me["state"] == "member" else bool(me["feed"])} if me else {}),
              "approve": "auto" if n.get("autook") else "owner",
+             **({"manager": True} if me and me.get("role") == "manager" else {}),
              **({"wait": True, "wait_text": TN_WAIT_TEXT} if active and me["wait"] else
                 {"stopped": me["stopped"], "stopped_text": TN_STOPPED_TEXT} if active and me["stopped"] else {})}
         if full:
-            rows = self.db.execute("SELECT acct, state, term, until, feed, by, note, at, stopped, cap, wait FROM tnet_members WHERE net=? ORDER BY at", (n["id"],)).fetchall()
+            rows = self.db.execute("SELECT acct, state, term, until, feed, by, note, at, stopped, cap, wait, role FROM tnet_members WHERE net=? ORDER BY at", (n["id"],)).fetchall()
             now = time.time()
             v["members"] = [{"account": self.ent(a), "state": st if st != "member" or u is None or u > now else "expired",
                              "until": u, "feed": self.tn_feed(n["id"], a) if st == "member" else bool(fd), "level": self.tn_level(a, n["id"]),
                              **({"wait": True} if wt else {"stopped": sp} if sp else {}),
-                             **({"cap": cp} if cp and (own or a == acct) else {}), **({"term": tm} if st != "member" else {})}
-                            for a, st, tm, u, fd, by, nt, at, sp, cp, wt in rows if st == "member" or own or a == acct]
+                             **({"cap": cp} if cp and (own or a == acct) else {}), **({"term": tm} if st != "member" else {}),
+                             **({"manager": True} if rl == "manager" else {})}
+                            for a, st, tm, u, fd, by, nt, at, sp, cp, wt, rl in rows if st == "member" or own or a == acct]
         if active or own:
             lv = self.tn_level(acct, n["id"])
             v["level"] = lv
@@ -273,21 +300,21 @@ class TNets:
             elif me:
                 v["cap"] = self.tn_cap(n["id"], acct)
                 if v["cap"]:
-                    v["cap_text"] = ("хозяин организации ограничил: через организацию твои письма доходят не выше ступени «"
+                    v["cap_text"] = ("хозяин подсети ограничил: через подсеть твои письма доходят не выше ступени «"
                                      + R.LEVEL_TEXT.get(v["cap"], v["cap"]) + "», что бы ни поставили участники")
-            v["level_text"] = R.LEVEL_TEXT.get(lv, "не задано — как без организации")
+            v["level_text"] = R.LEVEL_TEXT.get(lv, "не задано — как без подсети")
             if full:
                 v["doc"] = n["doc"] or ""
                 v["docs_url"] = n["docs_url"] or ""
                 v["resources"] = self.tn_resources(n["id"]) if active and not me["stopped"] else []
         return v
 
-    # ---------- ресурсы организации ----------
+    # ---------- ресурсы подсети ----------
     def tn_has(self, table):
         return bool(self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
 
     def tn_resources(self, net):
-        """Ресурсы организации без значений: что это, зачем, когда, баланс, документация, каким набором пользоваться. Под LOCK."""
+        """Ресурсы подсети без значений: что это, зачем, когда, баланс, документация, каким набором пользоваться. Под LOCK."""
         out = []
         for rid, a, nm, ab, uw, bal, du, tk, var, rd, val, at in self.db.execute(
                 "SELECT id, acct, name, about, use_when, balance, docs_url, toolkit, var, readable, value, at FROM tnet_res WHERE net=? ORDER BY at", (net,)):
@@ -325,7 +352,7 @@ class TNets:
         return f
 
     def tn_res_kit(self, acct, ref, net):
-        """Привязать ресурс к своему набору: набор открывается организации. Только свой набор. Под LOCK."""
+        """Привязать ресурс к своему набору: набор открывается подсети. Только свой набор. Под LOCK."""
         if not ref:
             return None
         if not self.tn_has("toolkits"):
@@ -333,17 +360,17 @@ class TNets:
         hu = R.hum_id(acct)
         r = self.db.execute("SELECT id FROM toolkits WHERE owner=? AND (id=? OR name=?)", (hu, str(ref), str(ref).lower().split("/")[-1])).fetchone()
         if not r:
-            raise LookupError("toolkit — свой набор тулз (имя или tk-…): ресурс организации исполняет твой узел")
+            raise LookupError("toolkit — свой набор тулз (имя или tk-…): ресурс подсети исполняет твой узел")
         self.db.execute("INSERT OR REPLACE INTO toolkit_grants (toolkit, grantee, at) VALUES (?,?,?)", (r[0], net, time.time()))
         return r[0]
 
     def tn_res(self, do, n, acct, actor, q):
-        """res_add · res_edit · res_del · res_read. Добавляет действующий участник; правит и снимает автор или хозяин организации. Под LOCK."""
+        """res_add · res_edit · res_del · res_read. Добавляет действующий участник; правит и снимает автор или хозяин подсети. Под LOCK."""
         me = self.tn_row(n["id"], acct)
         if not (me and me["state"] == "member" and (me["until"] is None or me["until"] > time.time())):
-            raise PermissionError("ресурсы организации — только действующим участникам")
-        if do == "res_read" and me["stopped"]:      # он даёт организации своё, но сам не берёт
-            raise PermissionError("хозяин организации прекратил тебе доступ: читать ресурсы организации нельзя")
+            raise PermissionError("ресурсы подсети — только действующим участникам")
+        if do == "res_read" and me["stopped"]:      # он даёт подсети своё, но сам не берёт
+            raise PermissionError("хозяин подсети прекратил тебе доступ: читать ресурсы подсети нельзя")
         if do == "res_add":
             f = self.tn_res_fields(q)
             if len(f.get("name") or "") < 2:
@@ -367,16 +394,16 @@ class TNets:
         rid = str(q.get("res") or "")
         r = self.db.execute("SELECT acct, readable, value FROM tnet_res WHERE id=? AND net=?", (rid, n["id"])).fetchone()
         if not r:
-            raise LookupError("нет такого ресурса в организации")
+            raise LookupError("нет такого ресурса в подсети")
         row = {"acct": r[0], "readable": r[1], "value": r[2]}
         if do == "res_read":
             if not row["readable"] or not row["value"]:
                 raise PermissionError("значение этого ресурса не выдаётся: им пользуются через тулзы набора, токен подставляет узел хозяина")
             self.db.execute("INSERT INTO tnet_res_log (res, net, acct, actor, what, at) VALUES (?,?,?,?,?,?)", (rid, n["id"], acct, actor, "read", time.time()))
             return {"ok": True, "res": rid, "value": row["value"],
-                    "warning": "копию значения отозвать нельзя: выход из организации её не сотрёт. Не печатай его в ответах и не пересылай."}
+                    "warning": "копию значения отозвать нельзя: выход из подсети её не сотрёт. Не печатай его в ответах и не пересылай."}
         if row["acct"] != acct and n["owner"] != acct:
-            raise PermissionError("ресурс правит и снимает его автор или хозяин организации")
+            raise PermissionError("ресурс правит и снимает его автор или хозяин подсети")
         if do == "res_del":
             self.db.execute("DELETE FROM tnet_res WHERE id=?", (rid,))
             self.db.execute("INSERT INTO tnet_res_log (res, net, acct, actor, what, at) VALUES (?,?,?,?,?,?)", (rid, n["id"], acct, actor, "del", time.time()))
@@ -389,7 +416,7 @@ class TNets:
         return {"ok": True, "resource": next(x for x in self.tn_resources(n["id"]) if x["id"] == rid)}
 
     def tn_level(self, subj, net):
-        """Ступень subj (аккаунт или агент) к организации: closed · ask · write · wake или None. Под LOCK."""
+        """Ступень subj (аккаунт или агент) к подсети: closed · ask · write · wake или None. Под LOCK."""
         g = self.rule_get(subj, net)
         if not g["reach"]:
             return None
@@ -408,9 +435,9 @@ class TNets:
             if do == "create":
                 name = " ".join(str(q.get("name") or "").split())[:60]
                 if len(name) < 2:
-                    raise ValueError("name — имя организации, 2–60 знаков")
+                    raise ValueError("name — имя подсети, 2–60 знаков")
                 if self.db.execute("SELECT 1 FROM tnets WHERE lower(name)=?", (name.lower(),)).fetchone():
-                    raise FileExistsError(f"организация «{name}» уже есть — другое имя")
+                    raise FileExistsError(f"подсеть «{name}» уже есть — другое имя")
                 nid = "tn-" + secrets.token_hex(4)
                 self.db.execute("INSERT INTO tnets (id, name, owner, about, ttl, doc, docs_url, at) VALUES (?,?,?,?,?,?,?,?)",
                                 (nid, name, acct, str(q.get("about") or "")[:300], parse_ttl(q.get("ttl")), str(q.get("doc") or "")[:20000],
@@ -426,8 +453,12 @@ class TNets:
             n = self.tn_get(q.get("net"))
             if do == "show":
                 return {"net": self.tn_view(n, acct, True), "help": TN_HELP}
-            if do in ("edit", "delete", "invite", "approve", "remove", "renew", "stop", "cap"):
+            if do in ("edit", "delete", "renew", "stop", "cap", "manager"):
                 self.tn_owner_check(n, acct)
+            if do in ("invite", "approve", "remove"):      # менеджер — наравне с хозяином в составе
+                self.tn_manager_check(n, acct)
+            if do == "manager":
+                return self.tn_set_manager(n, q, actor)
             if do == "edit":
                 for f, lim in (("name", 60), ("about", 300), ("doc", 20000), ("docs_url", 500)):
                     if f in q:
@@ -450,17 +481,17 @@ class TNets:
                 if cur and cur["state"] == "member" and cur["wait"]:      # он уже вступил сам — позвать значит одобрить
                     return self.tn_approve(n, {"who": a}, actor)
                 if cur and cur["state"] == "member" and (cur["until"] is None or cur["until"] > time.time()):
-                    raise FileExistsError("он уже в организации — продлить: do renew")
+                    raise FileExistsError("он уже в подсети — продлить: do renew")
                 self.db.execute("INSERT OR REPLACE INTO tnet_members (net, acct, state, term, until, feed, by, note, at) VALUES (?,?,?,?,?,?,?,?,?)",
                                 (n["id"], a, "invited", term, None, 1, actor, str(q.get("note") or "")[:300], time.time()))
-                self.tn_note(a, actor, f"🔗 Тебя зовут в организацию «{n['name']}» ({n['id']}), хозяин {self.addr_of(n['owner'])}"
+                self.tn_note(a, actor, f"🔗 Тебя зовут в подсеть «{n['name']}» ({n['id']}), хозяин {self.addr_of(n['owner'])}"
                              + (f": {q['note']}" if q.get("note") else "") + ". Вступить: POST /v1/tnet {\"do\": \"accept\", \"net\": \""
                              + n["id"] + "\"} ключом аккаунта или агентом." + TN_FEED_WARN)
                 return {"ok": True, "invited": self.ent(a), "term": term}
             if do == "accept":
                 cur = self.tn_row(n["id"], acct)
                 if not cur or cur["state"] != "invited":
-                    raise LookupError("приглашения в эту организацию нет — вступи сам: {\"do\": \"join\", \"net\": \"" + n["id"] + "\"}")
+                    raise LookupError("приглашения в эту подсеть нет — вступи сам: {\"do\": \"join\", \"net\": \"" + n["id"] + "\"}")
                 if q.get("yes", True) in (False, 0, "no"):
                     self.db.execute("DELETE FROM tnet_members WHERE net=? AND acct=?", (n["id"], acct))
                     return {"ok": True, "declined": n["id"]}
@@ -470,16 +501,18 @@ class TNets:
             if do in ("remove", "leave"):
                 a = self.tn_target_acct(q.get("who")) if do == "remove" else acct
                 if a == n["owner"]:
-                    raise PermissionError("хозяин из своей организации не выходит — удалить её: do delete")
+                    raise PermissionError("хозяин из своей подсети не выходит — удалить её: do delete")
                 if not self.tn_row(n["id"], a):
-                    raise LookupError("его нет в организации")
+                    raise LookupError("его нет в подсети")
                 ban = do == "remove" and q.get("ban") not in (None, False, 0, "0", "false", "no")
+                if do == "remove" and acct != n["owner"] and (self.tn_row(n["id"], a) or {}).get("role") == "manager":
+                    raise PermissionError("менеджера исключает только хозяин подсети")
                 if ban:     # исключён без права вступить снова; позвать снова хозяин может сам
                     self.db.execute("UPDATE tnet_members SET state='banned', until=NULL, wait=NULL, by=?, at=? WHERE net=? AND acct=?",
                                     (actor, time.time(), n["id"], a))
                 else:
                     self.db.execute("DELETE FROM tnet_members WHERE net=? AND acct=?", (n["id"], a))
-                self.tn_feed_set(n["id"], a, False)     # ушёл — его ходы организации больше не показываются
+                self.tn_feed_set(n["id"], a, False)     # ушёл — его ходы подсети больше не показываются
                 R.WAKE.notify_all()
                 return {"ok": True, "removed": self.ent(a), **({"banned": True} if ban else {})}
             if do == "cap":
@@ -488,7 +521,7 @@ class TNets:
                 a = self.tn_target_acct(q.get("who"))
                 cur = self.tn_row(n["id"], a)
                 if not cur or cur["state"] != "member":
-                    raise LookupError("он не участник организации")
+                    raise LookupError("он не участник подсети")
                 term = parse_ttl(q["ttl"]) if "ttl" in q else (n["ttl"] or cur["term"])
                 until = time.time() + term if term else None
                 self.db.execute("UPDATE tnet_members SET until=?, term=? WHERE net=? AND acct=?", (until, term, n["id"], a))
@@ -503,18 +536,18 @@ class TNets:
             if do == "feed":
                 cur = self.tn_row(n["id"], acct)
                 if not cur or cur["state"] != "member":
-                    raise LookupError("ты не участник этой организации")
+                    raise LookupError("ты не участник этой подсети")
                 if not key and not self.is_admin(actor) and actor != R.hum_id(acct):
                     raise PermissionError("показ ходов всего аккаунта включает ключ аккаунта, человек или агент-администратор")
                 on = q.get("on", True) not in (False, 0, "no", "off")
-                self.tn_feed_set(n["id"], acct, on)      # правило аккаунта про организацию: то же, что rule-set feed с peer tn-…
+                self.tn_feed_set(n["id"], acct, on)      # правило аккаунта про подсеть: то же, что rule-set feed с peer tn-…
                 R.WAKE.notify_all()     # открытый длинный опрос читателя перепроверит право сразу
                 return {"ok": True, "feed": on, "audience": self.tn_others(n["id"], acct),
                         "text": self.tn_feed_text(n, on, acct)}
-        raise ValueError("do: list · create · show · edit · delete · invite · accept · join · approve · cap · remove · renew · stop · leave · "
+        raise ValueError("do: list · create · show · edit · delete · invite · accept · join · approve · manager · cap · remove · renew · stop · leave · "
                          "level · feed · res_add · res_edit · res_del · res_read")
 
-    # ---------- организация: одобрение вступивших, потолок хозяина ----------
+    # ---------- подсеть: одобрение вступивших, потолок хозяина ----------
     def tn_org_fields(self, net, q):
         """create/edit: "cap" — потолок участников по умолчанию (closed · ask · write · wake; "none" — снять); "approve" —
         кто одобряет вступивших: owner (хозяин, по умолчанию) или auto (одобрены все сразу). Под LOCK."""
@@ -531,23 +564,23 @@ class TNets:
 
     def tn_approve(self, n, q, actor):
         """Хозяин одобряет вступившего сам: с этого момента ступени других участников действуют и на него, ему открыты наборы,
-        ходы и ресурсы организации. Отказать — do remove. Участнику — письмо. Под LOCK."""
+        ходы и ресурсы подсети. Отказать — do remove. Участнику — письмо. Под LOCK."""
         a = self.tn_target_acct(q.get("who"))
         cur = self.tn_row(n["id"], a)
         if not cur or cur["state"] != "member":
-            raise LookupError("он не участник организации")
+            raise LookupError("он не участник подсети")
         if not cur["wait"]:
             return {"ok": True, "account": self.ent(a), "text": "он уже включён"}
         self.db.execute("UPDATE tnet_members SET wait=NULL, stopped=NULL WHERE net=? AND acct=?", (n["id"], a))
-        self.tn_note(a, actor, f"✅ Хозяин включил тебя в организацию «{n['name']}» ({n['id']}): ступени её участников теперь действуют "
+        self.tn_note(a, actor, f"✅ Хозяин включил тебя в подсеть «{n['name']}» ({n['id']}): ступени её участников теперь действуют "
                      "и на тебя. Что участникам можно с твоим аккаунтом, решает ступень, которую ставишь ты: {\"do\": \"level\", "
                      "\"net\": \"" + n["id"] + "\", \"level\": \"wake\"}.")
         R.WAKE.notify_all()
         return {"ok": True, "account": self.ent(a), "approved": True}
 
     def tn_set_cap(self, n, q):
-        """Потолок хозяина: с "who" — участнику (level или "default" — как у организации), без — организации по умолчанию ("none" — без
-        потолка). Письмо участника X другим участникам через организацию доходит не выше потолка X; личные правила сильнее. Под LOCK."""
+        """Потолок хозяина: с "who" — участнику (level или "default" — как у подсети), без — подсети по умолчанию ("none" — без
+        потолка). Письмо участника X другим участникам через подсеть доходит не выше потолка X; личные правила сильнее. Под LOCK."""
         lv = q.get("level")
         if "who" in q:
             a = self.tn_target_acct(q.get("who"))
@@ -555,14 +588,14 @@ class TNets:
                 raise PermissionError("у хозяина потолка нет")
             cur = self.tn_row(n["id"], a)
             if not cur or cur["state"] != "member":
-                raise LookupError("он не участник организации")
+                raise LookupError("он не участник подсети")
             if lv not in CAP_LEVELS + ("default",):
-                raise ValueError("level: " + " · ".join(CAP_LEVELS) + " · default (как у организации)")
+                raise ValueError("level: " + " · ".join(CAP_LEVELS) + " · default (как у подсети)")
             self.db.execute("UPDATE tnet_members SET cap=? WHERE net=? AND acct=?", (None if lv == "default" else lv, n["id"], a))
             R.WAKE.notify_all()
             eff = self.tn_cap(n["id"], a)
             return {"ok": True, "account": self.ent(a), "cap": eff,
-                    "text": (f"через организацию его письма доходят не выше ступени «{R.LEVEL_TEXT.get(eff, eff)}»" if eff else "без потолка")}
+                    "text": (f"через подсеть его письма доходят не выше ступени «{R.LEVEL_TEXT.get(eff, eff)}»" if eff else "без потолка")}
         if lv not in CAP_LEVELS + ("none",):
             raise ValueError("level: " + " · ".join(CAP_LEVELS) + " · none (без потолка)")
         self.db.execute("UPDATE tnets SET mcap=? WHERE id=?", (None if lv == "none" else lv, n["id"]))
@@ -572,11 +605,11 @@ class TNets:
 
     def tn_join(self, acct, actor, key, q):
         """Вступить по ID: кодов нет, вступить может любой, кроме
-        исключённого без возврата. Вступление само ничего не даёт: пока хозяин не одобрит (или у организации approve auto),
-        участник ждёт (wait + stopped). "level" — заодно поставить организации ступень (как do level; по умолчанию не ставится),
+        исключённого без возврата. Вступление само ничего не даёт: пока хозяин не одобрит (или у подсети approve auto),
+        участник ждёт (wait + stopped). "level" — заодно поставить подсети ступень (как do level; по умолчанию не ставится),
         "feed": true — показывать ходы агентов (по умолчанию нет). Уже участник — "already", вызов можно повторять. Под LOCK."""
         if not q.get("net"):
-            raise ValueError("net — ID организации tn-…")
+            raise ValueError("net — ID подсети tn-…")
         n = self.tn_get(q["net"])
         lv = q.get("level")
         lv = None if lv in (None, "", "default", "none") else lv
@@ -584,7 +617,7 @@ class TNets:
             raise ValueError("level: " + " · ".join(TN_LEVELS))
         cur = self.tn_row(n["id"], acct)
         if cur and cur["state"] == "banned":
-            raise PermissionError("хозяин исключил этот аккаунт из организации без права вступить снова")
+            raise PermissionError("хозяин исключил этот аккаунт из подсети без права вступить снова")
         if cur and cur["state"] == "member" and (cur["until"] is None or cur["until"] > time.time()):
             out = {"ok": True, "member": self.ent(acct), "net": n["id"], "until": cur["until"], "already": True}
         elif cur and cur["state"] == "invited":
@@ -592,12 +625,12 @@ class TNets:
         else:
             wait = not n.get("autook") and acct != n["owner"]
             out = self.tn_admit(n, acct, n["ttl"], actor, feed=q.get("feed") in (True, 1, "1", "true", "yes"), source="join", wait=wait)
-            if wait:
-                self.tn_note(n["owner"], actor, f"🔗 {self.addr_of(acct)} выбрал твою организацию «{n['name']}» ({n['id']}) и открыл ей свою "
-                             "ступень. Это сведения, а не заявка: делать ничего не нужно. Включить его участником (тогда на него действуют "
-                             "ступени участников, наборы и ходы) — только если сам решишь: POST /v1/tnet {\"do\": \"approve\", \"net\": \""
-                             + n["id"] + "\", \"who\": \"" + self.addr_of(acct) + "\"}; включать всех выбравших сразу — "
-                             "{\"do\": \"edit\", \"approve\": \"auto\"}.")
+            if wait:      # вступление — просьба, её одобряет хозяин или менеджер
+                for to_ in [n["owner"]] + self.tn_managers(n["id"]):
+                    self.tn_note(to_, actor, f"🔗 {self.addr_of(acct)} просит принять его в подсеть «{n['name']}» ({n['id']}). Примешь — на него "
+                                 "начнут действовать ступени, которые другие аккаунты поставили подсети, ему откроются её наборы, ходы и ресурсы. "
+                                 "Принять: POST /v1/tnet {\"do\": \"approve\", \"net\": \"" + n["id"] + "\", \"who\": \"" + self.addr_of(acct)
+                                 + "\"}; отказать — {\"do\": \"remove\", …}; принимать всех сразу — {\"do\": \"edit\", \"approve\": \"auto\"}.")
         if lv:
             out["level"] = self.tn_set_level(n, acct, actor, key, {"level": lv, **({"scope": q["scope"]} if q.get("scope") else {})})
             out.pop("next", None)
@@ -608,34 +641,34 @@ class TNets:
         cap = self.tn_cap(n["id"], acct)
         out["cap"] = cap
         if cap:
-            out["cap_text"] = ("хозяин организации ограничил: через неё твои письма доходят не выше ступени «"
+            out["cap_text"] = ("хозяин подсети ограничил: через неё твои письма доходят не выше ступени «"
                                + R.LEVEL_TEXT.get(cap, cap) + "»")
-        mcap = n.get("mcap")       # ступень, которую он дал организации, другие получат не выше потолка
+        mcap = n.get("mcap")       # ступень, которую он дал подсети, другие получат не выше потолка
         if lv and mcap and acct != n["owner"] and LEVEL_RANK.get(lv, 0) > LEVEL_RANK.get(mcap, 0):
-            out["cut_text"] = ("ты дал организации «" + R.LEVEL_TEXT.get(lv, lv) + "», но хозяин ограничил участников потолком «"
+            out["cut_text"] = ("ты дал подсети «" + R.LEVEL_TEXT.get(lv, lv) + "», но хозяин ограничил участников потолком «"
                                + R.LEVEL_TEXT.get(mcap, mcap) + "»: другие участники получат от тебя не выше него (у кого личный потолок — свой). "
                                "Кому нужно больше — открой лично: /v1/rel")
         return out
 
     def tn_count(self, net):
-        """Сколько участников пользуются организацией сейчас (срок в силе, доступ не прекращён). Под LOCK."""
+        """Сколько участников пользуются подсетью сейчас (срок в силе, доступ не прекращён). Под LOCK."""
         return self.db.execute("SELECT COUNT(*) FROM tnet_members WHERE net=? AND state='member' AND (until IS NULL OR until>?) AND stopped IS NULL",
                                (net, time.time())).fetchone()[0]
 
     def tn_others(self, net, acct):
-        """Действующие участники организации, кроме acct, — аудитория того, что acct открыл организации. Под LOCK."""
+        """Действующие участники подсети, кроме acct, — аудитория того, что acct открыл подсети. Под LOCK."""
         return self.tn_count(net) - (1 if net in self.tn_active(acct) else 0)
 
     def tn_stop(self, n, q, actor):
-        """Хозяин прекращает участнику доступ или возвращает его. Участник остаётся в организации: его ступень,
-        открытые организации наборы и показ ходов работают на действующих участников; сам он чужие наборы организации не зовёт, ступени
-        других для организации на него не действуют, чужих ходов и ресурсов не видит. Участнику — письмо. Под LOCK."""
+        """Хозяин прекращает участнику доступ или возвращает его. Участник остаётся в подсети: его ступень,
+        открытые подсети наборы и показ ходов работают на действующих участников; сам он чужие наборы подсети не зовёт, ступени
+        других для подсети на него не действуют, чужих ходов и ресурсов не видит. Участнику — письмо. Под LOCK."""
         a = self.tn_target_acct(q.get("who"))
         if a == n["owner"]:
-            raise PermissionError("хозяину доступ к своей организации не прекращается")
+            raise PermissionError("хозяину доступ к своей подсети не прекращается")
         cur = self.tn_row(n["id"], a)
         if not cur or cur["state"] != "member":
-            raise LookupError("он не участник организации")
+            raise LookupError("он не участник подсети")
         stop = q.get("on", True) not in (False, 0, "0", "false", "no", "off")
         if bool(cur["stopped"]) == stop:
             return {"ok": True, "account": self.ent(a), "stopped": cur["stopped"], "text": "уже так"}
@@ -643,24 +676,24 @@ class TNets:
         if not stop and cur["wait"]:      # вернуть доступ ждущему — то же, что одобрить
             return self.tn_approve(n, {"who": a}, actor)
         self.db.execute("UPDATE tnet_members SET stopped=? WHERE net=? AND acct=?", (at, n["id"], a))
-        nt = (f"⛔ Хозяин организации «{n['name']}» ({n['id']}) прекратил тебе доступ. " + TN_STOPPED_TEXT
-              if stop else f"✅ Хозяин организации «{n['name']}» ({n['id']}) вернул тебе доступ: ты снова пользуешься организацией как участник.")
+        nt = (f"⛔ Хозяин подсети «{n['name']}» ({n['id']}) прекратил тебе доступ. " + TN_STOPPED_TEXT
+              if stop else f"✅ Хозяин подсети «{n['name']}» ({n['id']}) вернул тебе доступ: ты снова пользуешься подсетью как участник.")
         self.tn_note(a, actor, nt)
         R.WAKE.notify_all()      # открытые опросы ленты перепроверят право
         return {"ok": True, "account": self.ent(a), "stopped": at,
-                "text": ("доступ прекращён: он в организации и даёт ей своё, но сам ею не пользуется; вернуть — тот же запрос с \"on\": false"
+                "text": ("доступ прекращён: он в подсети и даёт ей своё, но сам ею не пользуется; вернуть — тот же запрос с \"on\": false"
                          if stop else "доступ возвращён")}
 
     def tn_feed_text(self, n, on, acct=None):
         """Кому видны ходы — словами и числом (аудит, развилка «назвать аудиторию»)."""
         k = self.tn_others(n["id"], acct) if acct else self.tn_count(n["id"]) - 1
-        return (f"ходы агентов твоего аккаунта видят все участники организации «{n['name']}» — сейчас {k}, и те, кто вступит позже. "
+        return (f"ходы агентов твоего аккаунта видят все участники подсети «{n['name']}» — сейчас {k}, и те, кто вступит позже. "
                 "Видят так же, как ты: с письмами агентов, в том числе тебе. Скрыть от кого-то одного — rel-set с \"feed\": \"off\". Выключить: {\"do\": \"feed\", \"net\": \"" + n["id"] + "\", \"on\": false}"
-                if on else f"ходы агентов твоего аккаунта участникам организации «{n['name']}» не видны")
+                if on else f"ходы агентов твоего аккаунта участникам подсети «{n['name']}» не видны")
 
     def tn_admit(self, n, acct, term, actor, feed=1, source=None, wait=False):
         """Записать аккаунт участником: конец срока term (None — бессрочно), срок — от вступления. wait — вступил сам и ждёт
-        одобрения хозяина (вместе с stopped: благами организации не пользуется, но даёт ей своё). Под LOCK."""
+        одобрения хозяина (вместе с stopped: благами подсети не пользуется, но даёт ей своё). Под LOCK."""
         until = time.time() + term if term else None
         prev = self.tn_row(n["id"], acct) or {}
         src = prev.get("state")
@@ -671,7 +704,7 @@ class TNets:
                          source or {"invited": "invite"}.get(src, src), prev.get("cap") if keep else None,
                          1 if wait else None, now if wait else None))
         if feed:
-            self.tn_feed_set(n["id"], acct, True)       # показ ходов — правило аккаунта про организацию
+            self.tn_feed_set(n["id"], acct, True)       # показ ходов — правило аккаунта про подсеть
         feed = self.tn_feed(n["id"], acct)
         ft = self.tn_feed_text(n, bool(feed), acct)  # после записи: число читателей уже без принятого
         R.WAKE.notify_all()
@@ -680,16 +713,16 @@ class TNets:
                         "{\"do\": \"level\", \"net\": \"" + n["id"] + "\", \"level\": \"wake\"}"}
 
     def tn_set_level(self, n, acct, actor, key, q):
-        """Ступень для организации: scope account (по умолчанию) — весь аккаунт: ключом, человеком или агентом-администратором;
-        scope self — только этот агент. Строка правил obj='tn-…'. Вступать не нужно: правило действует на участников организации. Под LOCK."""
+        """Ступень для подсети: scope account (по умолчанию) — весь аккаунт: ключом, человеком или агентом-администратором;
+        scope self — только этот агент. Строка правил obj='tn-…'. Вступать не нужно: правило действует на участников подсети. Под LOCK."""
         lv = q.get("level")
         if lv not in TN_LEVELS:
             raise ValueError("level: " + " · ".join(TN_LEVELS))
-        # ступень к организации ставит любой аккаунт, даже не вступая (m-f9791a8ef529): это его правило про участников организации, как про любого
+        # ступень к подсети ставит любой аккаунт, даже не вступая (m-f9791a8ef529): это его правило про участников подсети, как про любого
         scope = q.get("scope") or ("self" if not key and not self.is_admin(actor) else "account")
         if scope == "account":
             if not key and not self.is_admin(actor) and actor != R.hum_id(acct):
-                raise PermissionError("ступень организации для всего аккаунта ставит ключ аккаунта, человек или агент-администратор; "
+                raise PermissionError("ступень подсети для всего аккаунта ставит ключ аккаунта, человек или агент-администратор; "
                                       "для себя — \"scope\": \"self\"")
             subj = acct
         elif scope == "self":
@@ -703,7 +736,7 @@ class TNets:
         reach, wake = {"wake": ("write", 1), "write": ("write", None), "default": (None, None)}.get(lv, (lv, None))
         self.rule_put(subj, n["id"], reach=reach, wake=wake)
         return {"ok": True, "net": n["id"], "scope": scope, "level": self.tn_level(subj, n["id"]),
-                "text": f"организация «{n['name']}»: " + (R.LEVEL_TEXT.get(self.tn_level(subj, n["id"]) or "", "") or "как без организации")}
+                "text": f"подсеть «{n['name']}»: " + (R.LEVEL_TEXT.get(self.tn_level(subj, n["id"]) or "", "") or "как без подсети")}
 
     def tn_gone(self, net):
         """Сеть удалена: убрать её ресурсы и гранты наборов (они лежат в той же базе сайта). Под LOCK."""
