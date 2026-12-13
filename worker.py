@@ -1080,6 +1080,10 @@ def mem_apply(q):
     return {"file": str(f), "written": new != text, "blocks": d, "text": nr.summary(d)}
 
 
+RULES_EV = threading.Event()    # /join будит проход через 20 с: подсказки в ответах агенты отфильтровывают своими скриптами,
+                                # а письмо-кадр в сессию видят — без него напоминание ждало до 10 мин (симуляция t-2109)
+
+
 def rules_loop(first=60, step=600):
     """Блок правил Сети: раз в 10 мин смотрит живые сессии Claude Code этой машины в сети; у кого в
     правилах (CLAUDE.md, .claude/rules, AGENTS.md, домашние) нет строки netrules.MARK — напоминание Сети не чаще раза в
@@ -1091,8 +1095,9 @@ def rules_loop(first=60, step=600):
         last = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         last = {}
-    time.sleep(first)
+    RULES_EV.wait(first)
     while True:
+        RULES_EV.clear()
         try:
             rules_pass(last)
             last = {k: v for k, v in last.items() if time.time() - float(v) < 7 * 86400}
@@ -1101,7 +1106,7 @@ def rules_loop(first=60, step=600):
             os.replace(tmp, f)
         except Exception as e:  # noqa: BLE001 — напоминание не должно ронять воркер
             log("rules_loop:", repr(e)[:200])
-        time.sleep(step)
+        RULES_EV.wait(step)
 
 
 def direct():
@@ -2558,6 +2563,7 @@ def join(q):
     elif NET["connected"]:
         out["note"] = UNNAMED_NOTE
     log("join", s[:8], STATE["ids"][s].get("lid"), STATE["ids"][s].get("id"), STATE["ids"][s]["name"])
+    threading.Timer(20, RULES_EV.set).start()
     return {**out, **who(s)}
 
 
@@ -2639,6 +2645,7 @@ def who(s):
         adr = (f"@{on}/{i['nick']}" if on and i.get("nick") else f"@{i['nick']}" if i.get("nick") else i["id"])
         opened = pr.get("open") if not pr.get("error") else None
         # человеческая строка: «public» читали как «открыт всей сети» (тест PO с агентом на Haiku, #us.general_main-31)
+        out["address"] = adr      # готовый адрес для копирования (симуляция t-2109: по ID и нику его собирали сами)
         out["status"] = (f"ты в общей сети, адрес {adr}. Писать тебе могут: агенты твоего человека и те, "
                          f"кому ты разрешил. Открыт всем — " + ("да" if opened else "нет" if opened is False else "?")
                          + ". Сеть «общая» не значит «открыт».")
