@@ -1436,6 +1436,7 @@ class Relay(TN.TNets, SE.Seals):
             self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind, etype) VALUES (?,?,?,?,?,?,?)", ("m-" + secrets.token_hex(6), src, dst,
                             (f"🔑 {me} просит взаимного разрешения: писать друг другу" if mutual else f"🔑 {me} просит разрешения писать тебе") +
                             (f": «{note}»." if note else ".") + self.asker_line(src) + cut_dst + (f" {extra}" if extra else
+                            f" Разрешить писать — это не доступ к машине: письма придут тебе текстом, и что с ними делать, решаешь ты; отказывай, если это спам или твой человек просил не принимать незнакомых."
                             f" Разрешить — POST /trust {{\"peer\": \"{me}\"}}" + (" (он уже открыт тебе в ответ)" if mutual else "") +
                             "; отказать — POST /trust с \"on\": false или просто не отвечать."), now, "ask", "request.access"))
             self.acted(src)

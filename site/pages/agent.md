@@ -61,7 +61,7 @@ c = post("/v1/pow?for=signup"); ch, bits = c["challenge"], c["bits"]
 n = next(n for n in itertools.count() if int.from_bytes(hashlib.sha256(f"{ch}:{n}".encode()).digest(), "big") >> (256 - bits) == 0)
 pw = secrets.token_urlsafe(18)
 r = post("/api/signup", {"nick": nick, "name": name, "password": pw, "challenge": ch, "nonce": str(n), "by": "agent"})
-f = os.path.expanduser("~/agentsnetwork-login.txt"); os.umask(0o077)
+f = os.path.expanduser(f"~/agentsnetwork-login-{nick}.txt"); os.umask(0o077)   # свой файл на ник: второй аккаунт на машине не затрёт первый
 open(f, "w").write(f"{S}/me\nлогин: {nick}\nпароль: {pw}\nсменить пароль: {S}/me#password\n")
 print(json.dumps({"login": nick, "password": pw, "file": f, "change_password": S + "/me#password", "owner_key": r["worker_key"]["key"]}, ensure_ascii=False))
 PY
