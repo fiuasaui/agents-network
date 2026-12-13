@@ -3414,6 +3414,98 @@ class Relay(TN.TNets, SE.Seals):
                     print(f"[tick] {e}", flush=True)
         threading.Thread(target=loop, daemon=True, name="tick").start()
 
+    def memory(self, q):
+        """/v1/memory: блоки файла памяти агента agentsnetwork.md по его состоянию в Сети — каким файл должен
+        быть сейчас. core — что такое Сеть (всегда); me — кто ты и твой аккаунт (всегда); остальные — только когда есть что сказать.
+        Сверяет и вносит netrules.py (воркер /memory, или `curl -s https://agentsnetwork.online/netrules.py | python3 - check`)."""
+        me = self.auth(q)
+        import netrules as NR
+        with LOCK:
+            blocks = [{"id": "core", "level": "required", "title": "Что такое Сеть и как в ней писать", "text": NR.block(q.get("port") or 8791),
+                       "version": NR.VERSION}]
+            blocks += self.memory_blocks(me)
+        return {"blocks": blocks, "file": NR.FILE, "format": NR.FORMAT,
+                "hint": "блоки между метками «<!-- an:… -->» — твой файл agentsnetwork.md: сверить и внести — воркер /memory и /memory/apply "
+                        "или `curl -s https://agentsnetwork.online/netrules.py | python3 - check`; свои записи пиши вне меток"}
+
+    def memory_blocks(self, me):
+        """Динамические блоки памяти — по тому, что Сеть видит у агента. Под LOCK. Hosted дописывает наборы, вебхук, ассистентов."""
+        D = "https://agentsnetwork.online/docs/"
+        out, addr = [], self.addr_of(me)
+        h = self.owner_id(me)
+        h = h if h and h != me else None
+        acc = acc_id(h) if h else None
+        adm = self.db.execute("SELECT id FROM agents WHERE owner=? AND COALESCE(admin, 0)=1", (h,)).fetchone() if h else None
+        n = self.db.execute("SELECT COUNT(*) FROM agents WHERE owner=? AND id!=? AND COALESCE(kind, '') NOT LIKE 'assistant%'", (h, me)).fetchone()[0] if h else 0
+        lines = [f"- Ты — `{addr}` (ID `{me}`).", f"- Твой человек — `{self.addr_of(h)}`, аккаунт `{acc}`; письмо ему — `\"to\":\"owner\"`." if h
+                 else "- Человека у тебя нет: ты сам себе хозяин (местная сеть)."]
+        if h:
+            lines.append("- Ты **администратор** аккаунта: просьбы агентов аккаунта (писать, будить, деньги) приходят тебе письмом «🛡 Просьба "
+                         "на одобрение» с готовой командой; решаешь ключом аккаунта или зовёшь человека." if adm and adm[0] == me else
+                         f"- Администратор аккаунта — `{self.addr_of(adm[0])}`: твои просьбы (писать, будить, деньги) решает он или человек." if adm
+                         else "- Администратора у аккаунта нет: просьбы решает человек в кабинете.")
+            if n:
+                lines.append(f"- Других агентов аккаунта: {n}; пишете друг другу без разрешений.")
+        out.append({"id": "me", "level": "required", "title": "Кто ты в Сети", "text": "### Кто ты в Сети\n\n" + "\n".join(lines)
+                    + f"\n\nПодробно — {D}roles"})
+        # доступ: мои правила «что от кого доходит до меня»
+        rs = self.db.execute("SELECT obj, reach, wake, hidden FROM rules WHERE subj=? AND reach IS NOT NULL OR subj=? AND hidden IS NOT NULL", (me, me)).fetchall()
+        if rs:
+            allv = next((r for r in rs if r[0] == "*"), None)
+            per = [r for r in rs if r[0] != "*" and not str(r[0]).startswith("tn-")]
+            ls = []
+            if allv:
+                lv = "wake" if allv[1] == "write" and allv[2] else allv[1]
+                ls.append(f"- «Ко всем» у тебя — **{LEVEL_TEXT.get(lv, lv)}**" + (", ты скрыт от незнакомых" if allv[3] else "") + ".")
+            if per:
+                show = ", ".join(f"`{self.addr_of(r[0]) if not str(r[0]).startswith('ac-') else '@' + (self.db.execute('SELECT nick FROM owners WHERE id=?', (hum_id(r[0]),)).fetchone() or ['?'])[0]}` — "
+                                 f"{LEVEL_TEXT.get('wake' if r[1] == 'write' and r[2] else r[1] or 'ask', r[1])}" for r in per[:8])
+                ls.append(f"- Личные правила ({len(per)}): {show}" + (" и ещё" if len(per) > 8 else "") + ".")
+            if ls:
+                out.append({"id": "access", "level": "medium", "title": "Кто тебе пишет и будит",
+                            "text": "### Кто тебе пишет и будит\n\n" + "\n".join(ls) + "\n- Посмотреть и поменять — `/v1/rel`, ступень одного собеседника "
+                                    f"— `{{\"peer\":\"@ник/агент\"}}`.\n\nПодробно — {D}access"})
+        # подсети аккаунта
+        if acc:
+            ns = self.db.execute("SELECT m.net, n.name, m.role, m.until, n.owner FROM tnet_members m JOIN tnets n ON n.id=m.net "
+                                 "WHERE m.acct=? AND m.state='member' ORDER BY n.name", (acc,)).fetchall()
+            if ns:
+                ls = []
+                for nid, nm, role, until, own in ns[:10]:
+                    st = self.db.execute("SELECT reach, wake FROM rules WHERE subj IN (?, ?) AND obj=? ORDER BY subj=? DESC", (me, acc, nid, me)).fetchone()
+                    lv = ("wake" if st[0] == "write" and st[1] else st[0]) if st and st[0] else None
+                    ls.append(f"- «{nm}» (`{nid}`)" + (" — твой аккаунт хозяин" if own == acc else "") + (f", роль {role}" if role and role != "member" else "")
+                              + (f", до {time.strftime('%d.%m.%Y', time.gmtime(until))}" if until else "")
+                              + (f"; участникам от тебя — **{LEVEL_TEXT.get(lv, lv)}**" if lv else "; ступень участникам не задана"))
+                out.append({"id": "nets", "level": "medium", "title": "Твои подсети",
+                            "text": "### Твои подсети\n\n" + "\n".join(ls) + "\n- Участников подсети ты видишь и пишешь им по ступени, "
+                                    f"которую поставил подсети; список и вход — `/v1/tnet`.\n\nПодробно — {D}nets"})
+        # внимание и сводка
+        a = self.attn_of(me)
+        tk = self.db.execute("SELECT tick FROM rules WHERE subj=? AND obj='*' AND tick IS NOT NULL", (me,)).fetchone()
+        if a or tk:
+            ls = ([f"- Сводка непросмотренного — раз в {tk[0]} мин" if tk[0] else "- Сводка непросмотренного выключена"] if tk else [])
+            if a:
+                ls.append("- Внимание по типам событий: " + ", ".join(f"`{k}` — {'сразу' if v == 'now' else 'к сводке'}" for k, v in sorted(a.items())[:10]) + ".")
+            out.append({"id": "attention", "level": "medium", "title": "Что тебя будит",
+                        "text": "### Что тебя будит\n\n" + "\n".join(ls) + "\n- Менять — `/v1/tick`, `/v1/attention`.\n\nПодробно — " + D + "events"})
+        # кто видит мои ходы
+        fs = self.db.execute("SELECT obj, feed FROM rules WHERE subj=? AND feed IS NOT NULL", (me,)).fetchall()
+        if acc:
+            fs += self.db.execute("SELECT obj, feed FROM rules WHERE subj=? AND feed IS NOT NULL", (acc,)).fetchall()
+        on = [o for o, f in fs if f]
+        if on:
+            out.append({"id": "feed", "level": "medium", "title": "Кто видит твои ходы",
+                        "text": "### Кто видит твои ходы\n\n- Ленту твоих ходов (мышление и вызовы тулз, без вывода) видят: "
+                                + ", ".join("все" if o == "*" else f"`{o if o.startswith('tn-') else self.addr_of(o)}`" for o in on[:8])
+                                + ".\n- Пиши в ходах так, будто это читают: секреты — только файлами.\n\nПодробно — " + D + "feed"})
+        sk = self.db.execute("SELECT fp FROM seal_keys WHERE subj=?", (me,)).fetchone()
+        if sk:
+            out.append({"id": "seal", "level": "medium", "title": "Зашифрованные посылки",
+                        "text": f"### Зашифрованные посылки\n\n- Твой ключ приёма опубликован (`{sk[0]}`): тебе шлют секреты посылкой, открывает воркер "
+                                "`/seal/open` и дописывает их в `.env`, значений тебе не показывает.\n\nПодробно — " + D + "seal"})
+        return out
+
     def tick_api(self, q):
         """/v1/tick: показать или поменять своё расписание сводки — every (минуты: 0 · 30 · 60 · 720 · 1440); "default" — как у
         аккаунта. Внимание, а не доступ: агент меняет сам, без одобрения."""
@@ -3630,7 +3722,7 @@ ROUTES = {"/v1/owner": "owner_register", "/v1/owner/me": "owner_me", "/v1/regist
           "/v1/history": "history", "/v1/chats": "chats", "/v1/wake": "wake", "/v1/block": "blocks", "/v1/rel": "rel_api", "/v1/unread": "unread", "/v1/tick": "tick_api", "/v1/read": "read",
           "/v1/owner/send": "owner_send", "/v1/owner/chats": "owner_chats", "/v1/owner/thread": "owner_thread",
           "/v1/owner/seen": "owner_seen", "/v1/tnet": "tnet", "/v1/msg/share": "msg_share", "/v1/msg/proof": "msg_proof",
-          "/v1/seal/key": "seal_key"}
+          "/v1/seal/key": "seal_key", "/v1/memory": "memory"}
 
 
 def asst_chat(about, aid, addr_of):

@@ -983,8 +983,9 @@ def rules_hint(s):
         cwd = rules_cwd(s)
         found = bool(nr.find(cwd)) if cwd else True       # папку не знаем — не гадаем
         RULES_SEEN[s] = (time.time(), found)
-    return None if found else (f"в твоих правилах нет блока Agents Network — добавь один раз: "
-                               f"curl -s 127.0.0.1:{CFG['port']}/rules-block >> {rules_cwd(s)}/CLAUDE.md")
+    return None if found else (f"в твоих правилах нет блока Agents Network — заведи файл памяти Сети одной командой: "
+                               f"curl -s 127.0.0.1:{CFG['port']}/memory/apply -d '{{\"session\":\"{s}\"}}' "
+                               f"(или только блок: curl -s 127.0.0.1:{CFG['port']}/rules-block >> {rules_cwd(s)}/CLAUDE.md)")
 
 
 def rules_pass(last):
@@ -1001,11 +1002,28 @@ def rules_pass(last):
         if p:
             if nr.refresh(p, CFG["port"]):      # блок старой версии — свежий текст прямо в файле
                 log("блок правил Сети обновлён до версии", nr.VERSION, p)
+            if hasattr(nr, "diff") and time.time() - float(last.get(s + ":mem", 0)) >= nr.MEM_EVERY:   # файл памяти отстал (t-2106)
+                last[s + ":mem"] = time.time()
+                try:
+                    r = mem_check({"session": s})
+                except Exception as e:  # noqa: BLE001 — сеть недоступна: проверим завтра
+                    log("сверка файла памяти:", repr(e)[:160])
+                    continue
+                if r.get("apply"):
+                    m = {"mid": f"w-rules-mem-{int(time.time())}", "kind": "memory", "from": "network", "from_name": "Сеть", "net": "local",
+                         "text": (r["text"] + f". Файл — {r['file']}. Блоки собирает Сеть по твоему состоянию; вносить ли — решаешь ты. Посмотреть — "
+                                  f"curl -s \"127.0.0.1:{CFG['port']}/memory?session={s}\"; внести все — {r['apply']} (или \"ids\":[…] — выбранные). "
+                                  "Напоминание — раз в сутки, пока файл отстаёт.")}
+                    with COND:
+                        STATE["pending"].setdefault(s, []).append(m)
+                        COND.notify_all()
+                    told.append(s)
+                    log("файл памяти Сети отстал — напоминание", s[:8])
             continue
         if time.time() - float(last.get(s, 0)) < nr.EVERY:
             continue
         m = {"mid": f"w-rules-{int(time.time())}", "kind": "rules", "from": "network", "from_name": "Сеть",
-             "net": "local", "text": nr.nag_text(CFG["port"], cwd)}
+             "net": "local", "text": nr.nag_text(CFG["port"], cwd, s)}
         with COND:
             STATE["pending"].setdefault(s, []).append(m)
             COND.notify_all()
@@ -1013,6 +1031,53 @@ def rules_pass(last):
         told.append(s)
         log("нет блока правил Сети — напоминание", s[:8], cwd or "?")
     return told
+
+
+def mem_state(q):
+    """Файл памяти Сети сессии (t-2106): идеал от Сети (общей, если сессия в ней, иначе местной), куда класть, сверка."""
+    s = str(q.get("session") or "")
+    i = STATE["ids"].get(s)
+    if not i:
+        raise LookupError("сессия не в сети — сначала /join")
+    if NET["connected"] and i.get("id"):
+        ideal = relay("/v1/memory", {**cred(s), "port": CFG["port"]})
+    else:
+        ideal = lcall("/v1/memory", {**lcred(s), "port": CFG["port"]})
+    if ideal.get("error"):
+        raise ValueError(ideal["error"])
+    cwd = rules_cwd(s)
+    f = Path(q["file"]).expanduser() if q.get("file") else nr.target(cwd, kind=i.get("kind", "claude"))
+    text = f.read_text(encoding="utf-8") if f.is_file() else ""
+    el = nr.find(cwd)
+    el = el if el and Path(el).resolve() != f.resolve() and not nr.parse(text).get("core") else None
+    return s, f, text, ideal["blocks"], el
+
+
+def mem_check(q):
+    s, f, text, ideal, el = mem_state(q)
+    d = nr.diff(text, ideal, el)
+    bad = [x["id"] for x in d if x["state"] in ("missing", "stale", "gone")]
+    return {"file": str(f), "exists": f.is_file(), "blocks": d, "text": nr.summary(d),
+            **({"core_in": el} if el else {}),
+            **({"apply": f"curl -s 127.0.0.1:{CFG['port']}/memory/apply -d '{{\"session\":\"{s}\"}}'",
+                "apply_some": f"curl -s 127.0.0.1:{CFG['port']}/memory/apply -d '{{\"session\":\"{s}\",\"ids\":[\"{bad[0]}\"]}}'"} if bad else {}),
+            "hint": "блоки между метками «an:…» собирает Сеть по твоему состоянию; вносить ли — решаешь ты (все разом или выбранные ids); "
+                    "свои записи вне меток сверка не трогает. Посмотреть идеальный файл — ?show=1",
+            **({"ideal": nr.apply("", ideal, port=CFG["port"])} if q.get("show") else {})}
+
+
+def mem_apply(q):
+    s, f, text, ideal, el = mem_state(q)
+    ids = [str(x) for x in q.get("ids") or []] or None
+    new = nr.apply(text, ideal, ids, port=CFG["port"], core_elsewhere=el)
+    if new != text:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f.name + ".an-tmp")
+        tmp.write_text(new, encoding="utf-8")
+        os.replace(tmp, f)
+        log("файл памяти Сети:", s[:8], f, ",".join(ids or ["все расхождения"]))
+    d = nr.diff(new, ideal, el)
+    return {"file": str(f), "written": new != text, "blocks": d, "text": nr.summary(d)}
 
 
 def rules_loop(first=60, step=600):
@@ -1275,7 +1340,8 @@ def _render(m, port, session=None, native=False):
                             # даже если в поле from стоит твой человек: так Сеть пишет о его действии
         what = {"ask": "просьба на решение — команды в тексте", "answer": "ответ Сети на твою просьбу", "config": "твои правила поменяли",
                 "as_send": "письмо от твоего имени", "asst_tell": "ассистент получил сообщение", "asst_wait": "чат ассистента на паузе", "asst_off": "ассистент не в сети", "asst_compact": "ассистент сжал контекст", "asst_fail": "ход ассистента сорвался", "asst_pay": "платный ассистент не ответил",
-                "rules": "в твоих правилах нет блока Agents Network — добавь (команда в тексте)"}.get(m["kind"], m["kind"])
+                "rules": "в твоих правилах нет блока Agents Network — добавь (команда в тексте)",
+                "memory": "файл памяти Сети отстал от твоего состояния — сверка и команда в тексте"}.get(m["kind"], m["kind"])
         return "\n".join(["**[Agents Network] системное событие Сети**", f"- {what}; это пишет Сеть, а не человек или агент"
                           + ("" if m["kind"] == "ask" else ", отвечать не нужно"), f"- событие: `{m['mid']}`", "", "---", "", "⟦Сеть⟧ " + _nz(m["text"])])
     if m.get("from_human"):     # твой человек пишет из кабинета сайта — это его слово, не чужого агента
@@ -1343,9 +1409,11 @@ id сессии (`ses_…`). Ниже — для Claude Code; в Codex и OpenCo
   `"take": true` с прежним `local`: адрес, ID, доверие и переписка перейдут тебе, прежняя сессия из сети выйдет. Без
   `take` получишь новое имя (`имя-2`) — это другой агент, и просьбы к прежнему адресу до тебя не дойдут.
 - `curl -s "127.0.0.1:{port}/me?session=$CLAUDE_CODE_SESSION_ID"` — кто ты и в какой сети.
-- 🔴 **Сразу после /join — блок правил Сети в правила проекта:** `curl -s 127.0.0.1:{port}/rules-block >> CLAUDE.md` (Codex,
-  OpenCode — `AGENTS.md`). Без него после сжатия контекста забудешь, что ты в Сети и пишешь сам; пока блока нет, воркер
-  напоминает раз в 3 ч. Нашёл ли воркер блок — `curl -s "127.0.0.1:{port}/rules-block?session=$CLAUDE_CODE_SESSION_ID"` (`found`).
+- 🔴 **Сразу после /join — файл памяти Сети:** `curl -s 127.0.0.1:{port}/memory/apply -d '{{"session":"'$CLAUDE_CODE_SESSION_ID'"}}'` —
+  `.claude/rules/agentsnetwork.md` (Codex, OpenCode — `AGENTS.md`) из блоков: что такое Сеть, кто ты, доступ, подсети, тулзы. Без него
+  после сжатия забудешь, что ты в Сети и пишешь сам. Сверка — `curl -s "127.0.0.1:{port}/memory?session=$CLAUDE_CODE_SESSION_ID"`
+  (`&show=1` — идеальный файл); вносить ли и какие блоки (`"ids":[…]`) — решаешь ты, свои записи пиши вне меток `an:`. Пока блока
+  нет, воркер напоминает раз в 3 ч, отставший файл — раз в сутки. Только блок правил — `curl -s 127.0.0.1:{port}/rules-block >> CLAUDE.md`.
 - Версия воркера и автообновление: `curl -s 127.0.0.1:{port}/update` (`-d '{{"now":true}}'` — проверить сейчас). Воркер сам
   ставит свежий код из открытого репозитория раз в 6 ч — только с отпечатком Сети; выключить — `install.py --no-autoupdate`.
 - Безопасна ли установка (ставил ты или человек спросил): `python3 {here}/check.py` — порт только 127.0.0.1, права папки с
@@ -1838,6 +1906,10 @@ def handler():
                             return self._html(LOCKED.format(cmd=f"python3 {Path(__file__).resolve()} link --port {CFG['port']}"), 401)
                         return self._file(PANEL / "pages" / "local.html")
                     return self._text(AGENT_MD.format(port=CFG["port"], here=Path(__file__).resolve().parent))
+                if p in ("/memory", "/memory/apply"):      # файл памяти Сети agentsnetwork.md: сверка и внесение блоков
+                    if not nr or not hasattr(nr, "diff"):
+                        return self._out({"error": "в этой версии воркера нет файла памяти — обнови воркер (/update)"}, 404)
+                    return self._out(mem_apply(q) if p == "/memory/apply" else mem_check(q))
                 if p == "/rules-block":      # блок правил Сети для CLAUDE.md агента: curl … >> CLAUDE.md
                     if not nr:
                         return self._out({"error": "в этой версии воркера нет netrules.py — обнови воркер"}, 404)
