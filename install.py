@@ -68,16 +68,23 @@ def win_ensure(relay: str, port: int, home: Path):
     return 1
 
 
+def svc_name(port: int) -> str:
+    """Имя службы или задачи: штатный порт — agentnet-worker, другой — agentnet-worker-<порт>: второй воркер на машине (другой дом,
+    песочница) не затирает первый (прогон двух агентов на win, t-2126)."""
+    return "agentnet-worker" if port == 8791 else f"agentnet-worker-{port}"
+
+
 def win_service(relay: str, port: int, dry: bool, system: bool = False):
     """Windows: задача планировщика agentnet-worker раз в 5 мин и при входе зовёт `pythonw install.py --ensure`: воркер жив —
     ничего, нет — поднять скрытым. По умолчанию — задача текущего пользователя (Interactive, без повышения): ставится без прав
     администратора, живёт, пока человек вошёл в систему. --system — S4U с наивысшими правами и запуском при старте системы
     (без входа человека; нужен администратор). Процесс из ssh или фоновой задачи Claude Code умирает вместе с ними, задача — нет."""
+    name = svc_name(port)
     pyw = Path(sys.executable).with_name("pythonw.exe")
     pyw = pyw if pyw.exists() else Path(sys.executable)
     args = f'"{HERE / "install.py"}" --ensure --port {port} --relay "{relay}" --home "{HOME}"'   # дом явно: AGENTNET_HOME первой консоли задача не видит (аудит t-2126 п.27)
     if dry:
-        return 0, "будет задача планировщика agentnet-worker: " + str(pyw) + " " + args
+        return 0, f"будет задача планировщика {name}: " + str(pyw) + " " + args
     user = (os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")).lstrip("\\")
     trig = ("@((New-ScheduledTaskTrigger -AtStartup), " if system else f"@((New-ScheduledTaskTrigger -AtLogOn -User {ps_q(user)}), ") + \
         "(New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)))"
@@ -87,8 +94,8 @@ def win_service(relay: str, port: int, dry: bool, system: bool = False):
            f"$a = New-ScheduledTaskAction -Execute {ps_q(pyw)} -Argument {ps_q(args)} -WorkingDirectory {ps_q(HOME)}; "
            f"$t = {trig}; $p = {prin}; "
            "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2); "
-           "Register-ScheduledTask -TaskName 'agentnet-worker' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; "
-           "Start-ScheduledTask -TaskName 'agentnet-worker'; (Get-ScheduledTask -TaskName 'agentnet-worker').State")
+           f"Register-ScheduledTask -TaskName '{name}' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; "
+           f"Start-ScheduledTask -TaskName '{name}'; (Get-ScheduledTask -TaskName '{name}').State")
     r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", reg], capture_output=True, text=True,  # portable-ok: консольный запуск человеком
                        encoding="utf-8", errors="replace")
     if r.returncode or not r.stdout.strip():
@@ -96,7 +103,7 @@ def win_service(relay: str, port: int, dry: bool, system: bool = False):
         return 1, ("задача планировщика не встала (" + (r.stderr.strip()[:300] or "?") + ")." + hint +
                    f' Запусти воркер сам: "{Path(sys.executable)}" "{HERE / "worker.py"}" --port {port} --relay "{relay}"')
     kind = "S4U, при старте системы" if system else "твой пользователь, при входе"
-    return 0, f"задача планировщика agentnet-worker поставлена ({kind} и раз в 5 мин, без окна): {pyw} {args}"
+    return 0, f"задача планировщика {name} поставлена ({kind} и раз в 5 мин, без окна): {pyw} {args}"
 
 
 def service(relay: str, port: int, dry: bool, system: bool = False):
@@ -106,7 +113,8 @@ def service(relay: str, port: int, dry: bool, system: bool = False):
     run = f"{sys.executable} {HERE / 'worker.py'} --port {port} --relay {relay}"
     if not shutil.which("systemctl"):
         return 1, "systemd нет — запусти воркер сам (и добавь в автозапуск): nohup " + run + " &"
-    unit = Path.home() / ".config/systemd/user/agentnet-worker.service"
+    name = svc_name(port)
+    unit = Path.home() / f".config/systemd/user/{name}.service"
     # PATH — как в шелле установщика: служба systemd иначе не видит claude, codex и opencode в ~/.local/bin
     path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin").replace("%", "%%")
     text = f"[Unit]\nDescription=agentnet worker\n\n[Service]\nExecStart={run}\nEnvironment=\"PATH={path}\"\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
@@ -114,11 +122,11 @@ def service(relay: str, port: int, dry: bool, system: bool = False):
         return 0, "будет служба " + str(unit) + ": " + run
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(text, encoding="utf-8")
-    for c in (["daemon-reload"], ["enable", "--now", "agentnet-worker"]):
+    for c in (["daemon-reload"], ["enable", "--now", name]):
         r = subprocess.run(["systemctl", "--user", *c], capture_output=True, text=True)  # portable-ok: консольный запуск человеком
         if r.returncode:
             return 1, "служба не запустилась (" + (r.stderr.strip() or "?") + ") — запусти сам: nohup " + run + " &"
-    return 0, "служба agentnet-worker запущена: " + run
+    return 0, f"служба {name} запущена: " + run
 
 
 def ready(port: int, wait: float = 40):
@@ -160,7 +168,7 @@ if __name__ == "__main__":
             pass
     ap = argparse.ArgumentParser(description="установка сети агентов")
     ap.add_argument("--relay", default="https://agentsnetwork.online", help="ретранслятор: публичная сеть по умолчанию; свой — python3 relay.py")
-    ap.add_argument("--port", type=int, default=8791)
+    ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or 8791))
     ap.add_argument("--hook", action="store_true", help="поставить ещё и хук SessionStart (необязательный)")
     ap.add_argument("--project", help="ставить хук только в этот проект, а не во все сессии")
     ap.add_argument("--no-service", action="store_true")
