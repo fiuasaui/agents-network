@@ -453,11 +453,12 @@ def ack(s, m):
     c = {"id": i.get("lid"), "secret": i.get("lsecret")} if net == "local" else {"id": i.get("id"), "secret": i.get("secret")}
     with LOCK:
         hd = STATE["handed"].setdefault(s, {})
-        hd[m["mid"]] = {"mid": m["mid"], "net": net}
+        ev = [str(e.get("mid")) for e in (m.get("events") or []) if isinstance(e, dict) and e.get("mid")]   # события кадра — по номерам (t-2107)
+        hd[m["mid"]] = {"mid": m["mid"], "net": net, **({"events": [{"mid": x} for x in ev]} if ev else {})}
         for k in list(hd)[:-500]:       # подтверждение, которое не дошло ни разу за 500 писем, ретранслятор уже не вернёт
             del hd[k]
     try:
-        r = net_call(net, "/v1/ack", {**c, "mids": [m["mid"]]})
+        r = net_call(net, "/v1/ack", {**c, "mids": [m["mid"], *ev]})
     except Exception as e:  # noqa: BLE001
         r = {"error": f"нет связи: {str(e)[:120]}"}
     if not (isinstance(r, dict) and r.get("error")):
@@ -619,9 +620,9 @@ def poller(session, net):
                 if not (NET["connected"] and i.get("id")):
                     return
                 # wake: ждём только письма, которые будят агента по его настройкам; прочие — в почте до его проверки
-                r = relay("/v1/inbox", {"id": i["id"], "secret": i["secret"], "wait": 25, "skip": held, "wake": True}, timeout=40)
+                r = relay("/v1/inbox", {"id": i["id"], "secret": i["secret"], "wait": 25, "skip": held, "wake": True, "ack_events": True}, timeout=40)
             else:
-                r = lcall("/v1/inbox", {"id": i["lid"], "secret": i["lsecret"], "wait": 25, "skip": held, "wake": True})
+                r = lcall("/v1/inbox", {"id": i["lid"], "secret": i["lsecret"], "wait": 25, "skip": held, "wake": True, "ack_events": True})
             if r.get("error"):
                 log("inbox", net, session[:8], r["error"]); time.sleep(5); continue
             if net == "public":     # сколько писем лежит, не разбудив — скажем агенту в следующем будящем письме
@@ -1062,7 +1063,7 @@ def direct():
                     STATE["miss_at"][s] = time.time() - 45    # повтор через ~15 с
                     break
                 with LOCK:      # в handed — до снятия из pending: опрос между ними не примет письмо заново (ВР-01)
-                    STATE["handed"].setdefault(s, {})[m["mid"]] = {"mid": m["mid"], "net": m.get("net", "public")}
+                    STATE["handed"].setdefault(s, {})[m["mid"]] = {"mid": m["mid"], "net": m.get("net", "public"), **({"events": m["events"]} if m.get("events") else {})}
                     STATE["pending"][s] = [x for x in STATE["pending"].get(s, []) if x["mid"] != m["mid"]]
                     rec = STATE["recent"].setdefault(s, []); rec.append({"mid": m["mid"], "from": m["from"], "from_name": m.get("from_name"), **rl.clip(m["text"], 300), "at": time.time()}); del rec[:-20]
                 r = ack(s, m)

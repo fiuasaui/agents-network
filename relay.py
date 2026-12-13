@@ -202,6 +202,9 @@ def db_open(path):
     if "about" not in [r[1] for r in c.execute("PRAGMA table_info(msgs)")]:
         # письмо ассистента из чата с собеседником: JSON {client, thread, label} — ответ участника его аккаунта идёт в тот чат
         c.execute("ALTER TABLE msgs ADD COLUMN about TEXT")
+    if "refs" not in [r[1] for r in c.execute("PRAGMA table_info(msgs)")]:
+        # сводка тика (t-2107): JSON списка mid событий, показанных в ней; подтвердили сводку — просмотрены ровно они
+        c.execute("ALTER TABLE msgs ADD COLUMN refs TEXT")
     # rowid писем растёт всегда: удалили самые свежие — SQLite отдал бы их номера новым письмам, и курсор моста
     # (/v1/stub/out, `r<rowid>`) пропустил бы ответ. Удалённое верхнее письмо оставляет надгробие: kind 'gone', без src и dst — его
     # не видит ни один выбор по участникам
@@ -2154,16 +2157,23 @@ class Relay(TN.TNets, SE.Seals):
             mine = (self.db.execute("SELECT owner FROM agents WHERE id=?", (me,)).fetchone() or [None])[0]
             while True:
                 w = self.wake_of(me) if only_wake else None     # настройку могли поменять, пока ждём
-                rows = self.db.execute(
-                    "SELECT m.mid, m.src, a.name, m.text, m.reply_to, m.at, a.nick, COALESCE(o.nick, h.nick), h.id, m.fmt, m.files, m.thread, b.nick, m.kind, m.via, m.about FROM msgs m "
-                    "LEFT JOIN agents a ON a.id=m.src LEFT JOIN owners o ON o.id=a.owner LEFT JOIN owners h ON h.id=m.src LEFT JOIN owners b ON b.id=m.by "
-                    "WHERE m.dst=? AND m.acked IS NULL AND m.at>?" + sk + " ORDER BY m.at LIMIT ?", (me, time.time() - KEEP, *skip, 500 if only_wake else 20)).fetchall()
-                quiet, evq = 0, []
-                if only_wake:
-                    why = [self.wakes(me, r[1], r[13], w) for r in rows]
-                    evq = [r[0] for r, x in zip(rows, why) if not x and r[13] in EVENT_KINDS]   # события, которые не будят
-                    quiet = sum(1 for r, x in zip(rows, why) if not x and r[13] not in EVENT_KINDS)   # события — полем events, не «письмами»
-                    rows = [r + (x,) for r, x in zip(rows, why) if x][:20]     # «⚙ поменял настройки» не будит
+                quiet, evq, rows, page, off = 0, [], [], 500 if only_wake else 20, 0
+                while True:     # будящая почта листает страницами (t-2107): срочное письмо за 500 тихими не должно теряться
+                    got = self.db.execute(
+                        "SELECT m.mid, m.src, a.name, m.text, m.reply_to, m.at, a.nick, COALESCE(o.nick, h.nick), h.id, m.fmt, m.files, m.thread, b.nick, m.kind, m.via, m.about FROM msgs m "
+                        "LEFT JOIN agents a ON a.id=m.src LEFT JOIN owners o ON o.id=a.owner LEFT JOIN owners h ON h.id=m.src LEFT JOIN owners b ON b.id=m.by "
+                        "WHERE m.dst=? AND m.acked IS NULL AND m.at>?" + sk + " ORDER BY m.at, m.mid LIMIT ? OFFSET ?", (me, time.time() - KEEP, *skip, page, off)).fetchall()
+                    if not only_wake:
+                        rows = got
+                        break
+                    why = [self.wakes(me, r[1], r[13], w) for r in got]
+                    evq += [r[0] for r, x in zip(got, why) if not x and r[13] in EVENT_KINDS]   # события, которые не будят
+                    quiet += sum(1 for r, x in zip(got, why) if not x and r[13] not in EVENT_KINDS)   # события — полем events, не «письмами»
+                    rows += [r + (x,) for r, x in zip(got, why) if x]     # «⚙ поменял настройки» не будит
+                    off += page
+                    if len(rows) >= 20 or len(got) < page or off >= 5000:
+                        break
+                rows = rows[:20]
                 left = end - time.time()
                 if rows or left <= 0:
                     break
@@ -2189,7 +2199,7 @@ class Relay(TN.TNets, SE.Seals):
                         ctxs[r[1]] = self.chat_ctx(me, r[1])
                 if rows:    # будящая почта несёт непросмотренные системные события отдельным полем — показаны, значит просмотрены;
                             # только не будящие и не те, что воркер уже держит (skip): будящие придут письмом
-                    ev = self.events_of(me, mark=True, only=evq)
+                    ev = self.events_of(me, mark=not q.get("ack_events"), only=evq)   # новый воркер подтверждает их сам по номерам (t-2107)
             # кто пишет и пометки пары: роль и доверие отправителя; совет ассистента; три будящих подряд
             snd, notes = {}, {}
             for r in rows:
@@ -2331,8 +2341,9 @@ class Relay(TN.TNets, SE.Seals):
         if mark:
             ids = [r[0] for r in tail if r[1] != me and not r[4]]
             if first is not None and hidden:        # скрытое старое тоже прочитано: агент видел, что его было N
-                ids += [m for m, s in self.db.execute("SELECT m.mid, m.src FROM msgs m WHERE " + w + " AND m.at>=? AND m.dst=? AND m.acked IS NULL",
-                                                      (*args, first, me)).fetchall()]
+                ids += [m for m, s in self.db.execute("SELECT m.mid, m.src FROM msgs m WHERE " + w + " AND m.at>=? AND m.dst=? AND m.acked IS NULL"
+                                                      " AND COALESCE(m.kind, '') NOT IN (" + ",".join("?" * len(EVENT_KINDS)) + ")",
+                                                      (*args, first, me, *EVENT_KINDS)).fetchall()]   # события — только показом (t-2107)
             now = time.time()
             for m in set(ids):
                 self.db.execute("UPDATE msgs SET acked=? WHERE mid=? AND dst=?", (now, m, me))
@@ -2414,8 +2425,20 @@ class Relay(TN.TNets, SE.Seals):
         mids = [str(x) for x in q.get("mids") or []]
         with LOCK:
             for m in mids:
-                self.db.execute("UPDATE msgs SET acked=? WHERE mid=? AND dst=?", (time.time(), m, me))
+                self.db.execute("UPDATE msgs SET acked=? WHERE mid=? AND dst=? AND acked IS NULL", (time.time(), m, me))
+            self.ack_refs(me, mids)
         return {"ok": True, "acked": len(mids)}
+
+    def ack_refs(self, me, mids):
+        """Подтвердили сводку тика — просмотрены ровно события, показанные в ней (t-2107). Под LOCK."""
+        if not mids:
+            return
+        for refs, in self.db.execute("SELECT refs FROM msgs WHERE dst=? AND kind='tick' AND refs IS NOT NULL AND mid IN ("
+                                     + ",".join("?" * len(mids)) + ")", (me, *mids)).fetchall():
+            ids = [str(x) for x in (json.loads(refs) or [])][:100]
+            if ids:
+                self.db.execute("UPDATE msgs SET acked=? WHERE dst=? AND acked IS NULL AND mid IN (" + ",".join("?" * len(ids)) + ")",
+                                (time.time(), me, *ids))
 
     # ---------- человек и его агенты: чат ----------
     def own_agent(self, owner, agent):
@@ -3222,9 +3245,17 @@ class Relay(TN.TNets, SE.Seals):
             text = self.tick_text(aid)
             if not text:
                 continue
-            self.db.execute("DELETE FROM msgs WHERE dst=? AND kind='tick' AND acked IS NULL", (aid,))
-            self.note_to(o or aid, aid, text, kind="tick")
-            self.events_of(aid, mark=True)      # события ушли сводкой — просмотрены
+            refs = json.dumps([e["mid"] for e in self.events_of(aid)])
+            old = self.db.execute("SELECT mid FROM msgs WHERE dst=? AND kind='tick' AND acked IS NULL ORDER BY at DESC LIMIT 1", (aid,)).fetchone()
+            if old:     # прежняя сводка не дошла — обновить её на месте (t-2107): события в ней ещё не просмотрены
+                self.db.execute("UPDATE msgs SET text=?, at=?, refs=? WHERE mid=?", (text, now, refs, old[0]))
+                self.db.execute("DELETE FROM msgs WHERE dst=? AND kind='tick' AND acked IS NULL AND mid<>?", (aid, old[0]))
+                WAKE.notify_all()
+            else:
+                mid = "m-" + secrets.token_hex(6)
+                self.db.execute("INSERT INTO msgs (mid, src, dst, text, at, kind, refs) VALUES (?,?,?,?,?,?,?)", (mid, o or aid, aid, text, now, "tick", refs))
+                WAKE.notify_all()
+            # события просмотрены, когда агент подтвердит саму сводку (ack_refs), а не при записи
             sent += 1
         return sent
 
