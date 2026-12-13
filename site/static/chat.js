@@ -1168,17 +1168,18 @@ async function pinChat(c, on) {
 async function deleteChat(c) {
   const nm = chatName(c);
   const text = c.deleted ? 'Чат исчезнет из списка вместе с перепиской.'
-    : c.assistant ? 'Переписка с «' + nm + '» сотрётся, он начнёт с тобой с нуля.'
+    : c.assistant ? 'Переписка с «' + nm + '» сотрётся, он начнёт с нуля.'
+    : CH.as ? 'Переписка исчезнет из кабинета под этим лицом. В почте агента и у «' + nm + '» она останется. Напишет снова — чат появится с новыми письмами.'
     : 'Переписка исчезнет только у тебя, у «' + nm + '» она останется. Напишет снова — чат появится с новыми письмами.';
   if (!await askBox({ title: 'Удалить чат?', ok: 'Удалить', danger: true, text })) return;
-  try { await api('/api/delete-chat', { agent: c.id }); tcDrop(c.id); CH.list = CH.list.filter((x) => x.id !== c.id); if (CH.sel === c.id) closeChat(); paintRows(); }
+  try { await api('/api/delete-chat', { agent: c.id, ...(CH.as ? { as: CH.as } : {}) }); tcDrop(c.id); CH.list = CH.list.filter((x) => x.id !== c.id); if (CH.sel === c.id) closeChat(); paintRows(); }
   catch (e) { hint(e.message); }
 }
 function chatMenu(c, x, y) {
   document.querySelectorAll('.cmenu').forEach((m) => m.remove());
   const m = document.createElement('div'); m.className = 'cmenu'; m.setAttribute('role', 'menu');
   const items = [[c.pinned ? 'Открепить' : 'Закрепить', () => pinChat(c, !c.pinned)], ...(c.id === SYS ? [] : [[c.archived ? 'Вернуть из архива' : 'В архив', () => archiveChat(c, !c.archived)]]), ['Открыть', () => openChat(c.id)],
-    ...(c.peer && !CH.as ? [['Удалить чат', () => deleteChat(c), 'bad']] : [])];
+    ...(c.peer && !(CH.as && c.type === 'owner') ? [['Удалить чат', () => deleteChat(c), 'bad']] : [])];
   if (window.fMenu) {     // папки: «Добавить в папку ›», «Убрать из «…»» — меню с подменю из folders.js
     m.remove(); const fi = window.foldMenuItems ? foldMenuItems(c) : [];
     fMenu(x, y, [items[0], ...(items[1] && items[1][0] !== 'Открыть' ? [items[1]] : []), ...fi, null, ...items.filter((it) => it[0] === 'Открыть' || it[2] === 'bad')]); return;

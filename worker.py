@@ -719,20 +719,65 @@ def tick_view(t):
 # строки его процесса или карточки задачи; адрес сокета — тот, что агент передал при /join, а после перезапуска сессии — по
 # pid из `claude agents --json --all` (каталог сокетов тот же). Фоновую сессию, остановленную за простой, поднимает
 # `claude respawn <id>` (сессия, id и разговор сохраняются) — так агент достижим круглые сутки.
-def proc_mode(pid, job=None):
-    """Фоновая сессия живёт в заранее прогретом процессе (`claude bg-spare`) — его командная строка флагов не несёт,
+def log_mode(session):
+    """Режим прав, в котором сессия сейчас: последнее `permissionMode` в её журнале (~/.claude/projects/*/<сессия>.jsonl).
+    Сессия пишет его в каждую реплику и при переключении (Shift+Tab), поэтому он верен и для интерактивной сессии, у которой
+    bypass включён настройкой `defaultMode` или переключателем, и на macOS, где /proc нет. Claude Code держит письмо пира,
+    если заявленный режим не совпал с её классом («Held peer message», ждёт одобрения человека в окне) — t-2109.
+    Ответ: "bypass" · "prompting" · None (журнала нет)."""
+    if not session:
+        return None
+    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    for f in (cfg / "projects").glob(f"*/{session}.jsonl"):
+        try:
+            with open(f, "rb") as fh:
+                fh.seek(0, 2); size = fh.tell(); fh.seek(max(0, size - 400_000)); tail = fh.read()
+        except OSError:
+            continue
+        i = tail.rfind(b'"permissionMode":"')
+        if i < 0:
+            continue
+        v = tail[i + 18:tail.find(b'"', i + 18)].decode(errors="replace")
+        return "bypass" if v == "bypassPermissions" else "prompting"
+    return None
+
+
+def settings_mode(cwd):
+    """`permissions.defaultMode` из настроек, как их читает Claude Code: проект (local, затем общий), потом пользователь.
+    Нужен свежей интерактивной сессии без флага, у которой в журнале ещё нет ни одной реплики."""
+    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    files = ([Path(cwd) / ".claude" / "settings.local.json", Path(cwd) / ".claude" / "settings.json"] if cwd else []) + [cfg / "settings.json"]
+    for f in files:
+        try:
+            v = (json.load(open(f)).get("permissions") or {}).get("defaultMode")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if v:
+            return "bypass" if v == "bypassPermissions" else "prompting"
+    return None
+
+
+def proc_mode(pid, job=None, session=None, cwd=None):
+    """Класс прав сессии для поля from-mode письма: сначала её журнал (log_mode — живой режим), иначе флаги запуска.
+    Фоновая сессия живёт в заранее прогретом процессе (`claude bg-spare`) — его командная строка флагов не несёт,
     режим лежит в карточке задачи `~/.claude/jobs/<id>/state.json` (respawnFlags). Интерактивная — в командной строке."""
+    m = log_mode(session)
+    if m:
+        return m
     if job:
         cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
         try:
-            return flags_mode(json.load(open(os.path.join(cfg, "jobs", job, "state.json"))).get("respawnFlags") or [])
+            return flags_mode(json.load(open(os.path.join(cfg, "jobs", job, "state.json"))).get("respawnFlags") or []) or settings_mode(cwd)
         except (OSError, ValueError):
             pass
     try:
-        args = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
-    except OSError:
-        return None
-    return flags_mode([x.decode(errors="replace") for x in args])
+        args = [x.decode(errors="replace") for x in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")]
+    except OSError:     # macOS и др. без /proc — командная строка через ps
+        try:
+            args = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return flags_mode(args) or settings_mode(cwd)
 
 
 def flags_mode(a):
@@ -741,9 +786,9 @@ def flags_mode(a):
         return "bypass"
     for i, x in enumerate(a):
         if x == "--permission-mode" and i + 1 < len(a):
-            return "bypass" if a[i + 1] == "bypassPermissions" else None
+            return "bypass" if a[i + 1] == "bypassPermissions" else "prompting"
         if x.startswith("--permission-mode="):
-            return "bypass" if x.split("=", 1)[1] == "bypassPermissions" else None
+            return "bypass" if x.split("=", 1)[1] == "bypassPermissions" else "prompting"
     return None
 
 
@@ -955,7 +1000,7 @@ def claude_target(s, agents):
             r = subprocess.run([shutil.which("claude") or "claude", "respawn", a["id"]], capture_output=True, text=True, timeout=60)
             log("respawn", a["id"], (r.stdout or r.stderr).strip()[:120])
         return None
-    mode = proc_mode(pid, a.get("id") if a and a.get("kind") == "background" else None)
+    mode = proc_mode(pid, a.get("id") if a and a.get("kind") == "background" else None, s, (a or {}).get("cwd"))
     def send(s_, i_, m):
         write_socket(sock, render(m, CFG["port"], s_, native=bool(ghost_sock())), m["from"], m.get("from_name") or "агент", mode, pid)
         return "сокет, режим " + (mode or "с подтверждениями")

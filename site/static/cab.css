@@ -582,7 +582,7 @@ a.me-chip { text-decoration: none; cursor: pointer; transition: background 150ms
 .cchip.cimg .cn { display: flex; flex-direction: column; min-width: 0; max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cchip.cimg .cn small { color: var(--muted); font-size: 12px; }
 .cchip button { appearance: none; border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; min-width: 28px; min-height: 28px; }
-.composer { flex-wrap: wrap; } .ib.clip { cursor: pointer; }
+.composer { flex-wrap: wrap; } .ib.clip { cursor: pointer; margin: 0; }   /* общий label из style.css давал отступ 12px 0 4px — скрепка стояла ниже соседних кнопок */
 /* «Ассистенты»: описания ассистентов и наборов переносятся — общее «.list .meta { nowrap }» выталкивало их за карточку под кнопку (снимок 16.11) */
 [data-view="assistants"] .list .meta { white-space: normal; overflow-wrap: anywhere; }
 .tkg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; } .tkg .pill .x { background: none; border: 0; color: inherit; cursor: pointer; padding: 0 0 0 4px; font: inherit; }
