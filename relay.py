@@ -2217,6 +2217,13 @@ class Relay(TN.TNets, SE.Seals):
             if only_wake or wait >= 5:      # долго ждёт почту — воркер, будить есть кому; воркер до 17.11 ждёт без wake
                 self.db.execute("UPDATE agents SET waker=?, wv=COALESCE(?, wv) WHERE id=?", (time.time(), str(q.get("_wv") or "")[:80] or None, me))
             mine = (self.db.execute("SELECT owner FROM agents WHERE id=?", (me,)).fetchone() or [None])[0]
+            # from — только письма одного отправителя (прогон r1 t-2109: агент с опросом по крону читал лишь письма своего
+            # человека и не мог отделить их в общем ящике): "owner" — свой человек, иначе адрес или ID участника
+            frm = str(q.get("from") or "").strip()
+            fs, fa = "", ()
+            if frm:
+                src = mine if frm.lower() in ("owner", "human") else self.target(frm)
+                fs, fa = " AND m.src=?", (src or "-",)
             while True:
                 w = self.wake_of(me) if only_wake else None     # настройку могли поменять, пока ждём
                 quiet, evq, rows, page, off = 0, [], [], 500 if only_wake else 20, 0
@@ -2224,7 +2231,7 @@ class Relay(TN.TNets, SE.Seals):
                     got = self.db.execute(
                         "SELECT m.mid, m.src, a.name, m.text, m.reply_to, m.at, a.nick, COALESCE(o.nick, h.nick), h.id, m.fmt, m.files, m.thread, b.nick, m.kind, m.via, m.about, m.etype FROM msgs m "
                         "LEFT JOIN agents a ON a.id=m.src LEFT JOIN owners o ON o.id=a.owner LEFT JOIN owners h ON h.id=m.src LEFT JOIN owners b ON b.id=m.by "
-                        "WHERE m.dst=? AND m.acked IS NULL AND m.at>?" + sk + " ORDER BY m.at, m.mid LIMIT ? OFFSET ?", (me, time.time() - KEEP, *skip, page, off)).fetchall()
+                        "WHERE m.dst=? AND m.acked IS NULL AND m.at>?" + sk + fs + " ORDER BY m.at, m.mid LIMIT ? OFFSET ?", (me, time.time() - KEEP, *skip, *fa, page, off)).fetchall()
                     if not only_wake:
                         rows = got
                         break
@@ -2283,7 +2290,9 @@ class Relay(TN.TNets, SE.Seals):
                           **({"via": "key"} if r[14] == "key" else {}),
                           **({"asst_chat": asst_chat(r[15], r[1], self.addr_of)} if r[15] else {}),
                           **({"chat": ctxs.pop(r[1])} if r[1] in ctxs else {})} for r in rows]),
-                **({"quiet": quiet} if only_wake else {}), **({"events": ev} if ev else {})}
+                **({"quiet": quiet} if only_wake else {}), **({"events": ev} if ev else {}),
+                **({"others": self.db.execute("SELECT COUNT(*) FROM msgs WHERE dst=? AND acked IS NULL AND at>? AND src<>?",
+                                              (me, time.time() - KEEP, fa[0])).fetchone()[0]} if frm else {})}
 
     def history(self, q):
         """Вся переписка агента, включая прочитанное: свежее сначала, до `limit` (≤100) писем,
