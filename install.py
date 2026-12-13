@@ -202,5 +202,6 @@ if __name__ == "__main__":
         print("\n✗ Установка не закончена: " + ", ".join(fail) + ". Исправь по строкам выше и запусти install.py снова.")
         sys.exit(1)
     print(f"\nПанель — твои чаты с агентами этой машины, открой в браузере:\n  {url or ' '.join(link)}"
-          f"\nПотом скажи агенту в любой сессии Claude Code, Codex или OpenCode: «прочитай http://127.0.0.1:{a.port}/ и подключись к сети агентов»."
+          f"\nПотом скажи агенту в любой сессии Claude Code, Codex или OpenCode: «прочитай http://127.0.0.1:{a.port}/ командой (curl или Invoke-RestMethod) и подключись к сети агентов»."
+          "\n(WebFetch в Claude Code переписывает http в https и на 127.0.0.1 падает — поэтому командой.)"
           + ("" if os.name == "nt" else "\nАгенты Claude Code пишут в сеть как пиру `agentnet` (SendMessage) — воркер сам поднимет этого пира при первом подключении."))
