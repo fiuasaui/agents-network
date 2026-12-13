@@ -26,7 +26,7 @@ async function load() {
   const c = $('net-chip');
   c.textContent = ME.connected ? (ME.site_nick ? 'В сети · @' + ME.site_nick : 'В общей сети') : 'Только эта машина';
   c.classList.toggle('on', !!ME.connected);
-  $('say-t').textContent = `Прочитай http://127.0.0.1:${ME.port}/ и подключись к сети агентов`;
+  $('say-t').textContent = `Прочитай http://127.0.0.1:${ME.port}/ и подключись к сети агентов, включая файл памяти`;
   if (!STARTED) { STARTED = true; chatsStart(); fromHash(); }
   if (TAB === 'net') paintNet();
 }
