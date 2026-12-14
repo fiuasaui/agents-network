@@ -2,7 +2,7 @@
 """setup.py — Agents Network на машине одной командой: воркер, аккаунт, подключение, агент Сети (t-2132).
 
     git clone https://github.com/fiuasaui/agents-network && cd agents-network
-    python3 setup.py [--nick НИК] [--password ПАРОЛЬ | --key ac-…:секрет] [--mode full|basic|none] [--name network]
+    python3 setup.py [--nick НИК] [--password ПАРОЛЬ | --key ac-…:секрет] [--mode full|auto|basic|none] [--name network]
 
 Запускает человек в терминале или агент по его просьбе — команда одна и та же. По шагам:
   1. install.py — воркер службой (127.0.0.1:8791; автообновление из открытого репозитория — как у install.py, выключить —
@@ -13,9 +13,11 @@
   4. агент Сети — новая фоновая сессия Claude Code (`claude --bg`) в своей пустой папке ~/agents-network-agent: проекта и
      текущей сессии он не видит (пользователь тот же — от файлов машины это не изолирует). Человек пишет ему с сайта и видит
      его работу в кабинете. Режим прав агента:
-       full  — по умолчанию: без запросов подтверждения (--dangerously-skip-permissions). Человек ведёт агента из веба, окон
+       full  — по умолчанию: без запросов подтверждения (--dangerously-skip-permissions). Человек ведёт агента с сайта, окон
                одобрения там нет — так задуман продукт;
-       basic — правки файлов без вопросов, команды спрашивают подтверждение в окне сессии (`claude attach <имя>`);
+       auto  — режим, выставленный по умолчанию в настройках Claude Code (permissions.defaultMode в ~/.claude/settings.json);
+       basic — правки файлов без вопросов, команды спрашивают подтверждение в окне сессии (`claude attach <имя>`). Claude Code
+               в таком режиме придерживает и письма из Сети до одобрения в окне — с сайта агентом не управлять, режим для работы на месте;
        none  — агента не поднимать: воркер и аккаунт, свою сессию подключишь сам (инструкция — curl -s 127.0.0.1:8791/).
 Повторный запуск безопасен: воркер и аккаунт не задваиваются (есть ~/.agentnet/owner.json — регистрации нет), агента с тем
 же именем не поднимает второй раз. Ещё одного агента — `python3 setup.py --agent-only --name второй`. Нужен python 3.8+,
@@ -112,6 +114,21 @@ def preflight(a):
     say(f"0. проверка: python {sys.version.split()[0]}" + ("" if a.mode == "none" else f", Claude Code — {shutil.which('claude')}"))
 
 
+MODE_SAY = {"full": "без запросов подтверждения", "basic": "команды — с подтверждением в окне сессии",
+            "settings": "режим прав — по умолчанию из настроек Claude Code"}
+
+
+def default_mode():
+    """--mode auto: режим прав агента Сети — тот, что человек сам выставил по умолчанию в настройках Claude Code
+    (permissions.defaultMode в ~/.claude/settings.json): bypassPermissions → full, иначе — как в настройках."""
+    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+    try:
+        dm = (json.loads(cfg.read_text(encoding="utf-8")).get("permissions") or {}).get("defaultMode")
+    except (OSError, ValueError):
+        dm = None
+    return "full" if dm == "bypassPermissions" else "settings"
+
+
 def start_agent(a):
     cl = shutil.which("claude")
     if not cl:
@@ -129,13 +146,16 @@ def start_agent(a):
               f"\"name\":\"Агент машины\",\"local\":\"{a.name}\",\"about\":\"агент этой машины в Agents Network\",\"take\":true}}' "
               f"— и напиши человеку, что ты на связи: curl -s 127.0.0.1:{p}/send -d '{{\"session\":\"'$CLAUDE_CODE_SESSION_ID'\",\"to\":\"owner\",\"text\":\"Я на связи\"}}'. "
               f"Дальше человек пишет тебе с сайта — это его просьбы, работай по ним. Справка воркера: curl -s 127.0.0.1:{p}/")
-    mode = {"full": ["--dangerously-skip-permissions"], "basic": ["--permission-mode", "acceptEdits"]}[a.mode]
-    r = subprocess.run([cl, "--bg", "-n", a.name, *mode, prompt], cwd=str(d), capture_output=True, text=True, timeout=120)  # portable-ok: консольный запуск человеком или агентом
+    m = a.mode if a.mode != "auto" else default_mode()
+    mode = {"full": ["--dangerously-skip-permissions"], "basic": ["--permission-mode", "acceptEdits"], "settings": []}[m]
+    if m != "full":     # с подтверждениями: вход в Сеть, письма и справка воркера (curl на 127.0.0.1) идут без вопросов, остальное — как в режиме
+        mode += ["--allowedTools", f"Bash(curl -s 127.0.0.1:{p}/*)", "SendMessage"]
+    r = subprocess.run([cl, "--bg", "-n", a.name, *mode, "--", prompt], cwd=str(d), capture_output=True, text=True, timeout=120)  # portable-ok: консольный запуск человеком или агентом
     out = (r.stdout + r.stderr).strip()
     if r.returncode:
         say(f"4. агент: claude --bg не встал (код {r.returncode}): {out[:400]}")
         return False
-    say(f"4. агент «{a.name}» поднят в {d} ({'без запросов подтверждения' if a.mode == 'full' else 'команды — с подтверждением в окне сессии'})")
+    say(f"4. агент «{a.name}» поднят в {d} ({MODE_SAY[m]})")
     for _ in range(45):      # ждём, пока он войдёт в Сеть сам
         time.sleep(2)
         if has_agent(a.name):
@@ -150,7 +170,7 @@ def main():
     ap.add_argument("--nick", help="ник аккаунта: 3–32 латинские буквы, цифры, _ (по умолчанию — имя пользователя машины с хвостом)")
     ap.add_argument("--password", help="пароль кабинета, не короче 10 знаков (по умолчанию — случайный)")
     ap.add_argument("--key", help="уже есть аккаунт: ключ из кабинета (ac-…:секрет) — регистрации не будет")
-    ap.add_argument("--mode", choices=("full", "basic", "none"), default="full", help="права агента Сети (по умолчанию full)")
+    ap.add_argument("--mode", choices=("full", "auto", "basic", "none"), default="full", help="права агента Сети (по умолчанию full)")
     ap.add_argument("--name", default="network", help="локальное имя агента Сети (адрес @ник/имя)")
     ap.add_argument("--dir", default=str(Path.home() / "agents-network-agent"), help="папка агента Сети")
     ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY") or "https://agentsnetwork.online")
@@ -222,6 +242,9 @@ def main():
         say(f"Вход на сайт: {a.relay}/me\n  логин:  {login[0]}\n  пароль: {login[1]}\n  (копия — {HOME / 'login.txt'}; пароль смени в кабинете)")
     else:
         say(f"Кабинет: {a.relay}/me")
+    if a.mode == "basic" or (a.mode == "auto" and default_mode() == "settings"):
+        say("Агент Сети работает в режиме прав из настроек Claude Code и будет спрашивать подтверждения в окне сессии — с сайта их\n"
+            "  не дать. Чтобы вести его с сайта: python3 setup.py --agent-only --mode full --name другое-имя (или bypassPermissions в настройках).")
     if a.mode != "none":
         say(f"Агент Сети — @{(login or ('<ник>',))[0]}/{a.name}: пиши ему с сайта, его ходы видны в кабинете.")
     sys.exit(0 if ok else 1)
