@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """setup.py — Agents Network на машине одной командой: воркер, аккаунт, подключение, агент Сети (t-2132).
 
-    git clone https://github.com/fiuasaui/agents-network && cd agents-network
+    curl -fsSLO https://agentsnetwork.online/setup.py          (Windows: curl.exe -fsSLO …, дальше python вместо python3)
     python3 setup.py [--nick НИК] [--password ПАРОЛЬ | --key ac-…:секрет] [--mode full|auto|basic|none] [--name network]
 
 Запускает человек в терминале или агент по его просьбе — команда одна и та же. По шагам:
@@ -22,12 +22,16 @@
 Повторный запуск безопасен: воркер и аккаунт не задваиваются (есть ~/.agentnet/owner.json — регистрации нет), агента с тем
 же именем не поднимает второй раз. Ещё одного агента — `python3 setup.py --agent-only --name второй`. Нужен python 3.8+,
 для агента — Claude Code (`claude`). Без внешних пакетов.
+Скачан один файл (не из клона) — setup.py сам кладёт код в ~/agents-network: git есть — `git clone` открытого репозитория
+(обновления потом — git pull), нет — архив того же репозитория с GitHub; дальше запускает setup.py оттуда с теми же опциями.
+Другое место — --repo-dir.
 """
 import argparse, getpass, hashlib, json, os, re, secrets, shutil, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("AGENTNET_HOME", Path.home() / ".agentnet"))
+REPO = "https://github.com/fiuasaui/agents-network"
 
 
 def say(*a):
@@ -97,6 +101,44 @@ def has_agent(name):
     return any(isinstance(i, dict) and i.get("local") == name for i in ids.values())
 
 
+def fetch_repo(dest):
+    """Скачан один setup.py: положить открытый репозиторий в dest (git clone, без git — архив main с GitHub) и вернуть путь."""
+    dest = Path(dest).expanduser().resolve()
+    if (dest / "install.py").exists() and (dest / "setup.py").exists():
+        say(f"0. код уже лежит в {dest}")
+        return dest
+    if dest.exists() and any(dest.iterdir()):
+        sys.exit(f"✗ папка {dest} занята — укажи другую: --repo-dir ПУТЬ")
+    git = shutil.which("git")
+    if git:
+        say(f"0. скачиваю код: git clone {REPO} {dest}")
+        r = subprocess.run([git, "clone", "-q", "--depth", "1", REPO, str(dest)])  # portable-ok: консольный запуск человеком или агентом
+        if r.returncode == 0:
+            return dest
+        say("   git clone не прошёл — беру архив")
+    import io, tarfile
+    url = f"{REPO}/archive/refs/heads/main.tar.gz"
+    say(f"0. скачиваю код архивом: {url}")
+    try:
+        with urllib.request.urlopen(url, timeout=120) as r:
+            data = r.read()
+    except OSError as e:
+        sys.exit(f"✗ не скачался {url}: {e}")
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+        for m in tf.getmembers():
+            parts = Path(m.name).parts[1:]       # agents-network-main/… → …
+            if not parts or ".." in parts or m.issym() or m.islnk():
+                continue
+            out = dest.joinpath(*parts)
+            if m.isdir():
+                out.mkdir(parents=True, exist_ok=True)
+            elif m.isfile():
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(tf.extractfile(m).read())
+    return dest
+
+
 def preflight(a):
     """Что нужно до установки: python 3.8+, для агента — Claude Code. Печатает, чего нет и как поставить."""
     bad = []
@@ -105,8 +147,6 @@ def preflight(a):
     if a.mode != "none" and not shutil.which("claude"):
         bad.append("нет Claude Code (команда claude): npm install -g @anthropic-ai/claude-code, потом войди — claude; "
                    "без агента можно — --mode none")
-    if not (HERE / "install.py").exists() or not (HERE / "worker.py").exists():
-        bad.append(f"рядом нет install.py и worker.py — запускай из клона репозитория (git clone …/agents-network)")
     for b in bad:
         say("✗ " + b)
     if bad:
@@ -177,7 +217,11 @@ def main():
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or 8791))
     ap.add_argument("--no-autoupdate", action="store_true", help="не обновлять воркер самому (передаётся install.py)")
     ap.add_argument("--agent-only", action="store_true", help="только поднять ещё одного агента Сети")
+    ap.add_argument("--repo-dir", default=str(Path.home() / "agents-network"), help="куда положить код, если скачан один setup.py")
     a = ap.parse_args()
+    if not (HERE / "install.py").exists():      # скачан один файл — сначала код, потом тот же setup.py из него
+        d = fetch_repo(a.repo_dir)
+        sys.exit(subprocess.run([sys.executable, str(d / "setup.py")] + sys.argv[1:]).returncode)  # portable-ok: консольный запуск
     a.relay = a.relay.rstrip("/")
     if a.agent_only:
         if not wait_worker(a.port, 3):
@@ -232,7 +276,9 @@ def main():
         res = worker(a.port, "/owner", {"owner": o, "owner_secret": sec})
         if res.get("error"):
             sys.exit(f"3. подключение не прошло: {res['error']}")
-        say(f"3. машина подключена к Сети как @{res.get('nick')}")
+        say(f"3. машина подключена к Сети как @{res.get('nick')}"
+            + (f" (строка «общая сеть не подключена» в {HOME / 'worker.out'} — со старта воркера, до этого шага)"
+               if (HOME / "worker.out").exists() else ""))
     else:
         say("3. подключение: уже подключена")
 
