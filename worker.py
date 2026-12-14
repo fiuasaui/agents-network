@@ -1257,6 +1257,10 @@ def rules_loop(first=60, step=600):
 # очередь (запись queue-operation) — агент прочтёт после хода. Сессию в обычном терминале так не достать — только фоновую.
 TUI_BOOT, TUI_GAP, TUI_AFTER = 6.0, 3.0, 15.0     # прогрузка экрана в псевдотерминале · 🔴 пауза перед Enter (без неё — вставка) · ждать записи
 TUI_BUSY = set()        # письма, которые сейчас печатаются: проход доставки не берёт их второй раз
+TUI_LOCKS = {}          # сессия → замок: два письма одной сессии печатаются по очереди (параллельно они склеились бы в одно)
+# Риски печати, замеренные на копии 2.1.346 (t-2109.15, docs/reference/net/session-chat.md): окно attach у всех клиентов делит одну
+# строку ввода — черновик человека в открытом окне склеивается с письмом воркера; сессия на запросе одобрения запрос НЕ подтверждает,
+# письмо встаёт в очередь; многострочное — набором с Alt+Enter (вставка от 5 строк уходит в <pasted_content>), 3000 знаков целиком.
 
 
 def tui_cmd(job):
@@ -1270,8 +1274,13 @@ def tui_cmd(job):
     return ["script", "-qec", f"{shlex.quote(claude)} attach {shlex.quote(job)}", "/dev/null"] if shutil.which("script") else None
 
 
-def tui_seen(path, off, needle):
-    """После смещения off в журнале сессии: 'ok' — запись user с текстом, 'queued' — ввод встал в очередь хода, None — нет."""
+def tui_norm(s):
+    return " ".join(str(s).split())
+
+
+def tui_seen(path, off, needle, full=None):
+    """После смещения off в журнале сессии: 'ok' — запись user ровно с этим текстом, 'merged' — текст лёг, но вместе с чужим
+    (черновик человека в открытом окне), 'queued' — ввод встал в очередь хода, None — нет. full — весь отправленный текст."""
     try:
         with open(path, "rb") as f:
             f.seek(off)
@@ -1291,9 +1300,9 @@ def tui_seen(path, off, needle):
         if needle not in " ".join(str(txt).split()):
             continue
         if d.get("type") == "user":
-            return "ok"
+            return "ok" if full is None or tui_norm(txt) == tui_norm(full) else "merged"
         if d.get("type") == "queue-operation":
-            got = "queued"
+            got = "queued" if full is None or tui_norm(txt) == tui_norm(full) else "merged"
     return got
 
 
@@ -1310,9 +1319,30 @@ def tui_type(s, m, agents):
     cmd = tui_cmd(a["id"])
     if not cmd:
         return {"status": "fail", "why": "на машине нет псевдотерминала: на Linux нужен script, на Windows — winpty из состава Git"}
-    text = " ".join(str(m.get("text") or "").split())
-    if not text:
+    raw = str(m.get("text") or "").replace("\r\n", "\n").strip()
+    if not raw:
         return {"status": "fail", "why": "пустое сообщение"}
+    blocked = a.get("state") == "blocked" or a.get("waitingFor") == "permission prompt"
+    with TUI_LOCKS.setdefault(s, threading.Lock()):
+        res = tui_once(s, cmd, raw)
+        if res.get("status") == "merged":       # склеилось с черновиком человека — печатаем ещё раз отдельно (решение PO, t-2109.8)
+            log("чат сессии: склейка с черновиком, повтор", s[:8])
+            time.sleep(2)
+            res = tui_once(s, cmd, raw)
+            res["retry"] = "merged"
+    if res.get("status") == "queued" and blocked:
+        res["why"] = "сессия ждёт ответа человека на запрос одобрения в своём окне — письмо встало в очередь и дойдёт после его ответа"
+    if res.get("status") == "merged":
+        res = {"status": "fail", "why": "в окне сессии кто-то печатает: письмо дважды склеилось с его черновиком — повтори позже"}
+    return res
+
+
+def tui_once(s, cmd, raw):
+    """Одна печать письма в чат набором. Переносы строк — Alt+Enter (ESC CR) между строками: вставку (bracketed paste) от 5 строк
+    или ~400 знаков Claude Code оборачивает в <pasted_content> — для модели это «вставленный текст, не слово человека» (замер t-2109.15)."""
+    multi = "\n" in raw and os.name != "nt"     # Windows (winpty): Alt+Enter не проверен — там одной строкой
+    text = raw if multi else tui_norm(raw)
+    blob = "\x1b\r".join(text.split("\n")) if multi else text
     path = af.find(s)          # у сессии без единой реплики журнала ещё нет — он появится с этой (тогда ищем его после ввода)
     off = path.stat().st_size if path else 0
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **NOWIN)
@@ -1320,14 +1350,14 @@ def tui_type(s, m, agents):
     got = None
     try:
         time.sleep(TUI_BOOT)
-        p.stdin.write(text.encode("utf-8")); p.stdin.flush()
+        p.stdin.write(blob.encode("utf-8")); p.stdin.flush()
         time.sleep(TUI_GAP)
         p.stdin.write(b"\r"); p.stdin.flush()
         end = time.time() + TUI_AFTER
-        while time.time() < end and got != "ok":
+        while time.time() < end and got not in ("ok", "merged"):
             time.sleep(1.5)
             path = path or af.find(s)
-            got = (tui_seen(path, off, text[:60]) if path else None) or got
+            got = (tui_seen(path, off, tui_norm(text)[:60], text) if path else None) or got
     except (BrokenPipeError, OSError) as e:
         log("чат сессии: псевдотерминал закрылся", s[:8], e)
     finally:
