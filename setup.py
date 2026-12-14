@@ -350,7 +350,7 @@ def cli_line(a):
     o.append(f"--mode {a.mode}")
     if a.mode != "none" and a.name != "network":
         o.append(f"--name {a.name}")
-    o += [f"--terminal {a.terminal}", f"--feed {a.feed}", f"--chats {a.chats}", f"--rules-auto {a.rules_auto}", f"--autoupdate {a.autoupdate}", "--yes"]
+    o += [f"--{k.replace('_', '-')} {getattr(a, k)}" for k in ("terminal", "feed", "chats", "rules_auto", "autoupdate") if getattr(a, k)] + ["--yes"]
     return " ".join(o)
 
 
@@ -359,26 +359,31 @@ def default_nick():
 
 
 def apply_settings(a):
-    """Решения человека, которые воркер держит сам: переписка на сайте, терминал, правила Сети, лента."""
+    """Решения человека, которые воркер держит сам: переписка на сайте, терминал, правила Сети, лента. Не заданное опцией
+    или мастером не трогаем — остаётся умолчание воркера."""
     res = []
-    for path, body, what in (("/api/consent", {"on": a.chats == "site"}, "переписка " + ("на сайте" if a.chats == "site" else "в панели")),
-                             ("/api/rules", {"on": a.rules_auto == "on"}, "правила Сети в CLAUDE.md — " + ("вписывать" if a.rules_auto == "on" else "не трогать"))):
-        r = worker(a.port, path, body)
-        res.append(what if not r.get("error") else f"{what}: не вышло — {r['error']}")
-    if (worker(a.port, "/terminal").get("on") or False) != (a.terminal == "on"):
-        r = worker(a.port, "/api/terminal", {"on": a.terminal == "on"})
-        res.append("терминал " + ("включён" if a.terminal == "on" else "выключен") + ("" if not r.get("error") else f": не вышло — {r['error']}"))
-    else:
-        res.append("терминал " + ("включён" if a.terminal == "on" else "выключен"))
-    f = HOME / "config.json"
-    try:
-        cfg = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        cfg = {}
-    cfg["feed"] = a.feed == "on"
-    f.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
-    res.append("лента на сайте " + ("показывается" if a.feed == "on" else "выключена"))
-    say("   настройки: " + " · ".join(res))
+    if a.chats:
+        r = worker(a.port, "/api/consent", {"on": a.chats == "site"})
+        res.append("переписка " + ("на сайте" if a.chats == "site" else "в панели") + (f": не вышло — {r['error']}" if r.get("error") else ""))
+    if a.rules_auto:
+        r = worker(a.port, "/api/rules", {"on": a.rules_auto == "on"})
+        res.append("правила Сети в CLAUDE.md — " + ("вписывать" if a.rules_auto == "on" else "не трогать") + (f": не вышло — {r['error']}" if r.get("error") else ""))
+    if a.terminal:
+        r = {}
+        if bool(worker(a.port, "/terminal").get("on")) != (a.terminal == "on"):
+            r = worker(a.port, "/api/terminal", {"on": a.terminal == "on"})
+        res.append("терминал " + ("включён" if a.terminal == "on" else "выключен") + (f": не вышло — {r['error']}" if r.get("error") else ""))
+    if a.feed:
+        f = HOME / "config.json"
+        try:
+            cfg = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = {}
+        cfg["feed"] = a.feed == "on"
+        f.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+        res.append("лента на сайте " + ("показывается" if a.feed == "on" else "выключена"))
+    if res:
+        say("   настройки: " + " · ".join(res))
 
 
 def main():
@@ -391,11 +396,11 @@ def main():
     ap.add_argument("--dir", default=str(Path.home() / "agents-network-agent"), help="папка агента Сети")
     ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY") or "https://agentsnetwork.online")
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or 8791))
-    ap.add_argument("--terminal", choices=("on", "off"), default="off", help="терминал машины для твоих агентов из Сети (по умолчанию off)")
-    ap.add_argument("--feed", choices=("on", "off"), default="on", help="лента работы агентов этой машины в кабинете (по умолчанию on)")
-    ap.add_argument("--chats", choices=("site", "local"), default="site", help="переписка с агентами: на сайте или только в панели машины")
-    ap.add_argument("--rules-auto", choices=("on", "off"), default="off", help="воркер сам ведёт блок правил Сети в CLAUDE.md сессий")
-    ap.add_argument("--autoupdate", choices=("on", "off"), default="on", help="обновления воркера из открытого репозитория")
+    ap.add_argument("--terminal", choices=("on", "off"), help="терминал машины для твоих агентов из Сети (без опции — как у воркера: выключен)")
+    ap.add_argument("--feed", choices=("on", "off"), help="лента работы агентов этой машины в кабинете (без опции — как у воркера)")
+    ap.add_argument("--chats", choices=("site", "local"), help="переписка с агентами: на сайте или только в панели машины (без опции — на сайте)")
+    ap.add_argument("--rules-auto", choices=("on", "off"), help="воркер сам ведёт блок правил Сети в CLAUDE.md сессий (без опции — выключено)")
+    ap.add_argument("--autoupdate", choices=("on", "off"), help="обновления воркера из открытого репозитория (без опции — как у install.py)")
     ap.add_argument("--no-autoupdate", action="store_true", help="то же, что --autoupdate off")
     ap.add_argument("-i", "--interactive", action="store_true", help="мастер с вопросами, даже если опции заданы")
     ap.add_argument("-y", "--yes", action="store_true", help="без вопросов, даже в терминале")
