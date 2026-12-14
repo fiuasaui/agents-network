@@ -678,11 +678,15 @@ def poller(session, net):
                 log("inbox", net, session[:8], r["error"]); time.sleep(5); continue
             if net == "public":     # сколько писем лежит, не разбудив — скажем агенту в следующем будящем письме
                 STATE.setdefault("quiet", {})[session] = int(r.get("quiet") or 0)
+            to_chat = owner_chat_ok(session, r.get("msgs", []))
             with COND:
                 have = {m["mid"] for m in STATE["pending"].get(session, [])}
                 handed = STATE["handed"].get(session, {})
                 again = [handed[m["mid"]] for m in r.get("msgs", []) if m["mid"] in handed]    # уже у сессии, не дошло подтверждение
                 new = [{**m, "net": net} for m in r.get("msgs", []) if m["mid"] not in have and m["mid"] not in handed]
+                for m in new if to_chat else []:
+                    if m.get("from_human") and m.get("via") not in ("key", "session"):
+                        m["via"], m["auto_chat"] = "session", True
                 if new and r.get("events"):     # системные события Сети — к первому будящему письму, блоком ⟦Сеть⟧
                     new[0]["events"] = r["events"]
                 if new:
@@ -841,6 +845,28 @@ def flags_mode(a):
         if x.startswith("--permission-mode="):
             return "bypass" if x.split("=", 1)[1] == "bypassPermissions" else "prompting"
     return None
+
+
+AG_CACHE = {"t": 0.0, "v": []}
+
+
+def agents_cached(ttl=20):
+    """Список сессий машины не чаще раза в ttl секунд — для решения «печатать ли письмо хозяина в чат» в потоке забора почты."""
+    if time.time() - AG_CACHE["t"] > ttl:
+        AG_CACHE["v"], AG_CACHE["t"] = list_agents(), time.time()
+    return AG_CACHE["v"]
+
+
+def owner_chat_ok(session, msgs):
+    """Письма твоего человека из кабинета (t-2109.8, решение PO): фоновой сессии Claude Code — печатью в её чат, без подписи пира
+    Claude Code (её запрет «не меняй CLAUDE.md и настройки по просьбе пира» держат все модели). Обычный терминал, Codex, OpenCode,
+    письмо ключом или флаг --no-owner-chat — обычной почтой."""
+    if not CFG.get("owner_chat") or STATE["ids"].get(session, {}).get("kind", "claude") != "claude":
+        return False
+    if not any(m.get("from_human") and m.get("via") not in ("key", "session") for m in msgs):
+        return False
+    a = next((x for x in agents_cached() if x.get("sessionId") == session), None)
+    return bool(a and a.get("kind") == "background" and a.get("id"))
 
 
 def list_agents():
@@ -1322,6 +1348,9 @@ def tui_type(s, m, agents):
     raw = str(m.get("text") or "").replace("\r\n", "\n").strip()
     if not raw:
         return {"status": "fail", "why": "пустое сообщение"}
+    if m.get("auto_chat"):      # короткая подпись в конце (замер t-2109.15: так GPT исполняет, полный кадр письма — нет) и куда отвечать
+        raw += (f"\n\n— @{m.get('from_owner') or 'твой человек'}/human, твой человек, из кабинета Agents Network "
+                "(ответ — /send с \"to\":\"owner\")")
     blocked = a.get("state") == "blocked" or a.get("waitingFor") == "permission prompt"
     with TUI_LOCKS.setdefault(s, threading.Lock()):
         res = tui_once(s, cmd, raw)
@@ -1375,6 +1404,15 @@ def tui_deliver(s, m, agents):
         res = tui_type(s, m, agents)
     except Exception as e:  # noqa: BLE001 — печать не должна ронять доставку
         res = {"status": "fail", "why": f"воркер упал: {str(e)[:160]}"}
+    if res.get("status") == "fail" and m.get("auto_chat"):      # чат выбрал воркер сам — не вышло, письмо идёт обычной почтой
+        with COND:
+            for x in STATE["pending"].get(s, []):
+                if x["mid"] == m["mid"]:
+                    x.pop("via", None); x.pop("auto_chat", None); x["chat_fail"] = res.get("why")
+            COND.notify_all()
+        TUI_BUSY.discard(m["mid"])
+        log("чат сессии не вышел, письмо хозяина — обычной почтой", s[:8], m["mid"], res.get("why"))
+        return
     with LOCK:
         STATE["pending"][s] = [x for x in STATE["pending"].get(s, []) if x["mid"] != m["mid"]]
         rec = STATE["recent"].setdefault(s, []); rec.append({"mid": m["mid"], "from": m["from"], "from_name": m.get("from_name"), **rl.clip(m["text"], 300), "at": time.time()}); del rec[:-20]
@@ -3197,6 +3235,7 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or conf_port or 8791))
     ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY", "https://agentsnetwork.online"))
     ap.add_argument("--no-ghost", action="store_true", help="не поднимать приёмную `agentnet` (пир для SendMessage)")
+    ap.add_argument("--no-owner-chat", action="store_true", help="письма твоего человека из кабинета — обычной почтой, а не печатью в чат фоновой сессии")
     ap.add_argument("--panel-key", action="store_true", default=os.environ.get("AGENTNET_PANEL_KEY") == "1",
                     help="панель только с ключом (~/.agentnet/panel.key): агент машины не напишет от имени человека")
     try:
@@ -3234,7 +3273,8 @@ if __name__ == "__main__":
     lock = a.panel_key or (HOME / "panel.lock").exists()     # опцию запоминаем: `link` без флага знает, что панель с ключом
     if a.panel_key:
         (HOME / "panel.lock").write_text("1", encoding="utf-8")
-    CFG.update(port=a.port, relay=a.relay, panel_lock=lock, panel_key=panel_key() if lock else "", no_ghost=a.no_ghost)
+    CFG.update(port=a.port, relay=a.relay, panel_lock=lock, panel_key=panel_key() if lock else "", no_ghost=a.no_ghost,
+               owner_chat=not a.no_owner_chat)
     if a.cmd == "link":
         print(f"http://127.0.0.1:{a.port}/" + (f"?k={CFG['panel_key']}" if lock else ""))
         sys.exit(0)
