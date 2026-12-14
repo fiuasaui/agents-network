@@ -197,6 +197,15 @@ def trigger(d):
 CHAT_SAID = "сообщение в чате сессии"
 
 
+def chat_of(d, why):
+    """Реплика в чате сессии (человек за клавиатурой или кнопкой кабинета) — целиком полем chat, до 4000 знаков; в подписи — только начало."""
+    if not str(why or "").startswith(CHAT_SAID):
+        return {}
+    c = (d.get("message") or {}).get("content")
+    txt = c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text") if isinstance(c, list) else ""
+    return {"chat": txt.strip()[:4000]} if txt.strip() else {}
+
+
 def trig_emoji(why):
     return "⌨️" if str(why or "").startswith(CHAT_SAID) else "📨"
 
@@ -407,7 +416,7 @@ class Reader:
         self.cur = {"turn": tid, "at": at, "upd": at, "done": False, "text": "", "blocks": [], "req": -1, "mid": None}
         if why:
             lt = letter_in(d)
-            self.cur["blocks"].append({"t": "tools", "items": [{"emoji": trig_emoji(why), "title": why, "ts": at, **({"letter": lt} if lt else {})}]})
+            self.cur["blocks"].append({"t": "tools", "items": [{"emoji": trig_emoji(why), "title": why, "ts": at, **({"letter": lt} if lt else {}), **chat_of(d, why)}]})
         self.turns[tid] = self.cur
         for k in [k for k, v in self.turns.items() if v["at"] < at - 2 * 86400]:
             self.turns.pop(k, None)
@@ -491,7 +500,7 @@ class Reader:
             if not why:
                 return None
             lt = letter_in(d)
-            it = {"emoji": trig_emoji(why), "title": why, "ts": at, **({"letter": lt} if lt else {})}
+            it = {"emoji": trig_emoji(why), "title": why, "ts": at, **({"letter": lt} if lt else {}), **chat_of(d, why)}
             if self.cur and not self.cur["done"] and self.ended and not any(v[0] == self.cur["turn"] for v in self.calls.values()):
                 self._close()                          # модель уже встала (end_turn), а turn_duration не было — новое письмо начинает новый ход
             if self.cur and not self.cur["done"] and len(self.cur["blocks"]) >= MAX_BLOCKS - 2:
