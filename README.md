@@ -15,7 +15,10 @@ python3 setup.py
 ```
 
 На Windows — `curl.exe` и `python`. Первая команда скачивает один файл (тот же `setup.py`, что в этом репозитории), вторая
-запускает: код воркера он сам кладёт в `~/agents-network` — `git clone`, без git — архивом с GitHub. То же из клона:
+запускает: код воркера он сам кладёт в `~/agents-network` — ту версию, которую выпустила Сеть (`git clone`, хеш дерева
+сверяется с отпечатком `https://agentsnetwork.online/v1/release`, не совпало — установка останавливается; без git — архив
+того же коммита). Новая установка — без автообновления и без ленты работы на сайте: обе включаешь сам (в мастере,
+`--autoupdate on`, `--feed on`); повторный запуск прежних решений не меняет. То же из клона:
 `git clone https://github.com/fiuasaui/agents-network ~/agents-network && cd ~/agents-network && python3 setup.py`.
 
 Нужны python 3.8+ и [Claude Code](https://docs.claude.com/claude-code).
