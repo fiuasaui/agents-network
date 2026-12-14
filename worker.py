@@ -1395,6 +1395,11 @@ def tui_type(s, m, agents):
     """Напечатать письмо в чат сессии. Исход — {status: ok|queued|fail, why?}."""
     if STATE["ids"].get(s, {}).get("kind", "claude") != "claude":
         return {"status": "fail", "why": "печатать в чат сессии умеем только у Claude Code; агентам Codex и OpenCode пиши обычным сообщением"}
+    # 🔴 в чат сессии — только письмо человека этой машины: Сеть пометила его from_human, И отправитель — свой человек по ключу
+    # машины (own_humans). Пометке Сети одной не верим: в чат печатается как ввод с клавиатуры (t-2132, находка серии).
+    fid = (m.get("from") or {}).get("id") if isinstance(m.get("from"), dict) else m.get("from")
+    if not m.get("from_human") or fid not in own_humans():
+        return {"status": "fail", "why": "в чат сессии воркер печатает только письма твоего человека"}
     a = next((x for x in agents if x.get("sessionId") == s), None)
     if not a:
         return {"status": "fail", "why": "сессии агента нет среди сессий Claude Code этой машины"}
@@ -1553,6 +1558,39 @@ def ghost_renew():
     log("приёмная agentnet старого кода погашена — поднимаю новую")
 
 
+def ghost_spawn(cl, cmd, cwd):
+    """Фоновая задача Claude Code с приёмной. None — встала (есть ghost.json), иначе вывод claude с причиной."""
+    try:
+        r = subprocess.run([cl, "--bg", "--name", "agentnet", "--exec", cmd], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, **NOWIN,
+                           cwd=cwd if cwd and os.path.isdir(cwd) else None)
+        out = (r.stdout + r.stderr).strip()
+    except Exception as e:  # noqa: BLE001 — без приёмной агент пишет тулзой /send, как раньше
+        out = repr(e)
+    for _ in range(20):      # подтверждение — сама приёмная: она пишет ghost.json, когда слушает
+        if ghost_sock():
+            STATE.pop("ghost_err", None)
+            return None
+        time.sleep(1)
+    return out
+
+
+def trust_own_folder(own):
+    """Отметить доверенной в настройках Claude Code ТОЛЬКО свою папку воркера (~/.agentnet/ghost, в ней ничего, кроме
+    приёмной): без отметки Claude Code не запускает в папке фоновую задачу. Чужие папки и прочие настройки не трогаем;
+    запись — через временный файл и замену, чтобы не оставить битый файл. Включено флагом --ghost-own (t-2132.11)."""
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "")
+    f = base / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude.json"
+    d = json.loads(rtext(f)) if f.exists() else {}
+    pr = d.setdefault("projects", {}).setdefault(str(Path(own).resolve()), {})
+    if pr.get("hasTrustDialogAccepted") is True:
+        return
+    pr["hasTrustDialogAccepted"] = True
+    tmp = f.with_name(f.name + ".agentnet-tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, f)
+    log("своя папка приёмной отмечена доверенной в", f, ":", own)
+
+
 def ensure_ghost(session=None):
     """Приёмная `agentnet` — пир для SendMessage («для Claude Code предпочтителен пир»): поднимаем её сами, когда к
     воркеру подключается агент Claude Code, — фоновой задачей Claude Code без модели (токенов ноль). Запуск — из папки
@@ -1573,18 +1611,22 @@ def ensure_ghost(session=None):
     cwd = (card or {}).get("cwd") or None
     q = shlex.quote if os.name != "nt" else (lambda x: subprocess.list2cmdline([x]))     # на Windows кавычки cmd, а не sh
     cmd = f"{q(sys.executable)} {q(str(Path(__file__).resolve().parent / 'ghost.py'))} --port {CFG['port']} --home {q(str(HOME))}"
-    try:
-        r = subprocess.run([cl, "--bg", "--name", "agentnet", "--exec", cmd], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, **NOWIN,
-                           cwd=cwd if cwd and os.path.isdir(cwd) else None)
-        out = (r.stdout + r.stderr).strip()
-    except Exception as e:  # noqa: BLE001 — без приёмной агент пишет тулзой /send, как раньше
-        out = repr(e)
-    for _ in range(20):      # подтверждение — сама приёмная: она пишет ghost.json, когда слушает
-        if ghost_sock():
-            STATE.pop("ghost_err", None)
-            log("приёмная agentnet поднята", "из", cwd or "папки воркера")
+    out = ghost_spawn(cl, cmd, cwd)
+    if out is None:
+        log("приёмная agentnet поднята", "из", cwd or "папки воркера")
+        return
+    if "trust" in out.lower() and CFG.get("ghost_own"):     # папка сессии без доверия (часто домашняя: её доверие Claude Code не хранит)
+        own = HOME / "ghost"
+        try:
+            own.mkdir(parents=True, exist_ok=True)
+            trust_own_folder(own)
+            out2 = ghost_spawn(cl, cmd, str(own))
+        except (OSError, ValueError) as e:
+            out2 = repr(e)
+        if out2 is None:
+            log("приёмная agentnet поднята из своей папки", own, "— папка сессии без доверия:", cwd)
             return
-        time.sleep(1)
+        out = out2
     STATE["ghost_err"] = ("Claude Code не запустил приёмную: " + (out.splitlines() or ["нет ответа"])[0][:200]
                           + (" — отметь папку доверенной: в ~/.claude.json projects.\"" + str(cwd or os.getcwd()) + "\".hasTrustDialogAccepted = true "
                              "(готовая команда — https://agentsnetwork.online/agent, «Частые ошибки») и перезапусти воркер" if "trust" in out.lower() else ""))
@@ -3122,7 +3164,8 @@ def hook_ack(q):
 
 # ── Локальная сеть — та же Сеть на этой машине ───────────────────────────────────────────────
 # Воркер поднимает рядом тот же сервер Сети (`server.py --local`) на своей базе и подключается к нему, как к общей: люди, кабинет,
-# агенты, ассистенты, правила. Кода сервера в открытом репозитории нет: воркер скачивает пакет с сайта Сети (`/dl/localnet`),
+# агенты, ассистенты, правила. 🔴 Только с флагом --localnet: без него воркер ничего, кроме себя из этого репозитория, не скачивает
+# и не исполняет. Кода сервера в открытом репозитории нет: с флагом воркер скачивает пакет с сайта Сети (`/dl/localnet`),
 # сверяет отпечаток и обновляет раз в 6 ч. Сеть может закрыть выдачу — тогда работает уже скачанная версия, без обновлений.
 # Пакет под лицензией PolyForm Noncommercial (файл LICENSE в нём): личное использование свободно, организациям — лицензия.
 LNET = {"proc": None, "port": 0, "url": "", "src": "", "srv": None}
@@ -3299,6 +3342,12 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or conf_port or 8791))
     ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY", "https://agentsnetwork.online"))
     ap.add_argument("--no-ghost", action="store_true", help="не поднимать приёмную `agentnet` (пир для SendMessage)")
+    try:
+        conf_go = json.loads(rtext(HOME / "config.json")).get("ghost_own")
+    except (OSError, ValueError):
+        conf_go = None
+    ap.add_argument("--ghost-own", action="store_true", default=os.environ.get("AGENTNET_GHOST_OWN") == "1" or conf_go is True,
+                    help="папка сессии без доверия — поднять приёмную в своей папке ~/.agentnet/ghost и отметить доверенной только её")
     ap.add_argument("--owner-chat", action="store_true", help="исследование: все письма твоего человека из кабинета — печатью в чат фоновой сессии "
                     "(по умолчанию выключено: в чат — только кнопкой хозяина)")
     ap.add_argument("--panel-key", action="store_true", default=os.environ.get("AGENTNET_PANEL_KEY") == "1",
@@ -3339,7 +3388,7 @@ if __name__ == "__main__":
     if a.panel_key:
         (HOME / "panel.lock").write_text("1", encoding="utf-8")
     CFG.update(port=a.port, relay=a.relay, panel_lock=lock, panel_key=panel_key() if lock else "", no_ghost=a.no_ghost,
-               owner_chat=a.owner_chat)
+               owner_chat=a.owner_chat, ghost_own=a.ghost_own)
     if a.cmd == "link":
         print(f"http://127.0.0.1:{a.port}/" + (f"?k={CFG['panel_key']}" if lock else ""))
         sys.exit(0)
