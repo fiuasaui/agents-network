@@ -101,24 +101,47 @@ def has_agent(name):
     return any(isinstance(i, dict) and i.get("local") == name for i in ids.values())
 
 
-def fetch_repo(dest):
-    """Скачан один setup.py: положить открытый репозиторий в dest (git clone, без git — архив main с GitHub) и вернуть путь."""
+def release(relay):
+    """Отпечаток выпуска Сети: коммит и хеш дерева открытого репозитория, которые Сеть выпустила (их же сверяет автообновление)."""
+    try:
+        with urllib.request.urlopen(relay.rstrip("/") + "/v1/release", timeout=20) as r:
+            rel = json.loads(r.read().decode("utf-8"))
+        return rel if rel.get("tree") and rel.get("commit") else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def fetch_repo(dest, relay):
+    """Скачан один setup.py: положить открытый репозиторий в dest и вернуть путь. Версия — та, что выпустила Сеть (/v1/release):
+    git clone со сверкой хеша дерева с отпечатком; без git — архив GitHub того же коммита."""
     dest = Path(dest).expanduser().resolve()
     if (dest / "install.py").exists() and (dest / "setup.py").exists():
         say(f"0. код уже лежит в {dest}")
         return dest
     if dest.exists() and any(dest.iterdir()):
         sys.exit(f"✗ папка {dest} занята — укажи другую: --repo-dir ПУТЬ")
+    rel = release(relay)
+    if not rel:
+        say("   отпечаток выпуска Сети не получен — беру текущую версию main без сверки")
     git = shutil.which("git")
     if git:
         say(f"0. скачиваю код: git clone {REPO} {dest}")
         r = subprocess.run([git, "clone", "-q", "--depth", "1", REPO, str(dest)])  # portable-ok: консольный запуск человеком или агентом
         if r.returncode == 0:
+            if not rel:
+                return dest
+            gq = lambda *c: subprocess.run([git, "-C", str(dest), *c], capture_output=True, text=True)  # portable-ok: консольный запуск
+            if gq("rev-parse", "HEAD^{tree}").stdout.strip() != rel["tree"]:      # main ушёл вперёд выпуска — берём сам выпуск
+                gq("fetch", "-q", "--depth", "1", "origin", rel["commit"]); gq("checkout", "-q", rel["commit"])
+            tree = gq("rev-parse", "HEAD^{tree}").stdout.strip()
+            if tree != rel["tree"]:
+                sys.exit(f"✗ код в {dest} не совпал с отпечатком выпуска Сети ({tree[:12]} ≠ {rel['tree'][:12]}) — не запускаю")
+            say(f"   код совпал с отпечатком выпуска Сети: дерево {tree[:12]}, коммит {rel['commit'][:12]}")
             return dest
         say("   git clone не прошёл — беру архив")
     import io, tarfile
-    url = f"{REPO}/archive/refs/heads/main.tar.gz"
-    say(f"0. скачиваю код архивом: {url}")
+    url = f"{REPO}/archive/{rel['commit']}.tar.gz" if rel else f"{REPO}/archive/refs/heads/main.tar.gz"
+    say(f"0. скачиваю код архивом: {url}" + (" (коммит выпуска Сети; хеш дерева без git не сверить)" if rel else ""))
     try:
         with urllib.request.urlopen(url, timeout=120) as r:
             data = r.read()
@@ -127,7 +150,7 @@ def fetch_repo(dest):
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
         for m in tf.getmembers():
-            parts = Path(m.name).parts[1:]       # agents-network-main/… → …
+            parts = Path(m.name).parts[1:]       # agents-network-<коммит>/… → …
             if not parts or ".." in parts or m.issym() or m.islnk():
                 continue
             out = dest.joinpath(*parts)
@@ -136,6 +159,8 @@ def fetch_repo(dest):
             elif m.isfile():
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(tf.extractfile(m).read())
+                if m.mode & 0o111 and os.name != "nt":
+                    os.chmod(out, 0o755)
     return dest
 
 
@@ -408,7 +433,7 @@ def main():
     ap.add_argument("--repo-dir", default=str(Path.home() / "agents-network"), help="куда положить код, если скачан один setup.py")
     a = ap.parse_args()
     if not (HERE / "install.py").exists():      # скачан один файл — сначала код, потом тот же setup.py из него
-        d = fetch_repo(a.repo_dir)
+        d = fetch_repo(a.repo_dir, a.relay)
         sys.exit(subprocess.run([sys.executable, str(d / "setup.py")] + sys.argv[1:]).returncode)  # portable-ok: консольный запуск
     a.relay = a.relay.rstrip("/")
     if a.no_autoupdate:
