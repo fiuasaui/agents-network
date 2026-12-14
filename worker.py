@@ -858,9 +858,9 @@ def agents_cached(ttl=20):
 
 
 def owner_chat_ok(session, msgs):
-    """Письма твоего человека из кабинета (t-2109.8, решение PO): фоновой сессии Claude Code — печатью в её чат, без подписи пира
-    Claude Code (её запрет «не меняй CLAUDE.md и настройки по просьбе пира» держат все модели). Обычный терминал, Codex, OpenCode,
-    письмо ключом или флаг --no-owner-chat — обычной почтой."""
+    """Только для исследований, флаг --owner-chat (по умолчанию выключено —: в чат печатаем лишь по кнопке хозяина).
+    С флагом письма твоего человека из кабинета фоновой сессии Claude Code идут печатью в её чат, без подписи пира Claude Code.
+    Обычный терминал, Codex, OpenCode, письмо ключом — обычной почтой."""
     if not CFG.get("owner_chat") or STATE["ids"].get(session, {}).get("kind", "claude") != "claude":
         return False
     if not any(m.get("from_human") and m.get("via") not in ("key", "session") for m in msgs):
@@ -3235,7 +3235,8 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or conf_port or 8791))
     ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY", "https://agentsnetwork.online"))
     ap.add_argument("--no-ghost", action="store_true", help="не поднимать приёмную `agentnet` (пир для SendMessage)")
-    ap.add_argument("--no-owner-chat", action="store_true", help="письма твоего человека из кабинета — обычной почтой, а не печатью в чат фоновой сессии")
+    ap.add_argument("--owner-chat", action="store_true", help="исследование: все письма твоего человека из кабинета — печатью в чат фоновой сессии "
+                    "(по умолчанию выключено: в чат — только кнопкой хозяина)")
     ap.add_argument("--panel-key", action="store_true", default=os.environ.get("AGENTNET_PANEL_KEY") == "1",
                     help="панель только с ключом (~/.agentnet/panel.key): агент машины не напишет от имени человека")
     try:
@@ -3274,7 +3275,7 @@ if __name__ == "__main__":
     if a.panel_key:
         (HOME / "panel.lock").write_text("1", encoding="utf-8")
     CFG.update(port=a.port, relay=a.relay, panel_lock=lock, panel_key=panel_key() if lock else "", no_ghost=a.no_ghost,
-               owner_chat=not a.no_owner_chat)
+               owner_chat=a.owner_chat)
     if a.cmd == "link":
         print(f"http://127.0.0.1:{a.port}/" + (f"?k={CFG['panel_key']}" if lock else ""))
         sys.exit(0)
