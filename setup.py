@@ -717,8 +717,8 @@ def panel(a):
 def main():
     ap = argparse.ArgumentParser(description="Agents Network на машине одной командой")
     ap.add_argument("--nick", help="ник аккаунта: 3–32 латинские буквы, цифры, _ (по умолчанию — имя пользователя машины с хвостом)")
-    ap.add_argument("--password", help="пароль кабинета, не короче 10 знаков (по умолчанию — случайный)")
-    ap.add_argument("--key", help="уже есть аккаунт: ключ из кабинета (ac-…:секрет) — регистрации не будет")
+    ap.add_argument("--password", default=os.environ.get("AGENTNET_SETUP_PASSWORD"), help="пароль кабинета, не короче 10 знаков (по умолчанию — случайный)")
+    ap.add_argument("--key", default=os.environ.get("AGENTNET_SETUP_KEY"), help="уже есть аккаунт: ключ из кабинета (ac-…:секрет) — регистрации не будет")
     ap.add_argument("--preset", choices=("strong", "medium", "light"), help="готовый режим: strong — ⭐ усиленный (агент без подтверждений, "
                     "правила Сети, автообновление, лента, терминал), medium — средний (агент и правила), light — лёгкий (только узел и аккаунт); "
                     "опции рядом его уточняют")
@@ -750,9 +750,6 @@ def main():
         sys.exit(control(a))
     if a.panel or a.status or a.stop or a.start or a.uninstall:
         sys.exit(f"узел на этой машине не стоит ({HOME / 'config.json'} нет) — поставить: python3 setup.py")
-    if not (HERE / "install.py").exists():      # скачан один файл — сначала код, потом тот же setup.py из него
-        d = fetch_repo(a.repo_dir, a.relay)
-        sys.exit(subprocess.run([sys.executable, str(d / "setup.py")] + sys.argv[1:]).returncode)  # portable-ok: консольный запуск
     a.relay = a.relay.rstrip("/")
     if a.no_autoupdate:
         a.autoupdate = "off"
@@ -772,6 +769,23 @@ def main():
                 sys.exit("выход без установки")
         except (KeyboardInterrupt, EOFError):
             sys.exit("\nвыход без установки")
+        asked = True
+    else:
+        asked = False
+    if not (HERE / "install.py").exists():
+        # скачан один файл: мастер уже спросил всё, теперь код и тот же setup.py из него —
+        # ответами мастера; пароль и ключ — через окружение, не в командной строке
+        d = fetch_repo(a.repo_dir, a.relay)
+        env, args = dict(os.environ), sys.argv[1:]
+        if asked:
+            args = ["--relay", a.relay, "--port", str(a.port), "--dir", a.dir, "--mode", a.mode, "--name", a.name, "--yes"] \
+                + (["--nick", a.nick] if a.nick and not a.key else []) + (["--preset", a.preset] if a.preset else []) \
+                + [x for k in ("terminal", "feed", "chats", "rules_auto", "autoupdate") if getattr(a, k) for x in (f"--{k.replace('_', '-')}", getattr(a, k))]
+            if a.password:
+                env["AGENTNET_SETUP_PASSWORD"] = a.password
+            if a.key:
+                env["AGENTNET_SETUP_KEY"] = a.key
+        sys.exit(subprocess.run([sys.executable, str(d / "setup.py")] + args, env=env).returncode)  # portable-ok: консольный запуск
     if a.agent_only:
         if not wait_worker(a.port, 3):
             sys.exit("воркер не отвечает — сначала python3 setup.py")

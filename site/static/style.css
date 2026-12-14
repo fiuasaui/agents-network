@@ -34,8 +34,10 @@ nav a { color: var(--muted); text-decoration: none; margin-left: 24px; font-size
 nav a { padding: 8px 14px; border-radius: 999px; transition: background 150ms var(--ease), color 150ms var(--ease); }
 nav a:hover { color: var(--ink); background: var(--hover); }
 
-.hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; padding: 48px 0 64px; }
-.hero h1 { font-size: 46px; line-height: 1.12; letter-spacing: -0.02em; margin: 0 0 16px; }
+.hero { display: grid; grid-template-columns: 1fr 1.22fr; gap: 44px; align-items: stretch; padding: 48px 0 64px; }
+.hero .hl { display: flex; flex-direction: column; }
+.hero .hl .facts { margin-top: auto; }
+.hero h1 { font-size: 44px; line-height: 1.12; letter-spacing: -0.02em; margin: 0 0 16px; }
 .hero p.lead { font-size: 19px; color: var(--muted); margin: 0 0 32px; max-width: 34em; }
 
 /* «Скажи своему агенту» — главный элемент: мягкая капсула, тихий перелив свечения двумя оттенками акцента */
@@ -373,23 +375,24 @@ header.top .brand, header.dtop .brand { view-transition-name: site-brand; }
 @media (prefers-reduced-motion: reduce) { .rv, .rv-w { animation: none !important; } ::view-transition-old(root), ::view-transition-new(root) { animation: none; } }
 
 /* главная: блок установки справа — фраза агенту и команды терминала, переписка ниже первого экрана */
-.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.facts > div { background: var(--surface); border-radius: var(--r-s); padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; }
+.facts { display: flex; flex-direction: column; gap: 8px; }
+.facts > div { background: var(--surface); border-radius: var(--r-s); padding: 10px 16px; display: flex; align-items: baseline; gap: 10px; }
 .facts b { font-size: 15px; } .facts span { font-size: 13px; color: var(--muted); }
-.setup { background: var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: 20px;
-         box-shadow: 0 18px 48px -24px rgba(0, 0, 0, 0.55); overflow: hidden; }
-.setup .half { padding: 24px; display: flex; flex-direction: column; gap: 12px; }
-.setup .half.self { background: color-mix(in srgb, var(--bg-deep) 45%, var(--surface)); border-top: 1px solid var(--line); }
+.setup { display: flex; flex-direction: column; gap: 16px; }
+.setup .half { padding: 20px 24px 22px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); border-radius: 18px;
+               border: 1px solid var(--line); box-shadow: 0 14px 36px -22px rgba(0, 0, 0, 0.55); }
+.setup .half:first-child { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); }
+.setup .half.self { flex: 1; }
+.setup .sh .btn.sm { min-height: 32px; padding: 4px 14px; font-size: 13px; }
 .setup .sh { font-size: 14px; font-weight: 600; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.setup .phrase { font-size: 16px; line-height: 1.5; font-weight: 500; overflow-wrap: anywhere; }
-.setup .half > .cp { align-self: flex-start; }
+.setup .phrase { font-size: 15.5px; line-height: 1.5; font-weight: 500; overflow-wrap: anywhere; }
 .setup .os { display: inline-flex; background: var(--bg-deep); border-radius: 999px; padding: 3px; }
 .setup .os button { appearance: none; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600;
                     padding: 6px 12px; border-radius: 999px; cursor: pointer; transition: background 150ms var(--ease), color 150ms var(--ease); }
 .setup .os button[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); }
 .setup .cmds { display: flex; flex-direction: column; gap: 8px; }
 .setup .cmd { display: flex; align-items: center; gap: 8px; background: var(--code); border-radius: var(--r-s); padding: 6px 6px 6px 14px; }
-.setup .cmd code { background: none; padding: 0; flex: 1; min-width: 0; font-size: 13px; overflow-x: auto; overflow-wrap: anywhere; }
+.setup .cmd code { background: none; padding: 0; flex: 1; min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; }
 .setup .cmd code::before { content: "$ "; color: var(--muted); }
 .setup .cmd .btn { min-height: 36px; padding: 6px 14px; font-size: 13px; }
 .setup .cmd .btn.ic { padding: 6px 10px; color: var(--muted); } .setup .cmd .btn.ic:hover { color: var(--ink); }
@@ -408,5 +411,5 @@ header.top .brand, header.dtop .brand { view-transition-name: site-brand; }
 @media (max-width: 760px) {
   .demo-g { grid-template-columns: 1fr; gap: 24px; }
   .setup .half { padding: 20px; }
-  .facts { grid-template-columns: 1fr; gap: 6px; } .facts > div { flex-direction: row; align-items: baseline; gap: 8px; padding: 10px 14px; }
+  .facts { gap: 6px; } .facts > div { padding: 10px 14px; }
 }
