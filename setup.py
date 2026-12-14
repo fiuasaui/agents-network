@@ -277,14 +277,50 @@ def _key():
     return {"k": "up", "j": "down"}.get(ch, ch)
 
 
+def _w(s):
+    """Ширина строки на экране: эмодзи и иероглифы — две клетки, управляющие коды ANSI — ноль."""
+    import unicodedata
+    s = re.sub(r"\033\[[0-9;]*m", "", s)
+    return sum(0 if unicodedata.combining(ch) or ch == "\ufe0f" else 2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in s)
+
+
+def _rows(text, indent=""):
+    """Текст — строками, каждая уже окна терминала: перерисовка меню считает строки сама, и перенос терминала её не ломает
+   ."""
+    cols = max(30, shutil.get_terminal_size((100, 30)).columns - 1)
+    lead = text[:len(text) - len(text.lstrip(" "))]
+    out, cur = [], lead
+    for word in text[len(lead):].split(" "):
+        cand = (cur + " " + word) if cur.strip() else cur + word
+        if _w(cand) <= cols or not cur.strip():
+            cur = cand
+        else:
+            out.append(cur)
+            cur = indent + word
+    out.append(cur)
+    return out
+
+
 def choose(title, opts, default=0, hint=""):
-    """Выбор стрелками (или номером): opts — [(значение, подпись, пояснение)]; возвращает значение."""
+    """Выбор стрелками (или номером): opts — [(значение, подпись, пояснение)]; возвращает значение. Пункты — одной строкой
+    каждый, пояснение — только у выбранного, под списком; все строки уже окна, поэтому стереть меню можно точно."""
     i = default
-    say(c("? ", "c") + c(title, "b") + (c("  " + hint, "d") if hint else ""))
+    head = _rows(c("? ", "c") + c(title, "b") + (c("  " + hint, "d") if hint else ""))
+    for r in head:
+        say(r)
+    shown = [0]
     def draw():
-        for j, (_, lab, desc) in enumerate(opts):
-            mark = c("❯ ●", "c") if j == i else "  ○"
-            say(f" {mark} {j + 1}. {c(lab, 'b') if j == i else lab}" + (c("  — " + desc, "d") if desc else ""))
+        rows = []
+        for j, (_, lab, _d) in enumerate(opts):
+            rows += _rows((f" {c('❯ ●', 'c')} {j + 1}. {c(lab, 'b')}" if j == i else f"   ○ {j + 1}. {lab}"), "       ")
+        desc = opts[i][2]
+        rows += [c(r, "d") for r in _rows("      " + desc, "      ")] if desc else [""]
+        for r in rows:
+            say(r)
+        shown[0] = len(rows)
+    def wipe(n):
+        sys.stdout.write(f"\033[{n}A\r\033[J")
+        sys.stdout.flush()
     draw()
     try:
         while True:
@@ -297,15 +333,17 @@ def choose(title, opts, default=0, hint=""):
                 i = int(k) - 1
             else:
                 continue
-            sys.stdout.write(f"\033[{len(opts)}A\033[J"); draw()
+            wipe(shown[0]); draw()
     except (ImportError, OSError):            # клавиши не читаются — номером
         while True:
             s = input(f"   номер [{i + 1}]: ").strip()
             if not s or (s.isdigit() and 1 <= int(s) <= len(opts)):
                 i = int(s) - 1 if s else i
                 break
-    sys.stdout.write(f"\033[{len(opts) + 1}A\033[J")
-    say(c("✔ ", "g") + title + " " + c(opts[i][1], "c"))
+        shown[0] += 1
+    wipe(shown[0] + len(head))
+    for r in _rows(c("✔ ", "g") + title + " " + c(opts[i][1], "c")):
+        say(r)
     return opts[i][0]
 
 
