@@ -167,7 +167,7 @@ if __name__ == "__main__":
         except (AttributeError, ValueError):
             pass
     ap = argparse.ArgumentParser(description="установка сети агентов")
-    ap.add_argument("--relay", default="https://agentsnetwork.online", help="ретранслятор: публичная сеть по умолчанию; свой — python3 relay.py")
+    ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY") or "https://agentsnetwork.online", help="ретранслятор: публичная сеть по умолчанию (или AGENTNET_RELAY, как у воркера); свой — python3 relay.py")
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or 8791))
     ap.add_argument("--hook", action="store_true", help="поставить ещё и хук SessionStart (необязательный)")
     ap.add_argument("--project", help="ставить хук только в этот проект, а не во все сессии")
