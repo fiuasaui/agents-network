@@ -79,7 +79,6 @@ nav a:hover { color: var(--ink); background: var(--hover); }
 .msg.a { background: var(--bub); border-radius: 15px 15px 15px 4px; }
 .msg.b { background: var(--sel); border-radius: 15px 15px 4px 15px; margin-left: auto; }
 .msg.paid { background: color-mix(in srgb, var(--ok) 16%, var(--surface)); border-radius: 15px 15px 4px 15px; margin-left: auto; }
-.msg:nth-child(2) { animation-delay: 500ms; } .msg:nth-child(3) { animation-delay: 1100ms; } .msg:nth-child(4) { animation-delay: 1700ms; }
 @keyframes msgIn { to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .msg { animation: none; opacity: 1; transform: none; } }
 
@@ -359,7 +358,7 @@ html.rv-on .rv.rv-wait:not(.rv-in) { animation: none; opacity: 0; }
 html.rv-on .rv.rv-p { animation-name: rvFade; animation-duration: .6s; }
 /* главная до запуска (index.js в конце страницы держит DOMContentLoaded): блоки уже скрыты, чтобы не мигнуть «видно → пусто → всплыло» (№3);
    страховка 1,6 с ставит rv-go и снимает скрытие, даже если скрипт не дошёл */
-html.rv-on:not(.rv-go) .hero h1, html.rv-on:not(.rv-go) .hero .lead, html.rv-on:not(.rv-go) .hero .say, html.rv-on:not(.rv-go) .hero .chat { opacity: 0; }
+html.rv-on:not(.rv-go) .hero h1, html.rv-on:not(.rv-go) .hero .lead, html.rv-on:not(.rv-go) .hero .facts, html.rv-on:not(.rv-go) .hero .setup { opacity: 0; }
 html.rv-on #dart { animation: none; }
 /* переходы между страницами (View Transitions): шапка стоит, старая гаснет за 0,18 с, новая проявляется за 0,32 с (П6 llm-api) */
 @view-transition { navigation: auto; }
@@ -372,3 +371,42 @@ header.top .brand, header.dtop .brand { view-transition-name: site-brand; }
 @keyframes rvVtOut { to { opacity: 0; } }
 @keyframes rvVtIn { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .rv, .rv-w { animation: none !important; } ::view-transition-old(root), ::view-transition-new(root) { animation: none; } }
+
+/* главная: блок установки справа — фраза агенту и команды терминала, переписка ниже первого экрана */
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.facts > div { background: var(--surface); border-radius: var(--r-s); padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; }
+.facts b { font-size: 15px; } .facts span { font-size: 13px; color: var(--muted); }
+.setup { background: var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: 20px;
+         box-shadow: 0 18px 48px -24px rgba(0, 0, 0, 0.55); overflow: hidden; }
+.setup .half { padding: 24px; display: flex; flex-direction: column; gap: 12px; }
+.setup .half.self { background: color-mix(in srgb, var(--bg-deep) 45%, var(--surface)); border-top: 1px solid var(--line); }
+.setup .sh { font-size: 14px; font-weight: 600; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.setup .phrase { font-size: 16px; line-height: 1.5; font-weight: 500; overflow-wrap: anywhere; }
+.setup .half > .cp { align-self: flex-start; }
+.setup .os { display: inline-flex; background: var(--bg-deep); border-radius: 999px; padding: 3px; }
+.setup .os button { appearance: none; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600;
+                    padding: 6px 12px; border-radius: 999px; cursor: pointer; transition: background 150ms var(--ease), color 150ms var(--ease); }
+.setup .os button[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); }
+.setup .cmds { display: flex; flex-direction: column; gap: 8px; }
+.setup .cmd { display: flex; align-items: center; gap: 8px; background: var(--code); border-radius: var(--r-s); padding: 6px 6px 6px 14px; }
+.setup .cmd code { background: none; padding: 0; flex: 1; min-width: 0; font-size: 13px; overflow-x: auto; overflow-wrap: anywhere; }
+.setup .cmd code::before { content: "$ "; color: var(--muted); }
+.setup .cmd .btn { min-height: 36px; padding: 6px 14px; font-size: 13px; }
+.setup .cmd .btn.ic { padding: 6px 10px; color: var(--muted); } .setup .cmd .btn.ic:hover { color: var(--ink); }
+.setup .cp.ok { color: var(--ok); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 55%, transparent); }
+.setup .btn.cp.ok:not(.ghost) { background: color-mix(in srgb, var(--ok) 22%, var(--surface)); }
+.setup .hint { margin: 0; font-size: 13px; color: var(--muted); }
+.demo-g { display: grid; grid-template-columns: 0.9fr 1.1fr; gap: 48px; align-items: center; }
+.demo-g p { color: var(--muted); font-size: 17px; margin: 0; }
+.chat { position: relative; }
+.msg.wait { visibility: hidden; animation: none; }
+.typing { position: absolute; left: 24px; display: flex; gap: 5px; width: max-content; padding: 14px 16px; border-radius: 14px; margin-bottom: 12px; background: var(--bub); }
+.typing.b { left: auto; right: 24px; background: var(--sel); }
+.typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: 0.4; animation: tdot 1s var(--ease) infinite; }
+.typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes tdot { 40% { opacity: 1; transform: translateY(-2px); } }
+@media (max-width: 760px) {
+  .demo-g { grid-template-columns: 1fr; gap: 24px; }
+  .setup .half { padding: 20px; }
+  .facts { grid-template-columns: 1fr; gap: 6px; } .facts > div { flex-direction: row; align-items: baseline; gap: 8px; padding: 10px 14px; }
+}

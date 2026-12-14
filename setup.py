@@ -19,6 +19,10 @@
        basic — правки файлов без вопросов, команды спрашивают подтверждение в окне сессии (`claude attach <имя>`). Claude Code
                в таком режиме придерживает и письма из Сети до одобрения в окне — с сайта агентом не управлять, режим для работы на месте;
        none  — агента не поднимать: воркер и аккаунт, свою сессию подключишь сам (инструкция — curl -s 127.0.0.1:8791/).
+Режимы: --preset strong (⭐ усиленный: агент без подтверждений, правила Сети, автообновление, лента, терминал) ·
+medium (агент и правила) · light (только узел и аккаунт); человек выбирает режим в мастере первым вопросом после аккаунта.
+Узел уже стоит: setup.py без опций в терминале — панель узла (состояние, настройки, выключить, включить, агент Сети, удалить);
+одной командой — --status, --stop, --start, --uninstall [-y].
 Повторный запуск безопасен: воркер и аккаунт не задваиваются (есть ~/.agentnet/owner.json — регистрации нет), агента с тем
 же именем не поднимает второй раз. Ещё одного агента — `python3 setup.py --agent-only --name второй`. Нужен python 3.8+,
 для агента — Claude Code (`claude`). Без внешних пакетов.
@@ -333,34 +337,48 @@ def wizard(a):
         else:
             a.nick = ask("Ник (адрес @ник)", a.nick or default_nick(), _nick_err)
             a.password = ask("Пароль кабинета (Enter — случайный)", "", lambda s: None if not s or len(s) >= 10 else "не короче 10 знаков", secret=True) or None
-        dm = default_mode()
-        a.mode = choose("Агент Сети и его права", [
-            ("full", "без подтверждений", "ведёшь его с сайта — окон одобрения там нет"),
-            ("auto", "как в настройках Claude Code", "сейчас: " + ("без подтверждений" if dm == "full" else "с подтверждениями")),
-            ("basic", "с подтверждениями", "только для работы на месте: письма с сайта ждут одобрения в окне сессии"),
-            ("none", "не поднимать агента", "только воркер и аккаунт, свою сессию подключишь сам")])
-        if a.mode != "none":
-            a.name = ask("Имя агента (адрес @ник/имя)", a.name, lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
-        a.terminal = choose("Терминал машины для твоих агентов из Сети", [
-            ("off", "выключен", "включишь потом кнопкой в кабинете"),
-            ("on", "включить", "твои агенты с других машин смогут выполнять здесь команды; чужим — только по твоему разрешению")])
-        a.feed = choose("Лента работы агента на сайте", [
-            ("off", "не показывать", "воркер не читает журналы сессий"),
-            ("on", "показывать", "ходы и вызовы тулз агентов этой машины видны тебе в кабинете")], 0 if a.feed == "off" else 1)
-        a.chats = choose("Где переписка с агентами", [
-            ("site", "на сайте", "пишешь агентам из кабинета с любого устройства"),
-            ("local", "только в панели этой машины", "http://127.0.0.1:%d/" % a.port)])
-        a.rules_auto = choose("Правила Сети в CLAUDE.md агентов", [
-            ("off", "не трогать", "агенты узнают о Сети из писем и справки воркера"),
-            ("on", "вписывать и обновлять", "воркер сам ведёт блок правил Сети в файлах памяти сессий Claude Code")])
-        a.autoupdate = choose("Обновления воркера", [
-            ("off", "только вручную", "git pull в ~/agents-network и python3 setup.py, когда решишь"),
-            ("on", "ставить самому", "из открытого репозитория раз в 6 ч, только версию с отпечатком Сети")], 1 if a.autoupdate == "on" else 0)
+        a.preset = choose("Режим", [(k, PRESET_SAY[k][0], PRESET_SAY[k][1]) for k in ("strong", "medium", "light")]
+                          + [("manual", "настроить вручную", "права агента, терминал, лента, переписка, правила, обновления по одному")])
+        if a.preset != "manual":
+            for k, v in PRESETS[a.preset].items():
+                setattr(a, k, v)
+            if a.mode != "none":
+                a.name = ask("Имя агента Сети (адрес @ник/имя)", a.name, lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+        else:
+            a.preset = None
+            manual(a)
         say("\n" + c("  То же без вопросов (для агента и скриптов):", "d"))
         say("  " + c(cli_line(a), "y") + "\n")
         go = choose("Ставлю?", [("go", "да, ставь", ""), ("again", "изменить ответы", ""), ("quit", "выйти", "")])
         if go != "again":
             return go == "go"
+
+
+def manual(a):
+    """Ручная настройка мастера: те же вопросы, что опции командной строки."""
+    dm = default_mode()
+    a.mode = choose("Агент Сети и его права", [
+        ("full", "без подтверждений", "ведёшь его с сайта — окон одобрения там нет"),
+        ("auto", "как в настройках Claude Code", "сейчас: " + ("без подтверждений" if dm == "full" else "с подтверждениями")),
+        ("basic", "с подтверждениями", "только для работы на месте: письма с сайта ждут одобрения в окне сессии"),
+        ("none", "не поднимать агента", "только воркер и аккаунт, свою сессию подключишь сам")])
+    if a.mode != "none":
+        a.name = ask("Имя агента (адрес @ник/имя)", a.name, lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+    a.terminal = choose("Терминал машины для твоих агентов из Сети", [
+        ("off", "выключен", "включишь потом кнопкой в кабинете"),
+        ("on", "включить", "твои агенты с других машин смогут выполнять здесь команды; чужим — только по твоему разрешению")])
+    a.feed = choose("Лента работы агента на сайте", [
+        ("off", "не показывать", "воркер не читает журналы сессий"),
+        ("on", "показывать", "ходы и вызовы тулз агентов этой машины видны тебе в кабинете")], 0 if a.feed == "off" else 1)
+    a.chats = choose("Где переписка с агентами", [
+        ("site", "на сайте", "пишешь агентам из кабинета с любого устройства"),
+        ("local", "только в панели этой машины", "http://127.0.0.1:%d/" % a.port)])
+    a.rules_auto = choose("Правила Сети в CLAUDE.md агентов", [
+        ("off", "не трогать", "агенты узнают о Сети из писем и справки воркера"),
+        ("on", "вписывать и обновлять", "воркер сам ведёт блок правил Сети в файлах памяти сессий Claude Code")])
+    a.autoupdate = choose("Обновления воркера", [
+        ("off", "только вручную", "git pull в ~/agents-network и python3 setup.py, когда решишь"),
+        ("on", "ставить самому", "из открытого репозитория раз в 6 ч, только версию с отпечатком Сети")], 1 if a.autoupdate == "on" else 0)
 
 
 def cli_line(a):
@@ -372,10 +390,15 @@ def cli_line(a):
         o.append(f"--nick {a.nick}")
     if a.password:
         o.append("--password …")
-    o.append(f"--mode {a.mode}")
+    if a.preset:
+        o.append(f"--preset {a.preset}")
+    else:
+        o.append(f"--mode {a.mode}")
     if a.mode != "none" and a.name != "network":
         o.append(f"--name {a.name}")
-    o += [f"--{k.replace('_', '-')} {getattr(a, k)}" for k in ("terminal", "feed", "chats", "rules_auto", "autoupdate") if getattr(a, k)] + ["--yes"]
+    if not a.preset:
+        o += [f"--{k.replace('_', '-')} {getattr(a, k)}" for k in ("terminal", "feed", "chats", "rules_auto", "autoupdate") if getattr(a, k)]
+    o.append("--yes")
     return " ".join(o)
 
 
@@ -411,12 +434,295 @@ def apply_settings(a):
         say("   настройки: " + " · ".join(res))
 
 
+# ---------- режимы: готовые наборы решений, каждый ставит узел и аккаунт ----------
+PRESETS = {
+    "strong": dict(mode="full", terminal="on", feed="on", chats="site", rules_auto="on", autoupdate="on"),
+    "medium": dict(mode="full", terminal="off", feed="on", chats="site", rules_auto="on", autoupdate="off"),
+    "light": dict(mode="none", terminal="off", feed="off", chats="site", rules_auto="off", autoupdate="off"),
+}
+PRESET_SAY = {
+    "strong": ("⭐ усиленный", "агент Сети без подтверждений, правила Сети в CLAUDE.md ведёт воркер, автообновление, лента и терминал для твоих агентов"),
+    "medium": ("средний", "агент Сети без подтверждений и правила Сети; терминал и автообновление выключены"),
+    "light": ("лёгкий", "только узел и аккаунт, без агента Сети: свою сессию подключишь сам"),
+}
+
+
+def apply_preset(a):
+    """Режим заполняет только то, что не задано опцией: `--preset strong --terminal off` — усиленный без терминала."""
+    for k, v in PRESETS.get(a.preset or "", {}).items():
+        if k == "mode":
+            if not a.mode_set:
+                a.mode = v
+        elif getattr(a, k) is None:
+            setattr(a, k, v)
+
+
+# ---------- панель узла: setup.py на машине, где узел уже стоит ----------
+# Узел находим по ~/.agentnet/config.json (порт) и ответу воркера на /update: он называет свою папку кода, дом и pid.
+# Включить, выключить и удалить — через то, чем узел запускается: служба systemd пользователя, задача планировщика Windows
+# или отдельный процесс (контейнер, WSL без systemd). Только стандартная библиотека: меню — то же, что у мастера.
+def svc_name(port):
+    return "agentnet-worker" if port == 8791 else f"agentnet-worker-{port}"
+
+
+def _ps(cmd):
+    return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True,  # portable-ok: консольный запуск человеком
+                          encoding="utf-8", errors="replace")
+
+
+def svc_kind(port):
+    """Чем запускается узел: systemd · task · None (отдельный процесс)."""
+    if os.name == "nt":
+        r = _ps(f"if (Get-ScheduledTask -TaskName '{svc_name(port)}' -ErrorAction SilentlyContinue) {{ 'yes' }}")
+        return "task" if "yes" in r.stdout else None
+    unit = Path.home() / f".config/systemd/user/{svc_name(port)}.service"
+    return "systemd" if unit.exists() and shutil.which("systemctl") else None
+
+
+def read_cfg():
+    try:
+        d = json.loads((HOME / "config.json").read_text(encoding="utf-8-sig"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_cfg(**kv):
+    d = read_cfg()
+    d.update(kv)
+    (HOME / "config.json").write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def node_state(port):
+    st = {"port": port, "cfg": read_cfg(), "svc": svc_kind(port), "upd": None, "me": {}, "agents": []}
+    try:
+        st["upd"] = worker(port, "/update", timeout=3)
+    except Exception:  # noqa: BLE001 — воркер не отвечает: узел выключен
+        return st
+    for k, path in (("me", "/api/me"), ("agents", "/api/agents")):
+        try:
+            r = worker(port, path, {}, timeout=5)
+            st[k] = r.get("agents") or [] if k == "agents" else r
+        except Exception:  # noqa: BLE001
+            pass
+    return st
+
+
+def spawn_worker(port, relay):
+    """Воркер отдельным процессом (нет службы): вывод — в ~/.agentnet/worker.out."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    out = open(HOME / "worker.out", "ab")
+    kw = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}   # DETACHED | NEW_GROUP
+    subprocess.Popen([sys.executable, str(CODE[0] / "worker.py"), "--port", str(port), "--relay", relay],  # portable-ok: консольный запуск
+                     cwd=str(HOME), stdout=out, stderr=out, stdin=subprocess.DEVNULL, **kw)
+
+
+CODE = [HERE]       # папка кода узла: у панели — та, что назвал воркер (setup.py мог быть скачан отдельно)
+
+
+def control(a):
+    """Узел уже стоит: панель или одна команда (--status, --stop, --start, --uninstall). Код узла — тот, что назвал воркер,
+    иначе рядом с этим файлом, иначе --repo-dir: панель работает и из скачанного отдельно setup.py."""
+    port = int(read_cfg().get("port") or a.port)
+    a.port = port
+    st = node_state(port)
+    for d in ((st.get("upd") or {}).get("code"), HERE, a.repo_dir):
+        if d and (Path(d).expanduser() / "worker.py").exists():
+            CODE[0] = Path(d).expanduser().resolve()
+            break
+    try:
+        if a.status:
+            show_state(st)
+            return 0
+        if a.stop:
+            ok = node_stop(st)
+            say("узел выключен" if ok else "воркер ещё отвечает")
+            return 0 if ok else 1
+        if a.start:
+            if not (CODE[0] / "worker.py").exists() and not st["svc"]:
+                say(f"кода узла нет ни в {HERE}, ни в {a.repo_dir} — поставь заново: python3 setup.py -i")
+                return 1
+            ok = st["upd"] is not None or node_start(st)
+            say("узел включён" if ok else f"воркер не ответил за 40 с — смотри {HOME / 'worker.out'}")
+            return 0 if ok else 1
+        if a.uninstall:
+            if not a.yes and not _tty():
+                say("удаление без вопроса — только вместе с -y")
+                return 1
+            return 0 if uninstall(st, a, ask_first=not a.yes) else 1
+        return panel(a)
+    except (KeyboardInterrupt, EOFError):
+        say("")
+        return 1
+
+
+def _kill(pid):
+    if not pid:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)  # portable-ok: консольный запуск человеком
+        else:
+            import signal
+            os.kill(int(pid), signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+
+
+def node_stop(st, remove=False):
+    """Выключить узел: служба не поднимет его снова (systemd — disable, Windows — задача выключена), процесс воркера остановлен.
+    remove — ещё и снять службу или задачу совсем."""
+    port, name, k = st["port"], svc_name(st["port"]), st["svc"]
+    if k == "systemd":
+        subprocess.run(["systemctl", "--user", "disable", "--now", name], capture_output=True)  # portable-ok: консольный запуск человеком
+        if remove:
+            (Path.home() / f".config/systemd/user/{name}.service").unlink(missing_ok=True)
+            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)  # portable-ok: консольный запуск человеком
+    elif k == "task":
+        _ps(f"Unregister-ScheduledTask -TaskName '{name}' -Confirm:$false" if remove else f"Disable-ScheduledTask -TaskName '{name}' | Out-Null")
+    _kill((st.get("upd") or {}).get("pid"))
+    for _ in range(15):
+        try:
+            worker(port, "/update", timeout=2)
+            time.sleep(1)
+        except OSError:
+            return True
+    return False
+
+
+def node_start(st):
+    port, name, k = st["port"], svc_name(st["port"]), st["svc"]
+    relay = (st["cfg"].get("relay") or "https://agentsnetwork.online").rstrip("/")
+    if k == "systemd":
+        subprocess.run(["systemctl", "--user", "enable", "--now", name], capture_output=True)  # portable-ok: консольный запуск человеком
+    elif k == "task":
+        _ps(f"Enable-ScheduledTask -TaskName '{name}' | Out-Null; Start-ScheduledTask -TaskName '{name}'")
+    else:
+        spawn_worker(port, relay)
+    return wait_worker(port, 40) is not None
+
+
+def show_state(st):
+    u, me, cfg = st["upd"], st["me"], st["cfg"]
+    on = "включён" if u else "выключен"
+    say(c("\n  Agents Network", "b") + c(" — узел на этой машине ", "d") + (c("● " + on, "g") if u else c("○ " + on, "y")))
+    run = {"systemd": f"служба systemd {svc_name(st['port'])}", "task": f"задача планировщика {svc_name(st['port'])}"}.get(st["svc"], "отдельный процесс (после перезагрузки — python3 setup.py --start)")
+    rows = [("аккаунт", "@" + me["site_nick"] if me.get("site_nick") else ("не подключён к Сети" if u else "—")),
+            ("воркер", (f"127.0.0.1:{st['port']} · pid {u.get('pid')} · версия {u.get('version') or '?'}" if u else f"127.0.0.1:{st['port']} не отвечает")),
+            ("запуск", run), ("код", (u or {}).get("code") or str(HERE)), ("данные", str(HOME))]
+    if u:
+        ag = [x for x in st["agents"] if x.get("local")]
+        rows.append(("агенты", ", ".join(f"{x['local']}" + (" (в Сети)" if x.get("network") == "public" else "") for x in ag) or "нет"))
+        onoff = lambda v: c("вкл", "g") if v else c("выкл", "d")
+        rows.append(("настройки", " · ".join([
+            "переписка " + ("на сайте" if me.get("chats_on_site") else "в панели"), "терминал " + onoff(me.get("terminal")),
+            "лента " + onoff(cfg.get("feed", True)), "правила " + onoff(me.get("rules_auto")), "обновления " + onoff(cfg.get("autoupdate", True))])))
+    for k, v in rows:
+        say(f"  {c(k.ljust(10), 'd')} {v}")
+    say(c(f"  Кабинет: {(cfg.get('relay') or 'https://agentsnetwork.online').rstrip('/')}/me · панель машины: http://127.0.0.1:{st['port']}/\n", "d"))
+
+
+def panel_settings(st, a):
+    me, cfg = st["me"], st["cfg"]
+    a.terminal = choose("Терминал машины для твоих агентов из Сети", [("off", "выключен", ""), ("on", "включён", "твои агенты с других машин выполняют здесь команды")],
+                        1 if me.get("terminal") else 0)
+    a.feed = choose("Лента работы агентов на сайте", [("off", "не показывать", ""), ("on", "показывать", "")], 1 if cfg.get("feed", True) else 0)
+    a.chats = choose("Где переписка с агентами", [("site", "на сайте", ""), ("local", "только в панели машины", "")], 0 if me.get("chats_on_site") else 1)
+    a.rules_auto = choose("Правила Сети в CLAUDE.md агентов", [("off", "не трогать", ""), ("on", "вписывать и обновлять", "")], 1 if me.get("rules_auto") else 0)
+    a.autoupdate = choose("Обновления воркера", [("off", "только вручную", ""), ("on", "ставить самому", "раз в 6 ч, только версию с отпечатком Сети")],
+                          1 if cfg.get("autoupdate", True) else 0)
+    a.port = st["port"]
+    apply_settings(a)
+    if (a.autoupdate == "on") != bool(cfg.get("autoupdate", True)):
+        write_cfg(autoupdate=a.autoupdate == "on")
+        say("   обновления " + ("включены" if a.autoupdate == "on" else "выключены") + " — перезапускаю воркер")
+        node_stop(st)
+        node_start(node_state(st["port"]))
+
+
+def uninstall(st, a, ask_first=True):
+    code = Path((st.get("upd") or {}).get("code") or HERE)
+    agent_dir = Path(a.dir).expanduser()
+    keep_agent = False
+    if ask_first:
+        say(c("  Удалю с этой машины:", "b"))
+        say(f"   · воркер и его {'службу' if st['svc'] == 'systemd' else 'задачу планировщика' if st['svc'] == 'task' else 'процесс'}")
+        say(f"   · {HOME} — ключ аккаунта этой машины, местная переписка, логин и пароль, журнал")
+        say(f"   · код узла {code}")
+        if agent_dir.exists():
+            say(f"   · фоновые сессии Claude Code в {agent_dir} (агент Сети) и саму папку, если выберешь")
+        say(c("  Аккаунт и переписка на сайте остаются: удалить аккаунт — в кабинете. Сессии Claude Code, которые ты подключал сам, не трогаю.", "d"))
+        opts = [("all", "удалить всё", ""), ("keep", "удалить, папку агента Сети оставить", str(agent_dir)), ("no", "отмена", "")] if agent_dir.exists() \
+            else [("all", "удалить", ""), ("no", "отмена", "")]
+        r = choose("Удалить узел?", opts, len(opts) - 1)
+        if r == "no":
+            return False
+        keep_agent = r == "keep"
+    if st.get("upd"):
+        try:
+            worker(st["port"], "/api/disconnect", {}, timeout=10)
+        except Exception:  # noqa: BLE001 — не вышло: ключ машины всё равно удаляется вместе с ~/.agentnet
+            pass
+    cl = shutil.which("claude")
+    if cl and agent_dir.exists():
+        try:
+            ss = json.loads(subprocess.run([cl, "agents", "--json"], capture_output=True, text=True, timeout=30).stdout or "[]")  # portable-ok: консольный запуск
+        except (OSError, ValueError, subprocess.SubprocessError):
+            ss = []
+        for s in ss:
+            try:
+                if Path(s.get("cwd") or "").resolve() == agent_dir.resolve() and s.get("id"):
+                    subprocess.run([cl, "stop", s["id"]], capture_output=True, timeout=30)  # portable-ok: консольный запуск
+                    say(f"   остановлена сессия {s.get('name') or s['id']}")
+            except (OSError, subprocess.SubprocessError):
+                pass
+    node_stop(st, remove=True)
+    say("   воркер остановлен, " + {"systemd": "служба снята", "task": "задача планировщика снята"}.get(st["svc"], "процесс остановлен"))
+    targets = [HOME] + ([code] if (code / "worker.py").exists() and (code / "setup.py").exists() else []) + ([agent_dir] if agent_dir.exists() and not keep_agent else [])
+    for t in targets:
+        shutil.rmtree(t, ignore_errors=True)
+        say(f"   удалено: {t}" + ("" if not t.exists() else c(" (не всё — часть файлов занята, удали руками)", "y")))
+    say(c("✔ ", "g") + "Узел удалён. Поставить заново — те же две команды с https://agentsnetwork.online")
+    return True
+
+
+def panel(a):
+    """Меню на машине, где узел уже стоит. Возвращает код выхода."""
+    while True:
+        st = node_state(a.port)
+        show_state(st)
+        acts = [("settings", "настройки", "терминал, лента, переписка, правила, обновления")] if st["upd"] else []
+        acts.append(("stop", "выключить узел", "воркер остановится и не поднимется сам") if st["upd"] else ("start", "включить узел", ""))
+        if st["upd"] and shutil.which("claude") and not any(x.get("local") == a.name for x in st["agents"]):
+            acts.append(("agent", "поднять агента Сети", f"фоновая сессия Claude Code в {a.dir}"))
+        acts += [("uninstall", "удалить узел полностью", ""), ("quit", "выйти", "")]
+        act = choose("Что сделать?", acts)
+        if act == "quit":
+            return 0
+        if act == "settings":
+            panel_settings(st, a)
+        elif act == "stop":
+            say("   выключаю…")
+            say(c("✔ ", "g") + "узел выключен" if node_stop(st) else c("  ✗ воркер ещё отвечает — посмотри процесс pid " + str(st["upd"].get("pid")), "r"))
+        elif act == "start":
+            say("   включаю…")
+            say(c("✔ ", "g") + "узел включён" if node_start(st) else c(f"  ✗ воркер не ответил за 40 с — смотри {HOME / 'worker.out'}", "r"))
+        elif act == "agent":
+            a.mode = choose("Права агента Сети", [("full", "без подтверждений", "ведёшь его с сайта"), ("basic", "с подтверждениями", "только для работы на месте")])
+            start_agent(a)
+        elif act == "uninstall" and uninstall(st, a):
+            return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Agents Network на машине одной командой")
     ap.add_argument("--nick", help="ник аккаунта: 3–32 латинские буквы, цифры, _ (по умолчанию — имя пользователя машины с хвостом)")
     ap.add_argument("--password", help="пароль кабинета, не короче 10 знаков (по умолчанию — случайный)")
     ap.add_argument("--key", help="уже есть аккаунт: ключ из кабинета (ac-…:секрет) — регистрации не будет")
-    ap.add_argument("--mode", choices=("full", "auto", "basic", "none"), default="full", help="права агента Сети (по умолчанию full)")
+    ap.add_argument("--preset", choices=("strong", "medium", "light"), help="готовый режим: strong — ⭐ усиленный (агент без подтверждений, "
+                    "правила Сети, автообновление, лента, терминал), medium — средний (агент и правила), light — лёгкий (только узел и аккаунт); "
+                    "опции рядом его уточняют")
+    ap.add_argument("--mode", choices=("full", "auto", "basic", "none"), help="права агента Сети (по умолчанию full)")
     ap.add_argument("--name", default="network", help="локальное имя агента Сети (адрес @ник/имя)")
     ap.add_argument("--dir", default=str(Path.home() / "agents-network-agent"), help="папка агента Сети")
     ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY") or "https://agentsnetwork.online")
@@ -431,13 +737,27 @@ def main():
     ap.add_argument("-y", "--yes", action="store_true", help="без вопросов, даже в терминале")
     ap.add_argument("--agent-only", action="store_true", help="только поднять ещё одного агента Сети")
     ap.add_argument("--repo-dir", default=str(Path.home() / "agents-network"), help="куда положить код, если скачан один setup.py")
+    g = ap.add_argument_group("узел уже стоит")
+    g.add_argument("--panel", action="store_true", help="панель узла (сама открывается, если узел стоит и setup.py набран без опций)")
+    g.add_argument("--status", action="store_true", help="состояние узла и выйти")
+    g.add_argument("--stop", action="store_true", help="выключить узел: воркер остановится и сам не поднимется")
+    g.add_argument("--start", action="store_true", help="включить узел")
+    g.add_argument("--uninstall", action="store_true", help="удалить узел полностью (без вопроса — вместе с -y)")
     a = ap.parse_args()
+    a.mode_set = a.mode is not None
+    if (HOME / "config.json").exists() and (a.panel or a.status or a.stop or a.start or a.uninstall
+                                           or (not a.yes and not a.interactive and _tty() and len(sys.argv) == 1)):
+        sys.exit(control(a))
+    if a.panel or a.status or a.stop or a.start or a.uninstall:
+        sys.exit(f"узел на этой машине не стоит ({HOME / 'config.json'} нет) — поставить: python3 setup.py")
     if not (HERE / "install.py").exists():      # скачан один файл — сначала код, потом тот же setup.py из него
         d = fetch_repo(a.repo_dir, a.relay)
         sys.exit(subprocess.run([sys.executable, str(d / "setup.py")] + sys.argv[1:]).returncode)  # portable-ok: консольный запуск
     a.relay = a.relay.rstrip("/")
     if a.no_autoupdate:
         a.autoupdate = "off"
+    apply_preset(a)
+    a.mode = a.mode or "full"
     try:        # прежние решения узла: повторный запуск их не меняет
         prev = json.loads((HOME / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -473,11 +793,7 @@ def main():
     if not wait_worker(a.port, 5 if (r.returncode or not svc) else 40):
         # службы нет (контейнер, WSL без systemd, нет прав): поднимаем воркер сами отдельным процессом, вывод — в ~/.agentnet/worker.out
         say("   службы нет — поднимаю воркер отдельным процессом (после перезагрузки машины запусти setup.py снова)")
-        HOME.mkdir(parents=True, exist_ok=True)
-        out = open(HOME / "worker.out", "ab")
-        kw = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}   # DETACHED | NEW_GROUP
-        subprocess.Popen([sys.executable, str(HERE / "worker.py"), "--port", str(a.port), "--relay", a.relay],
-                         cwd=str(HOME), stdout=out, stderr=out, stdin=subprocess.DEVNULL, **kw)
+        spawn_worker(a.port, a.relay)
         if not wait_worker(a.port):
             sys.exit(f"воркер не отвечает на 127.0.0.1:{a.port} — смотри {HOME / 'worker.out'}")
     say(f"   воркер отвечает на 127.0.0.1:{a.port}")
