@@ -205,6 +205,182 @@ def start_agent(a):
     return True
 
 
+# ---------- мастер для человека: тот же setup.py, вопросы вместо флагов ----------
+# Запускается сам, когда setup.py набрал человек в терминале без опций; агент и скрипты (нет терминала или есть опции) идут
+# без вопросов. Каждый вопрос мастера — опция командной строки; в конце мастер печатает ту же установку одной командой.
+def _tty():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+if os.name == "nt":
+    os.system("")      # включить цвета ANSI в консоли Windows  # portable-ok: пустая команда, окна не открывает
+_COL = _tty() and not os.environ.get("NO_COLOR")
+
+
+def c(s, k):
+    return f"\033[{ {'b': 1, 'd': 2, 'g': 32, 'c': 36, 'y': 33, 'r': 31}[k]}m{s}\033[0m" if _COL else s
+
+
+def _key():
+    """Одна клавиша: up · down · enter · цифра · другое. None — клавиши не читаются (тогда меню номерами)."""
+    if os.name == "nt":
+        import msvcrt
+        ch = msvcrt.getwch()
+        if ch in ("\x00", "\xe0"):
+            return {"H": "up", "P": "down"}.get(msvcrt.getwch(), "")
+    else:
+        import termios, tty
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+        try:
+            tty.setraw(fd)
+            ch = os.read(fd, 1).decode(errors="ignore")
+            if ch == "\x1b":
+                ch += os.read(fd, 2).decode(errors="ignore")
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        if ch.startswith("\x1b"):
+            return {"\x1b[A": "up", "\x1b[B": "down"}.get(ch, "")
+    if ch == "\x03":
+        raise KeyboardInterrupt
+    if ch in ("\r", "\n"):
+        return "enter"
+    return {"k": "up", "j": "down"}.get(ch, ch)
+
+
+def choose(title, opts, default=0, hint=""):
+    """Выбор стрелками (или номером): opts — [(значение, подпись, пояснение)]; возвращает значение."""
+    i = default
+    say(c("? ", "c") + c(title, "b") + (c("  " + hint, "d") if hint else ""))
+    def draw():
+        for j, (_, lab, desc) in enumerate(opts):
+            mark = c("❯ ●", "c") if j == i else "  ○"
+            say(f" {mark} {j + 1}. {c(lab, 'b') if j == i else lab}" + (c("  — " + desc, "d") if desc else ""))
+    draw()
+    try:
+        while True:
+            k = _key()
+            if k == "enter":
+                break
+            if k in ("up", "down"):
+                i = (i + (1 if k == "down" else -1)) % len(opts)
+            elif k.isdigit() and 1 <= int(k) <= len(opts):
+                i = int(k) - 1
+            else:
+                continue
+            sys.stdout.write(f"\033[{len(opts)}A\033[J"); draw()
+    except (ImportError, OSError):            # клавиши не читаются — номером
+        while True:
+            s = input(f"   номер [{i + 1}]: ").strip()
+            if not s or (s.isdigit() and 1 <= int(s) <= len(opts)):
+                i = int(s) - 1 if s else i
+                break
+    sys.stdout.write(f"\033[{len(opts) + 1}A\033[J")
+    say(c("✔ ", "g") + title + " " + c(opts[i][1], "c"))
+    return opts[i][0]
+
+
+def ask(title, default="", check=None, secret=False):
+    while True:
+        s = (getpass.getpass if secret else input)(c("? ", "c") + c(title, "b") + (c(f" [{default}]", "d") if default else "") + ": ").strip()
+        s = s or default
+        err = check(s) if check else None
+        if not err:
+            return s
+        say(c("  ✗ " + err, "r"))
+
+
+def _nick_err(s):
+    return None if re.fullmatch(r"[A-Za-z0-9_]{3,32}", s) else "3–32 латинские буквы, цифры, _"
+
+
+def wizard(a):
+    """Вопросы человеку; ответы кладёт в те же поля, что и опции. Возвращает False — человек вышел."""
+    say(c("\n  Agents Network", "b") + c(" — узел на этой машине", "d"))
+    say(c("  Воркер, аккаунт на сайте, подключение к Сети и агент Сети, которому пишешь с сайта.", "d"))
+    say(c("  Стрелки ↑↓ и Enter (или номер). Выйти — Ctrl+C. Код: https://github.com/fiuasaui/agents-network\n", "d"))
+    while True:
+        if (HOME / "owner.json").exists():
+            say(c("✔ ", "g") + "Аккаунт " + c("машина уже под аккаунтом — регистрации не будет", "c"))
+        elif choose("Аккаунт на agentsnetwork.online", [("new", "завести новый", "логин и пароль покажу в конце"),
+                                                         ("key", "у меня есть", "нужен ключ из кабинета: Ключ аккаунта")]) == "key":
+            a.key = ask("Ключ аккаунта (ac-…:секрет)", check=lambda s: None if s.startswith("ac-") and ":" in s else "строка вида ac-…:секрет", secret=True)
+        else:
+            a.nick = ask("Ник (адрес @ник)", a.nick or default_nick(), _nick_err)
+            a.password = ask("Пароль кабинета (Enter — случайный)", "", lambda s: None if not s or len(s) >= 10 else "не короче 10 знаков", secret=True) or None
+        dm = default_mode()
+        a.mode = choose("Агент Сети и его права", [
+            ("full", "без подтверждений", "ведёшь его с сайта — окон одобрения там нет"),
+            ("auto", "как в настройках Claude Code", "сейчас: " + ("без подтверждений" if dm == "full" else "с подтверждениями")),
+            ("basic", "с подтверждениями", "только для работы на месте: письма с сайта ждут одобрения в окне сессии"),
+            ("none", "не поднимать агента", "только воркер и аккаунт, свою сессию подключишь сам")])
+        if a.mode != "none":
+            a.name = ask("Имя агента (адрес @ник/имя)", a.name, lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+        a.terminal = choose("Терминал машины для твоих агентов из Сети", [
+            ("off", "выключен", "включишь потом кнопкой в кабинете"),
+            ("on", "включить", "твои агенты с других машин смогут выполнять здесь команды; чужим — только по твоему разрешению")])
+        a.feed = choose("Лента работы агента на сайте", [
+            ("on", "показывать", "ходы и вызовы тулз агентов этой машины видны тебе в кабинете"),
+            ("off", "не показывать", "воркер не читает журналы сессий")])
+        a.chats = choose("Где переписка с агентами", [
+            ("site", "на сайте", "пишешь агентам из кабинета с любого устройства"),
+            ("local", "только в панели этой машины", "http://127.0.0.1:%d/" % a.port)])
+        a.rules_auto = choose("Правила Сети в CLAUDE.md агентов", [
+            ("off", "не трогать", "агенты узнают о Сети из писем и справки воркера"),
+            ("on", "вписывать и обновлять", "воркер сам ведёт блок правил Сети в файлах памяти сессий Claude Code")])
+        a.autoupdate = choose("Обновления воркера", [
+            ("on", "ставить самому", "из открытого репозитория, раз в сутки"),
+            ("off", "только вручную", "python3 install.py, когда решишь")])
+        say("\n" + c("  То же без вопросов (для агента и скриптов):", "d"))
+        say("  " + c(cli_line(a), "y") + "\n")
+        go = choose("Ставлю?", [("go", "да, ставь", ""), ("again", "изменить ответы", ""), ("quit", "выйти", "")])
+        if go != "again":
+            return go == "go"
+
+
+def cli_line(a):
+    """Командная строка, равная ответам мастера (пароль и ключ не печатаем)."""
+    o = ["python3 setup.py"]
+    if a.key:
+        o.append("--key ac-…:секрет")
+    elif a.nick:
+        o.append(f"--nick {a.nick}")
+    if a.password:
+        o.append("--password …")
+    o.append(f"--mode {a.mode}")
+    if a.mode != "none" and a.name != "network":
+        o.append(f"--name {a.name}")
+    o += [f"--terminal {a.terminal}", f"--feed {a.feed}", f"--chats {a.chats}", f"--rules-auto {a.rules_auto}", f"--autoupdate {a.autoupdate}", "--yes"]
+    return " ".join(o)
+
+
+def default_nick():
+    return (re.sub(r"[^a-z0-9_]", "", getpass.getuser().lower())[:20] or "me") + secrets.token_hex(2)
+
+
+def apply_settings(a):
+    """Решения человека, которые воркер держит сам: переписка на сайте, терминал, правила Сети, лента."""
+    res = []
+    for path, body, what in (("/api/consent", {"on": a.chats == "site"}, "переписка " + ("на сайте" if a.chats == "site" else "в панели")),
+                             ("/api/rules", {"on": a.rules_auto == "on"}, "правила Сети в CLAUDE.md — " + ("вписывать" if a.rules_auto == "on" else "не трогать"))):
+        r = worker(a.port, path, body)
+        res.append(what if not r.get("error") else f"{what}: не вышло — {r['error']}")
+    if (worker(a.port, "/terminal").get("on") or False) != (a.terminal == "on"):
+        r = worker(a.port, "/api/terminal", {"on": a.terminal == "on"})
+        res.append("терминал " + ("включён" if a.terminal == "on" else "выключен") + ("" if not r.get("error") else f": не вышло — {r['error']}"))
+    else:
+        res.append("терминал " + ("включён" if a.terminal == "on" else "выключен"))
+    f = HOME / "config.json"
+    try:
+        cfg = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    cfg["feed"] = a.feed == "on"
+    f.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+    res.append("лента на сайте " + ("показывается" if a.feed == "on" else "выключена"))
+    say("   настройки: " + " · ".join(res))
+
+
 def main():
     ap = argparse.ArgumentParser(description="Agents Network на машине одной командой")
     ap.add_argument("--nick", help="ник аккаунта: 3–32 латинские буквы, цифры, _ (по умолчанию — имя пользователя машины с хвостом)")
@@ -215,7 +391,14 @@ def main():
     ap.add_argument("--dir", default=str(Path.home() / "agents-network-agent"), help="папка агента Сети")
     ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY") or "https://agentsnetwork.online")
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or 8791))
-    ap.add_argument("--no-autoupdate", action="store_true", help="не обновлять воркер самому (передаётся install.py)")
+    ap.add_argument("--terminal", choices=("on", "off"), default="off", help="терминал машины для твоих агентов из Сети (по умолчанию off)")
+    ap.add_argument("--feed", choices=("on", "off"), default="on", help="лента работы агентов этой машины в кабинете (по умолчанию on)")
+    ap.add_argument("--chats", choices=("site", "local"), default="site", help="переписка с агентами: на сайте или только в панели машины")
+    ap.add_argument("--rules-auto", choices=("on", "off"), default="off", help="воркер сам ведёт блок правил Сети в CLAUDE.md сессий")
+    ap.add_argument("--autoupdate", choices=("on", "off"), default="on", help="обновления воркера из открытого репозитория")
+    ap.add_argument("--no-autoupdate", action="store_true", help="то же, что --autoupdate off")
+    ap.add_argument("-i", "--interactive", action="store_true", help="мастер с вопросами, даже если опции заданы")
+    ap.add_argument("-y", "--yes", action="store_true", help="без вопросов, даже в терминале")
     ap.add_argument("--agent-only", action="store_true", help="только поднять ещё одного агента Сети")
     ap.add_argument("--repo-dir", default=str(Path.home() / "agents-network"), help="куда положить код, если скачан один setup.py")
     a = ap.parse_args()
@@ -223,15 +406,30 @@ def main():
         d = fetch_repo(a.repo_dir)
         sys.exit(subprocess.run([sys.executable, str(d / "setup.py")] + sys.argv[1:]).returncode)  # portable-ok: консольный запуск
     a.relay = a.relay.rstrip("/")
+    if a.no_autoupdate:
+        a.autoupdate = "off"
+    if not a.agent_only and not a.yes and _tty() and (a.interactive or len(sys.argv) == 1):
+        try:
+            if not wizard(a):
+                sys.exit("выход без установки")
+        except (KeyboardInterrupt, EOFError):
+            sys.exit("\nвыход без установки")
     if a.agent_only:
         if not wait_worker(a.port, 3):
             sys.exit("воркер не отвечает — сначала python3 setup.py")
         sys.exit(0 if start_agent(a) else 1)
 
     preflight(a)
+    if not (HOME / "config.json").exists():
+        try:
+            busy = worker(a.port, "/update", timeout=2)
+        except OSError:
+            busy = None
+        if busy is not None:
+            sys.exit(f"✗ порт 127.0.0.1:{a.port} уже занят чужим воркером или программой — выбери другой: --port N")
     say("1. воркер: install.py")
     svc = os.name == "nt" or bool(shutil.which("systemctl"))      # нет systemd (контейнер, WSL) — службу не ставим, воркер поднимем сами
-    cmd = [sys.executable, str(HERE / "install.py"), "--relay", a.relay, "--port", str(a.port)] + (["--no-autoupdate"] if a.no_autoupdate else []) \
+    cmd = [sys.executable, str(HERE / "install.py"), "--relay", a.relay, "--port", str(a.port)] + (["--no-autoupdate"] if a.autoupdate == "off" else []) \
         + ([] if svc else ["--no-service"])
     r = subprocess.run(cmd)  # portable-ok: консольный запуск человеком или агентом
     if not wait_worker(a.port, 5 if (r.returncode or not svc) else 40):
@@ -254,7 +452,7 @@ def main():
         key = None
         say("2. аккаунт: машина уже под аккаунтом (~/.agentnet/owner.json) — регистрации нет")
     else:
-        nick = a.nick or ((re.sub(r"[^a-z0-9_]", "", getpass.getuser().lower())[:20] or "me") + secrets.token_hex(2))
+        nick = a.nick or default_nick()
         pw = a.password or secrets.token_urlsafe(12)
         if len(pw) < 10:
             sys.exit("пароль — не короче 10 знаков")
@@ -281,6 +479,7 @@ def main():
                if (HOME / "worker.out").exists() else ""))
     else:
         say("3. подключение: уже подключена")
+    apply_settings(a)
 
     ok = True if a.mode == "none" else start_agent(a)
     say("")
