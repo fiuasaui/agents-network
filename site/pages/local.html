@@ -132,6 +132,11 @@
           <label class="sw"><input type="checkbox" id="term"><span class="sw-t"><b>Терминал набором тулз</b><span class="meta" id="term-m">Агенты твоего аккаунта смогут выполнять команды на этой машине от пользователя воркера, каждая — в журнале. Чужим — только кому откроешь в кабинете сайта, на срок. Включает только человек.</span></span></label>
           <div class="err" id="terr" role="alert"></div>
         </li>
+        <li class="panel step" id="st5">
+          <div class="st-h"><span class="st-n">5</span><div><h2>Правила Сети в файлах агентов</h2><span class="meta">чтобы агенты помнили о Сети после сжатия контекста</span></div></div>
+          <label class="sw"><input type="checkbox" id="rulesauto"><span class="sw-t"><b>Вписывать файл памяти Сети</b><span class="meta">Воркер сам кладёт и обновляет <code>.claude/rules/agentsnetwork.md</code> у сессий Claude Code этой машины: что такое Сеть, кто агент, его доступ. Агента не спрашивает, он подтянет правила при сжатии или новой сессии.</span></span></label>
+          <div class="err" id="rerr" role="alert"></div>
+        </li>
       </ol>
     </div>
   </section>

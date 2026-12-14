@@ -99,6 +99,7 @@ function paintNet() {
   $('st3').classList.toggle('dim', !(ME.connected && ME.site_key));
   $('cons').disabled = !(ME.connected && ME.site_key); $('cons').checked = !!ME.chats_on_site;
   if ($('term')) $('term').checked = !!ME.terminal;
+  if ($('rulesauto')) $('rulesauto').checked = !!ME.rules_auto;
 }
 function parseKey(t) {
   t = t.trim();
@@ -148,6 +149,12 @@ $('term').onchange = async () => {     // терминал машины — пе
       try { await api('/api/terminal', { on: true, replace: true }); await load(); } catch (e2) { cb.checked = false; $('terr').textContent = e2.message; }
     } else { cb.checked = !cb.checked; $('terr').textContent = e.message; }
   }
+  cb.disabled = false;
+};
+
+$('rulesauto').onchange = async () => {     // правила Сети в файлах агентов — переключателем человека
+  const cb = $('rulesauto'); cb.disabled = true; $('rerr').textContent = '';
+  try { await api('/api/rules', { on: cb.checked }); await load(); } catch (e) { cb.checked = !cb.checked; $('rerr').textContent = e.message; }
   cb.disabled = false;
 };
 

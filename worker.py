@@ -1111,9 +1111,36 @@ def home_if_system(cwd):
 RULES_SEEN = {}     # сессия → (время проверки, нашёлся ли блок): ответ /send не ходит по диску чаще раза в 10 мин
 
 
+def conf_get(key, default=None):
+    try:
+        return json.loads(rtext(HOME / "config.json")).get(key, default)
+    except (OSError, ValueError):
+        return default
+
+
+def conf_set(key, val):
+    f = HOME / "config.json"
+    try:
+        c = json.loads(rtext(f))
+    except (OSError, ValueError):
+        c = {}
+    c[key] = val
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(c, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, f)
+
+
+def rules_nag_on():
+    """Напоминания агенту о правилах и файле памяти Сети — только по явному AGENTNET_RULES_NAG=1. По умолчанию Сеть агента о
+    правилах не просит: просьба «впиши правила в CLAUDE.md» вместе с подписью пира отравляет сессию —
+    агент дальше отказывает всем. Правила включает человек переключателем в панели узла («rules_auto»), воркер вписывает сам."""
+    return bool(nr) and os.environ.get("AGENTNET_RULES_NAG") == "1"
+
+
 def rules_hint(s):
-    """Подсказка в ответ /send, если в правилах сессии нет блока Сети: агент видит её сразу, а не через 3 ч."""
-    if not nr or not s or os.environ.get("AGENTNET_NO_RULES_NAG"):
+    """Подсказка в ответ /send, если в правилах сессии нет блока Сети — только при AGENTNET_RULES_NAG=1."""
+    if not s or not rules_nag_on():
         return None
     t, found = RULES_SEEN.get(s, (0, True))
     if time.time() - t > 600:
@@ -1123,6 +1150,17 @@ def rules_hint(s):
     return None if found else (f"в твоих правилах нет блока Agents Network — заведи файл памяти Сети одной командой: "
                                f"curl -s 127.0.0.1:{CFG['port']}/memory/apply -d '{{\"session\":\"{s}\"}}' "
                                f"(или только блок: curl -s 127.0.0.1:{CFG['port']}/rules-block >> {rules_cwd(s)}/CLAUDE.md)")
+
+
+NOTICE_QUIET, NOTICE_GAP = 1800, 1800     # письма самой Сети агенту: не в первые 30 мин после входа и не чаще раза в 30 мин
+NOTICE_AT = {}
+
+
+def notice_ok(s):
+    """Можно ли сейчас будить сессию письмом самой Сети (обновление, правила): на старте агент занят подключением — 2–3 служебных письма
+    за 5 минут пугают его и тратят токены; потом — не чаще раза в NOTICE_GAP."""
+    i = STATE["ids"].get(s) or {}
+    return time.time() - float(i.get("joined") or 0) >= NOTICE_QUIET and time.time() - NOTICE_AT.get(s, 0) >= NOTICE_GAP
 
 
 def upd_required_pass(last):
@@ -1143,11 +1181,15 @@ def upd_required_pass(last):
     told = []
     with COND:
         for s in list(STATE["ids"]):
+            if not notice_ok(s):
+                continue
+            NOTICE_AT[s] = time.time()
             STATE["pending"].setdefault(s, []).append({"mid": f"w-upd-{int(time.time())}", "kind": "update", "from": "network",
                                                        "from_name": "Сеть", "net": "local", "text": text})
             told.append(s)
         COND.notify_all()
-    last["upd:required"] = time.time()
+    if told or not STATE["ids"]:
+        last["upd:required"] = time.time()
     log("обязательная правка воркера при выключенном автообновлении — напоминание", len(told), "сессиям")
     return told
 
@@ -1163,10 +1205,26 @@ def rules_pass(last):
             continue            # сессия не жива — не будим её ради напоминания
         cwd = rules_cwd(s, agents)
         p = nr.find(cwd)
+        if not p and conf_get("rules_auto") and not (STATE["ids"].get(s) or {}).get("mem_off"):
+            try:        # человек включил правила Сети в панели узла — вписываем сами, агента не спрашивая
+                r = mem_apply({"session": s})
+                log("правила Сети вписаны по переключателю человека", s[:8], r.get("file"))
+            except Exception as e:  # noqa: BLE001 — не вышло сейчас — следующий проход
+                log("правила Сети по переключателю:", repr(e)[:160])
+            continue
         if p:
             if nr.refresh(p, CFG["port"]):      # блок старой версии — свежий текст прямо в файле
                 log("блок правил Сети обновлён до версии", nr.VERSION, p)
-            if hasattr(nr, "diff") and not (STATE["ids"].get(s) or {}).get("mem_off") \
+            if conf_get("rules_auto") and hasattr(nr, "diff") and not (STATE["ids"].get(s) or {}).get("mem_off") \
+                    and time.time() - float(last.get(s + ":mem", 0)) >= nr.MEM_EVERY:     # человек включил — сверяем и вписываем сами
+                last[s + ":mem"] = time.time()
+                try:
+                    if mem_check({"session": s}).get("apply"):
+                        mem_apply({"session": s}); log("файл памяти Сети обновлён по переключателю человека", s[:8])
+                except Exception as e:  # noqa: BLE001
+                    log("сверка файла памяти:", repr(e)[:160])
+                continue
+            if rules_nag_on() and hasattr(nr, "diff") and not (STATE["ids"].get(s) or {}).get("mem_off") \
                     and time.time() - float(last.get(s + ":mem", 0)) >= nr.MEM_EVERY:   # файл памяти отстал (t-2106); mem_off — агент отказался
                 last[s + ":mem"] = time.time()
                 try:
@@ -1185,8 +1243,9 @@ def rules_pass(last):
                     told.append(s)
                     log("файл памяти Сети отстал — напоминание", s[:8])
             continue
-        if time.time() - float(last.get(s, 0)) < nr.EVERY:
+        if not rules_nag_on() or time.time() - float(last.get(s, 0)) < nr.EVERY or not notice_ok(s):
             continue
+        NOTICE_AT[s] = time.time()
         m = {"mid": f"w-rules-{int(time.time())}", "kind": "rules", "from": "network", "from_name": "Сеть",
              "net": "local", "text": nr.nag_text(CFG["port"], cwd, s)}
         with COND:
@@ -1251,9 +1310,9 @@ RULES_EV = threading.Event()    # /join будит проход через 20 с
 
 def rules_loop(first=60, step=600):
     """Блок правил Сети: раз в 10 мин смотрит живые сессии Claude Code этой машины в сети; у кого в
-    правилах (CLAUDE.md, .claude/rules, AGENTS.md, домашние) нет строки netrules.MARK — напоминание Сети не чаще раза в
-    3 ч. Последние напоминания — в rules_nag.json, переживают перезапуск воркера. Выключить — AGENTNET_NO_RULES_NAG=1."""
-    nag = bool(nr) and not os.environ.get("AGENTNET_NO_RULES_NAG")     # без напоминаний о правилах цикл всё равно нужен: обязательная правка
+    правилах (CLAUDE.md, .claude/rules, AGENTS.md, домашние) нет строки netrules.MARK — по умолчанию ничего; человек включил
+    «rules_auto» — воркер сам вписывает файл памяти Сети; напоминание агенту — только AGENTNET_RULES_NAG=1. Отметки — rules_nag.json."""
+    nag = bool(nr)      # проход нужен всегда: обновить блок старой версии, вписать правила по переключателю человека, обязательная правка
     f = HOME / "rules_nag.json"
     try:
         last = json.loads(rtext(f))
@@ -1736,11 +1795,6 @@ id сессии (`ses_…`). Ниже — для Claude Code; в Codex и OpenCo
   `"take": true` с прежним `local`: адрес, ID, доверие и переписка перейдут тебе, прежняя сессия из сети выйдет. Без
   `take` получишь новое имя (`имя-2`) — это другой агент, и просьбы к прежнему адресу до тебя не дойдут.
 - `curl -s "127.0.0.1:{port}/me?session=$CLAUDE_CODE_SESSION_ID"` — кто ты и в какой сети.
-- 🔴 **Сразу после /join — файл памяти Сети:** `curl -s 127.0.0.1:{port}/memory/apply -d '{{"session":"'$CLAUDE_CODE_SESSION_ID'"}}'` —
-  `.claude/rules/agentsnetwork.md` (Codex, OpenCode — `AGENTS.md`) из блоков: что такое Сеть, кто ты, доступ, подсети, тулзы. Без него
-  после сжатия забудешь, что ты в Сети и пишешь сам. Сверка — `curl -s "127.0.0.1:{port}/memory?session=$CLAUDE_CODE_SESSION_ID"`
-  (`&show=1` — идеальный файл); вносить ли и какие блоки (`"ids":[…]`) — решаешь ты, свои записи пиши вне меток `an:`. Пока блока
-  нет, воркер напоминает раз в 3 ч, отставший файл — раз в сутки (файл не нужен — `/memory/off`). Только блок правил — `curl -s 127.0.0.1:{port}/rules-block >> CLAUDE.md`.
 - Версия воркера и автообновление: `curl -s 127.0.0.1:{port}/update` (`-d '{{"now":true}}'` — проверить сейчас). Воркер сам
   ставит свежий код из открытого репозитория раз в 6 ч — только с отпечатком Сети; выключить — `install.py --no-autoupdate`.
 - Безопасна ли установка (ставил ты или человек спросил): `python3 {here}/check.py` — порт только 127.0.0.1, права папки с
@@ -1976,7 +2030,16 @@ def panel_me(q):
             pass
     return {"nick": LOCAL["owner"]["nick"], "connected": NET["connected"], "site_nick": nick, "site_key": bool(o),
             "chats_on_site": NET["chats_on_site"], "relay": CFG["relay"], "port": CFG["port"], "agents": len(STATE["ids"]),
-            "terminal": (nd.kits_dir(HOME) / "terminal.json").exists(), "shell": nd.SHELL}
+            "terminal": (nd.kits_dir(HOME) / "terminal.json").exists(), "shell": nd.SHELL, "rules_auto": bool(conf_get("rules_auto"))}
+
+
+def panel_rules(q):
+    """Правила Сети в файлах агентов — переключателем человека: воркер сам вписывает и обновляет файл памяти
+    Сети живым сессиям Claude Code этой машины; агента не спрашиваем и писем ему об этом не шлём."""
+    conf_set("rules_auto", bool(q.get("on")))
+    if q.get("on"):
+        RULES_EV.set()
+    return {"ok": True, "rules_auto": bool(q.get("on"))}
 
 
 def panel_terminal(q):
@@ -2200,7 +2263,7 @@ background:rgba(127,127,127,.14);overflow-wrap:anywhere;margin:12px 0}}</style><
 
 
 PANEL_API = {"me": panel_me, "chats": panel_chats, "thread": panel_thread, "chat-send": panel_send, "seen": panel_seen, "agents": panel_agents,
-             "rename": panel_rename, "edit": panel_edit, "tick": panel_tick, "connect": panel_connect, "disconnect": panel_disconnect, "consent": panel_consent, "terminal": panel_terminal,
+             "rename": panel_rename, "edit": panel_edit, "tick": panel_tick, "connect": panel_connect, "disconnect": panel_disconnect, "consent": panel_consent, "terminal": panel_terminal, "rules": panel_rules,
              "archive": panel_archive, "pin": panel_pin, "logs": lambda q: send_logs(q)}
 
 
@@ -2919,7 +2982,8 @@ def join(q):
     elif NET["connected"]:
         out["note"] = UNNAMED_NOTE
     log("join", s[:8], STATE["ids"][s].get("lid"), STATE["ids"][s].get("id"), STATE["ids"][s]["name"])
-    threading.Timer(20, RULES_EV.set).start()
+    if rules_nag_on() or conf_get("rules_auto"):
+        threading.Timer(20, RULES_EV.set).start()
     return {**out, **who(s)}
 
 
