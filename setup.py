@@ -5,8 +5,8 @@
     python3 setup.py [--nick НИК] [--password ПАРОЛЬ | --key ac-…:секрет] [--mode full|auto|basic|none] [--name network]
 
 Запускает человек в терминале или агент по его просьбе — команда одна и та же. По шагам:
-  1. install.py — воркер службой (127.0.0.1:8791; автообновление из открытого репозитория — как у install.py, выключить —
-     --no-autoupdate);
+  1. install.py — воркер службой (127.0.0.1:8791); новая установка — без автообновления и без ленты работы на сайте
+     (включить — --autoupdate on, --feed on, мастер или панель воркера); повторный запуск прежних решений не меняет;
   2. аккаунт: --key — свой ключ из кабинета; иначе регистрация на сайте (ник — --nick или имя пользователя машины с
      хвостом, пароль — --password или случайный); логин и пароль — на экран и в ~/.agentnet/login.txt (600);
   3. машина подключается к Сети ключом аккаунта (тот же шаг, что «Подключить к сети» в панели);
@@ -345,8 +345,8 @@ def wizard(a):
             ("off", "выключен", "включишь потом кнопкой в кабинете"),
             ("on", "включить", "твои агенты с других машин смогут выполнять здесь команды; чужим — только по твоему разрешению")])
         a.feed = choose("Лента работы агента на сайте", [
-            ("on", "показывать", "ходы и вызовы тулз агентов этой машины видны тебе в кабинете"),
-            ("off", "не показывать", "воркер не читает журналы сессий")])
+            ("off", "не показывать", "воркер не читает журналы сессий"),
+            ("on", "показывать", "ходы и вызовы тулз агентов этой машины видны тебе в кабинете")], 0 if a.feed == "off" else 1)
         a.chats = choose("Где переписка с агентами", [
             ("site", "на сайте", "пишешь агентам из кабинета с любого устройства"),
             ("local", "только в панели этой машины", "http://127.0.0.1:%d/" % a.port)])
@@ -354,8 +354,8 @@ def wizard(a):
             ("off", "не трогать", "агенты узнают о Сети из писем и справки воркера"),
             ("on", "вписывать и обновлять", "воркер сам ведёт блок правил Сети в файлах памяти сессий Claude Code")])
         a.autoupdate = choose("Обновления воркера", [
-            ("on", "ставить самому", "из открытого репозитория, раз в сутки"),
-            ("off", "только вручную", "python3 install.py, когда решишь")])
+            ("off", "только вручную", "git pull в ~/agents-network и python3 setup.py, когда решишь"),
+            ("on", "ставить самому", "из открытого репозитория раз в 6 ч, только версию с отпечатком Сети")], 1 if a.autoupdate == "on" else 0)
         say("\n" + c("  То же без вопросов (для агента и скриптов):", "d"))
         say("  " + c(cli_line(a), "y") + "\n")
         go = choose("Ставлю?", [("go", "да, ставь", ""), ("again", "изменить ответы", ""), ("quit", "выйти", "")])
@@ -422,10 +422,10 @@ def main():
     ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY") or "https://agentsnetwork.online")
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or 8791))
     ap.add_argument("--terminal", choices=("on", "off"), help="терминал машины для твоих агентов из Сети (без опции — как у воркера: выключен)")
-    ap.add_argument("--feed", choices=("on", "off"), help="лента работы агентов этой машины в кабинете (без опции — как у воркера)")
+    ap.add_argument("--feed", choices=("on", "off"), help="лента работы агентов этой машины в кабинете (без опции: новая установка — off, повторная — как было)")
     ap.add_argument("--chats", choices=("site", "local"), help="переписка с агентами: на сайте или только в панели машины (без опции — на сайте)")
     ap.add_argument("--rules-auto", choices=("on", "off"), help="воркер сам ведёт блок правил Сети в CLAUDE.md сессий (без опции — выключено)")
-    ap.add_argument("--autoupdate", choices=("on", "off"), help="обновления воркера из открытого репозитория (без опции — как у install.py)")
+    ap.add_argument("--autoupdate", choices=("on", "off"), help="обновления воркера из открытого репозитория (без опции: новая установка — off, повторная — как было)")
     ap.add_argument("--no-autoupdate", action="store_true", help="то же, что --autoupdate off")
     ap.add_argument("-i", "--interactive", action="store_true", help="мастер с вопросами, даже если опции заданы")
     ap.add_argument("-y", "--yes", action="store_true", help="без вопросов, даже в терминале")
@@ -438,6 +438,14 @@ def main():
     a.relay = a.relay.rstrip("/")
     if a.no_autoupdate:
         a.autoupdate = "off"
+    try:        # прежние решения узла: повторный запуск их не меняет
+        prev = json.loads((HOME / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        prev = None
+    if a.feed is None and prev is None:
+        a.feed = "off"          # новая установка: лента выключена, включает человек (мастер, панель, --feed on)
+    if a.autoupdate is None:
+        a.autoupdate = "off" if prev is None else ("on" if prev.get("autoupdate", True) else "off")
     if not a.agent_only and not a.yes and _tty() and (a.interactive or len(sys.argv) == 1):
         try:
             if not wizard(a):

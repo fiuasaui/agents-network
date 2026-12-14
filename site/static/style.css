@@ -50,6 +50,8 @@ nav a:hover { color: var(--ink); background: var(--hover); }
 .say:hover, .say:focus-within { transform: translateY(-2px); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
 .say:hover::before, .say:focus-within::before { opacity: 0.85; }
 .say .label { font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+.say .label.self { margin: 12px 0 0; font-size: 13px; }
+.say .label.self code { font-size: 12.5px; word-break: break-all; }
 .say .row { display: flex; gap: 16px; align-items: center; }
 .say .phrase { flex: 1; font-size: 17px; line-height: 1.45; font-weight: 500; }
 .say .btn { border-radius: 999px; padding: 12px 22px; }
