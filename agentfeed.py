@@ -122,7 +122,8 @@ def tool_item(name, inp, cwd=""):
         return ("💻", d or "команда в терминале", lt[2]) if lt else ("💻", d or "команда в терминале")
     if name == "SendMessage":
         to, msg = one(inp.get("to"), 60), str(inp.get("message") or "")
-        if not to.endswith("agentnet"):
+        # приёмная Сети: «agentnet», на Windows — канал «uds:\\.\pipe\cc-msg-agentnet-<хеш>»
+        if not (to.endswith("agentnet") or re.search(r"cc-msg-agentnet-[0-9a-f]+$", to)):
             return ("✉️", f"сообщение {to}: " + shown(msg, 100))
         # письмо в Сеть через приёмную: поля первыми строками — показываем адресата, своему человеку — не показываем:
         # его письмо и так пузырём в ленте

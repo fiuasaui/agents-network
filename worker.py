@@ -1460,14 +1460,116 @@ TUI_LOCKS = {}          # сессия → замок: два письма од�
 
 
 def tui_cmd(job):
-    """attach в псевдотерминале: Linux — script, Windows — winpty из состава Git; None — инструмента нет."""
+    """attach в псевдотерминале: Linux — script; Windows — winpty из состава Git, иначе псевдоконсоль самой Windows (ConPTY,
+    Windows 10 1809+): в новых Git winpty нет.
+    None — инструмента нет."""
     claude = shutil.which("claude") or shutil.which("claude.exe") or "claude"
     if os.name == "nt":
-        for w in (r"C:\Program Files\Git\usr\bin\winpty.exe", r"C:\Program Files (x86)\Git\usr\bin\winpty.exe"):
-            if os.path.exists(w):
+        for w in (r"C:\Program Files\Git\usr\bin\winpty.exe", r"C:\Program Files (x86)\Git\usr\bin\winpty.exe", shutil.which("winpty")):
+            if w and os.path.exists(w):
                 return [w, "-Xallow-non-tty", "-Xplain", claude, "attach", job]
-        return None
+        return [ConPty.MARK, claude, "attach", job] if ConPty.ok() else None
     return ["script", "-qec", f"{shlex.quote(claude)} attach {shlex.quote(job)}", "/dev/null"] if shutil.which("script") else None
+
+
+class ConPty:
+    """Процесс в псевдоконсоли Windows (ConPTY) — с тем, что от Popen нужно tui_once: stdin, stdout, terminate, wait, kill. Вывод
+    обязательно читать (иначе консоль встанет); флаги 0 — без запроса позиции курсора, на который пришлось бы отвечать."""
+    MARK = "<conpty>"
+
+    @staticmethod
+    def ok():
+        try:
+            import ctypes
+            return os.name == "nt" and hasattr(ctypes.WinDLL("kernel32"), "CreatePseudoConsole")
+        except (OSError, AttributeError):
+            return False
+
+    def __init__(self, cmd, cols=220, rows=50):
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes as W
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        H, P = W.HANDLE, ctypes.POINTER
+
+        class COORD(ctypes.Structure):
+            _fields_ = [("X", W.SHORT), ("Y", W.SHORT)]
+
+        class SI(ctypes.Structure):
+            _fields_ = [("cb", W.DWORD), ("r1", W.LPWSTR), ("desk", W.LPWSTR), ("title", W.LPWSTR)] + \
+                       [(n, W.DWORD) for n in ("x", "y", "xs", "ys", "xc", "yc", "fill", "flags")] + \
+                       [("show", W.WORD), ("cb2", W.WORD), ("r2", ctypes.c_void_p), ("i", H), ("o", H), ("e", H)]
+
+        class SIEX(ctypes.Structure):
+            _fields_ = [("si", SI), ("attrs", ctypes.c_void_p)]
+
+        class PI(ctypes.Structure):
+            _fields_ = [("hp", H), ("ht", H), ("pid", W.DWORD), ("tid", W.DWORD)]
+
+        k.CreatePseudoConsole.argtypes = [COORD, H, H, W.DWORD, P(H)]
+        k.CreatePseudoConsole.restype = ctypes.c_long
+        k.InitializeProcThreadAttributeList.argtypes = [ctypes.c_void_p, W.DWORD, W.DWORD, P(ctypes.c_size_t)]
+        k.UpdateProcThreadAttribute.argtypes = [ctypes.c_void_p, W.DWORD, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
+        k.CreateProcessW.argtypes = [W.LPCWSTR, W.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, W.BOOL, W.DWORD, ctypes.c_void_p, W.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p]
+        k.ClosePseudoConsole.argtypes = [H]
+        k.WaitForSingleObject.argtypes = [H, W.DWORD]
+        k.TerminateProcess.argtypes = [H, W.UINT]
+        k.CloseHandle.argtypes = [H]
+        self.k = k
+        in_r, in_w, out_r, out_w = H(), H(), H(), H()
+        if not (k.CreatePipe(ctypes.byref(in_r), ctypes.byref(in_w), None, 0) and k.CreatePipe(ctypes.byref(out_r), ctypes.byref(out_w), None, 0)):
+            raise OSError(f"CreatePipe: {ctypes.get_last_error()}")
+        self.hpc = H()
+        hr = k.CreatePseudoConsole(COORD(cols, rows), in_r, out_w, 0, ctypes.byref(self.hpc))
+        k.CloseHandle(in_r); k.CloseHandle(out_w)       # эти концы теперь у консоли
+        if hr:
+            raise OSError(f"CreatePseudoConsole: {hr & 0xFFFFFFFF:#x}")
+        n = ctypes.c_size_t()
+        k.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(n))
+        self._attrs = ctypes.create_string_buffer(n.value)
+        if not k.InitializeProcThreadAttributeList(self._attrs, 1, 0, ctypes.byref(n)) or \
+                not k.UpdateProcThreadAttribute(self._attrs, 0, 0x00020016, self.hpc, ctypes.sizeof(H), None, None):     # PSEUDOCONSOLE
+            raise OSError(f"ProcThreadAttribute: {ctypes.get_last_error()}")
+        si = SIEX(); si.si.cb = ctypes.sizeof(SIEX); si.attrs = ctypes.cast(self._attrs, ctypes.c_void_p)
+        si.si.flags = 0x100     # STARTF_USESTDHANDLES с пустыми: иначе ребёнок берёт перенаправленные ввод-вывод родителя (служба), а не консоль
+        pi = PI()
+        line = ctypes.create_unicode_buffer(subprocess.list2cmdline(cmd))
+        if not k.CreateProcessW(None, line, None, None, False, 0x00080000, None, None, ctypes.byref(si), ctypes.byref(pi)):  # EXTENDED_STARTUPINFO
+            err = ctypes.get_last_error()
+            k.ClosePseudoConsole(self.hpc)
+            raise OSError(f"CreateProcess: {err}")
+        k.CloseHandle(pi.ht)
+        self.hp, self.pid = pi.hp, pi.pid
+        self.stdin = os.fdopen(msvcrt.open_osfhandle(in_w.value, 0), "wb", 0)
+        self.stdout = os.fdopen(msvcrt.open_osfhandle(out_r.value, 0), "rb", 0)
+        self._closed = False
+
+    def wait(self, timeout=None):
+        if self.k.WaitForSingleObject(self.hp, 0xFFFFFFFF if timeout is None else int(timeout * 1000)) == 0x102:
+            raise subprocess.TimeoutExpired("conpty", timeout)
+        self._close()
+
+    def terminate(self):
+        self.k.TerminateProcess(self.hp, 1)
+
+    kill = terminate
+
+    def _close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.stdin.close()
+        except OSError:
+            pass
+        self.k.ClosePseudoConsole(self.hpc)     # закрывает и вывод: поток чтения экрана кончится сам
+        self.k.CloseHandle(self.hp)
+
+
+def tui_proc(cmd):
+    if cmd[0] == ConPty.MARK:
+        return ConPty(cmd[1:])
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **NOWIN)
 
 
 def tui_norm(s):
@@ -1519,7 +1621,7 @@ def tui_type(s, m, agents):
                                          "в фоновую сессию (claude --bg, claude agents) воркер печатает сам"}
     cmd = tui_cmd(a["id"])
     if not cmd:
-        return {"status": "fail", "why": "на машине нет псевдотерминала: на Linux нужен script, на Windows — winpty из состава Git"}
+        return {"status": "fail", "why": "на машине нет псевдотерминала: на Linux нужен script, на Windows — Windows 10 1809 и новее или winpty"}
     raw = str(m.get("text") or "").replace("\r\n", "\n").strip()
     if not raw:
         return {"status": "fail", "why": "пустое сообщение"}
@@ -1549,7 +1651,7 @@ def tui_once(s, cmd, raw):
     blob = "\x1b\r".join(text.split("\n")) if multi else text
     path = af.find(s)          # у сессии без единой реплики журнала ещё нет — он появится с этой (тогда ищем его после ввода)
     off = path.stat().st_size if path else 0
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **NOWIN)
+    p = tui_proc(cmd)
     threading.Thread(target=lambda: [None for _ in iter(lambda: p.stdout.read(65536), b"")], daemon=True).start()   # экран читаем, иначе труба встанет
     got = None
     try:

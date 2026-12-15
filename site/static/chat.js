@@ -379,6 +379,7 @@ async function openChat(id) {
   if (window.cardFollow) window.cardFollow(id);      // открытая карточка справа идёт за чатом
   if ($('c-panel')) $('c-panel').hidden = id === SYS;
   if ($('c-steps')) $('c-steps').hidden = true;      // покажет stepsPaint, когда откроется лента ходов
+  if ($('c-sumv')) $('c-sumv').hidden = true;
   $('conv-empty').hidden = true; $('chead').hidden = false; $('msgs').hidden = false; $('composer').hidden = false;
   try { history.replaceState(null, '', '#chats/' + encodeURIComponent(id)); } catch (e) {}
   $('conv').classList.toggle('sysv', id === SYS); $('conv').classList.toggle('asview', !!CH.as);     // глазами агента — без файлов
@@ -487,31 +488,56 @@ const LMODES = [
 function stepsPaint() {
   const b = $('c-steps'); if (!b) return;
   const on = !!(window.SVF && window.SVF.active());
-  b.hidden = !on; if (!on) return;
+  b.hidden = !on; if (!on) { sumvPaint(); return; }
   const m = window.SVF.modeOf(), o = LMODES.find((x) => x.m === m) || LMODES[0];
   b.classList.toggle('on', m !== 'msgs'); b.querySelector('span').textContent = o.e;
   b.setAttribute('aria-label', 'Лента: ' + o.t + '. Выбрать вид'); b.setAttribute('aria-haspopup', 'true');
   b.dataset.tipH = o.t; b.dataset.tip = o.s + '. Нажми — выбрать вид';
+  sumvPaint();
 }
-// выбор вида ленты: нажатие раскрывает ряд вариантов рядом с кнопкой, у каждого подсказка; перебора по кругу нет
-function stepsPop() {
-  const old = $('c-steps-pop'); if (old) { old._close(); return; }
-  const b = $('c-steps'), cur = window.SVF.modeOf(), p = document.createElement('div');
-  p.id = 'c-steps-pop'; p.className = 'csp'; p.setAttribute('role', 'menu'); p.setAttribute('aria-label', 'Что видно в ленте');
-  p.innerHTML = LMODES.map((x, i) => `<button type="button" role="menuitemradio" aria-checked="${x.m === cur}" class="cspi${x.m === cur ? ' on' : ''}" data-m="${x.m}" data-tip-h="${i + 1}. ${esc(x.t)}" data-tip="${esc(x.s)}" aria-label="${esc(x.t)}"><span aria-hidden="true">${x.e}</span></button>`).join('');
+// вид сводки: как выглядит свёрнутая работа агента; помнится в браузере для всех чатов, по умолчанию — полоска
+const SUMV = [
+  { m: 'strip', e: '▎', t: 'Полоска слева', s: 'Короткая черта и две цифры: сколько действий и сколько шло. Нажми — развернётся' },
+  { m: 'chip', e: '🏷️', t: 'Плашка-строка', s: 'Капсула в одну строку: «21 действие · 3 ч 40 мин»' },
+  { m: 'tick', e: '↳', t: 'Тихая строка', s: 'Строка текста без фона, почти не заметна' },
+  { m: 'line', e: '➖', t: 'Черта через ленту', s: 'Тонкая линия во всю ширину, цифры посередине — как разделитель дня' },
+  { m: 'dot', e: '●', t: 'Точка с числом', s: 'Кружок с числом действий; время — при наведении' },
+  { m: 'card', e: '📋', t: 'Карточка', s: 'Прежний вид: карточка со значками действий' },
+];
+const sumvOf = () => { let v = null; try { v = localStorage.getItem('an_sumv'); } catch (e) {} return SUMV.some((x) => x.m === v) ? v : 'strip'; };
+document.documentElement.dataset.sumv = sumvOf();
+function sumvPaint() {
+  const b = $('c-sumv'); if (!b) return;
+  const on = !!(window.SVF && window.SVF.active()) && String(window.SVF.modeOf()).startsWith('sum');
+  b.hidden = !on; if (!on) return;
+  const o = SUMV.find((x) => x.m === sumvOf());
+  b.querySelector('span').textContent = o.e; b.setAttribute('aria-label', 'Вид сводки: ' + o.t + '. Выбрать');
+  b.dataset.tipH = 'Вид сводки: ' + o.t; b.dataset.tip = o.s + '. Нажми — выбрать другой';
+}
+// ряд вариантов у кнопки шапки: у каждого подсказка; стрелки, Esc, клик мимо закрывают; общий для ленты и вида сводки
+function pickPop(b, id, items, cur, label, pick) {
+  const old = $(id); if (old) { old._close(); return; }
+  const p = document.createElement('div');
+  p.id = id; p.className = 'csp'; p.setAttribute('role', 'menu'); p.setAttribute('aria-label', label);
+  p.innerHTML = items.map((x, i) => `<button type="button" role="menuitemradio" aria-checked="${x.m === cur}" class="cspi${x.m === cur ? ' on' : ''}" data-m="${x.m}" data-tip-h="${i + 1}. ${esc(x.t)}" data-tip="${esc(x.s)}" aria-label="${esc(x.t)}"><span aria-hidden="true">${x.e}</span></button>`).join('');
   const close = () => { p.remove(); b.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', out, true); document.removeEventListener('keydown', key, true); removeEventListener('resize', close); };
-  const out = (e) => { if (!e.target.closest('#c-steps-pop, #c-steps')) close(); };
+  const out = (e) => { if (!e.target.closest('#' + id + ', #' + b.id)) close(); };
   const key = (e) => { const bs = [...p.querySelectorAll('.cspi')], i = bs.indexOf(document.activeElement);
     if (e.key === 'Escape') { e.stopPropagation(); close(); b.focus(); }
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); bs[(i + (e.key === 'ArrowRight' ? 1 : bs.length - 1)) % bs.length].focus(); } };
   p._close = close;
-  p.addEventListener('click', (e) => { const x = e.target.closest('.cspi'); if (!x) return; e.stopPropagation(); close(); window.SVF.mode(x.dataset.m); stepsPaint(); b.focus(); });
+  p.addEventListener('click', (e) => { const x = e.target.closest('.cspi'); if (!x) return; e.stopPropagation(); close(); pick(x.dataset.m); b.focus(); });
   onTop(p); b.setAttribute('aria-expanded', 'true');
   const R = b.getBoundingClientRect(), W = p.getBoundingClientRect().width;
   p.style.top = (R.bottom + 6) + 'px'; p.style.left = Math.max(8, Math.min(R.left + R.width / 2 - W / 2, innerWidth - W - 8)) + 'px';
   (p.querySelector('.cspi.on') || p.querySelector('.cspi')).focus({ preventScroll: true });
   setTimeout(() => { document.addEventListener('pointerdown', out, true); document.addEventListener('keydown', key, true); addEventListener('resize', close); }, 0);
 }
+// выбор вида ленты: нажатие раскрывает ряд вариантов рядом с кнопкой, у каждого подсказка; перебора по кругу нет
+const stepsPop = () => pickPop($('c-steps'), 'c-steps-pop', LMODES, window.SVF.modeOf(), 'Что видно в ленте', (m) => { window.SVF.mode(m); stepsPaint(); });
+const sumvPop = () => pickPop($('c-sumv'), 'c-sumv-pop', SUMV, sumvOf(), 'Вид сводки', (m) => {
+  try { localStorage.setItem('an_sumv', m); } catch (e) {} document.documentElement.dataset.sumv = m; sumvPaint(); });
+if ($('c-sumv')) $('c-sumv').addEventListener('click', (e) => { e.stopPropagation(); if (!window.SVF || !window.SVF.active()) return; sumvPop(); });
 if ($('c-steps')) $('c-steps').addEventListener('click', (e) => { e.stopPropagation(); if (!window.SVF || !window.SVF.active()) return; stepsPop(); });
 
 function closeChat() {
