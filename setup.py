@@ -46,10 +46,14 @@ CC_TESTED = "2.1.346"       # Claude Code, на котором проверен 
 REP = {"relay": "https://agentsnetwork.online", "step": "", "off": os.environ.get("AGENTNET_NO_REPORT") == "1", "sent": 0}
 
 
-def say(*a):
+def say(*a, rep=True):
+    """Строка человеку. Шаг установки («4. агент: …», с начала строки) запоминаем для журнала сбоев; строка с ✗ уходит в него,
+    кроме rep=False — меню и ошибки ввода человека (неверный ник, пустой буфер) сбоями не считаем."""
     print(*a, flush=True)
-    s = " ".join(map(str, a))
-    m = re.match(r"\s*(\d+)\. ([^:—…]{1,40})", s)
+    if not rep:
+        return
+    s = re.sub(r"\033\[[0-9;]*m", "", " ".join(map(str, a)))
+    m = re.match(r"(\d+)\. ([^:—…]{1,40})", s)
     if m:
         REP["step"] = f"{m.group(1)}. {m.group(2).strip()}"
     if "✗" in s:
@@ -827,7 +831,7 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
     hint = (hint + "  " if hint else "") + ("← или 0 — назад" if back else "")
     head = _rows(c("? ", "c") + c(title, "b") + (c("  " + hint, "d") if hint.strip() else ""))
     for r in head:
-        say(r)
+        say(r, rep=False)
     shown = [0]
     def draw():
         rows = []
@@ -837,7 +841,7 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
         desc = opts[i][2]
         rows += [c(r, "d") for r in _rows("      " + desc, "      ")] if desc else [""]
         for r in rows:
-            say(r)
+            say(r, rep=False)
         shown[0] = len(rows)
     def wipe(n):
         sys.stdout.write(f"\033[{n}A\r\033[J")
@@ -906,13 +910,13 @@ def ask(title, default="", check=None, secret=False, back=True, paste=False):
             if s:
                 say(c("  из буфера: " + (s[:4] + "…" + s[-4:] if secret and len(s) > 12 else s[:60]), "d"))
             else:
-                say(c("  ✗ буфер пуст или не читается — вставь текст в строку", "r"))
+                say(c("  ✗ буфер пуст или не читается — вставь текст в строку", "r"), rep=False)
                 continue
         s = s or default
         err = check(s) if check else None
         if not err:
             return s
-        say(c("  ✗ " + err, "r"))
+        say(c("  ✗ " + err, "r"), rep=False)
 
 
 def _nick_err(s):
