@@ -21,7 +21,11 @@
        none  — агента не поднимать: воркер и аккаунт, свою сессию подключишь сам (инструкция — curl -s 127.0.0.1:8791/).
 Режимы: --preset strong (⭐ усиленный: агент без подтверждений, правила Сети, автообновление, лента, терминал) ·
 medium (агент и правила) · light (только узел и аккаунт); человек выбирает режим в мастере первым вопросом после аккаунта.
-Узел уже стоит: setup.py без опций в терминале — панель узла (состояние, настройки, выключить, включить, агент Сети, удалить);
+Сессии подключает к Сети сам узел: номер сессии и её ящик сообщений — из `claude agents --json` и реестра
+~/.claude/sessions/<pid>.json, агенту ничего не пишется. --sessions — пикер человека: фоновые сессии машины или новая в папке.
+Каждое ожидание печатает, чего ждём, со счётчиком секунд.
+Узел уже стоит: setup.py без опций в терминале — панель узла (состояние, настройки, выключить, включить, подключить сессии,
+агент Сети, удалить);
 одной командой — --status, --stop, --start, --uninstall [-y].
 Повторный запуск безопасен: воркер и аккаунт не задваиваются (есть ~/.agentnet/owner.json — регистрации нет), агента с тем
 же именем не поднимает второй раз. Ещё одного агента — `python3 setup.py --agent-only --name второй`. Нужен python 3.8+,
@@ -59,13 +63,34 @@ def worker(port, path, body=None, timeout=30):
     return http(f"http://127.0.0.1:{port}{path}", body, timeout=timeout)
 
 
+def wait_for(label, sec, check, every=1.0):
+    """Ждать check() до sec секунд и всё это время показывать, чего ждём. В терминале — одна строка со счётчиком, без терминала — строка раз в 10 с. Ответ — итог check() или None."""
+    t0, shown, tty = time.time(), -1, sys.stdout.isatty()
+    try:
+        while True:
+            r = check()
+            if r:
+                return r
+            el = int(time.time() - t0)
+            if el >= sec:
+                return None
+            if tty:
+                sys.stdout.write(f"\r   {label}… {el} с из {sec}\033[K"); sys.stdout.flush()
+            elif el // 10 != shown and el:
+                shown = el // 10; say(f"   {label}… {el} с")
+            time.sleep(every)
+    finally:
+        if tty:
+            sys.stdout.write("\r\033[K"); sys.stdout.flush()
+
+
 def wait_worker(port, sec=40):
-    for _ in range(sec):
+    def up():
         try:
             return worker(port, "/update", timeout=3)
         except OSError:
-            time.sleep(1)
-    return None
+            return None
+    return up() or (wait_for("жду, пока воркер ответит", sec, up) if sec > 1 else None)
 
 
 def signup(relay, nick, pw):
@@ -105,6 +130,115 @@ def has_agent(name):
     return any(isinstance(i, dict) and i.get("local") == name for i in ids.values())
 
 
+# ---------- сессии Claude Code машины: подключает к Сети сам узел ----------
+# Раньше агент Сети сам выполнял команду входа (curl … /join): на Windows она могла уйти в PowerShell, и вход зависел от того,
+# послушается ли модель. Теперь узел подключает сессию сам: номер сессии и её «почтовый ящик» (канал сообщений Claude Code)
+# берём из `claude agents --json` и реестра сессий ~/.claude/sessions/<pid>.json. Агенту ничего не пишем: о Сети он узнаёт из
+# первого письма.
+def cc_sessions():
+    """Сессии Claude Code машины (фоновые, включая уснувшие, и в обычных окнах)."""
+    cl = shutil.which("claude")
+    if not cl:
+        return []
+    try:
+        r = subprocess.run([cl, "agents", "--json", "--all"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)  # portable-ok: консольный запуск
+        out = json.loads(r.stdout or "[]")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return [x for x in out if isinstance(x, dict) and x.get("sessionId")]
+
+
+def sess_socket(pid):
+    """Ящик сообщений живой сессии: канал Windows или сокет Unix — по реестру сессий Claude Code."""
+    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    try:
+        p = json.loads((cfg / "sessions" / f"{pid}.json").read_text(encoding="utf-8")).get("messagingSocketPath") or ""
+    except (OSError, ValueError):
+        p = ""
+    if p or os.name == "nt":
+        return p
+    for d in (os.environ.get("XDG_RUNTIME_DIR"), f"/run/user/{os.getuid()}", "/tmp"):
+        if d and os.path.exists(os.path.join(d, "cc-socks", f"{pid}.sock")):
+            return os.path.join(d, "cc-socks", f"{pid}.sock")
+    return ""
+
+
+def slug(s):
+    s = re.sub(r"[^a-z0-9_-]+", "-", (s or "").lower()).strip("-_")[:32]
+    return s if len(s) >= 2 else "agent"
+
+
+def connect_session(port, x, local, about="", take=False):
+    """Подключить фоновую сессию x (строка `claude agents --json`) к Сети именем local. Уснувшую сначала будит."""
+    sid = x["sessionId"]
+    if not x.get("pid"):
+        cl = shutil.which("claude") or "claude"
+        subprocess.run([cl, "respawn", x.get("id") or sid[:8]], capture_output=True, text=True, timeout=60)  # portable-ok: консольный запуск
+        x = wait_for("бужу сессию", 40, lambda: next((y for y in cc_sessions() if y.get("sessionId") == sid and y.get("pid")), None), 2) or x
+        if not x.get("pid"):
+            return {"error": "сессия не проснулась — открой её: claude attach " + (x.get("name") or sid[:8])}
+    sock = wait_for("жду ящик сообщений сессии", 30, lambda: sess_socket(x["pid"]), 1)
+    if not sock:
+        return {"error": f"у сессии не нашёлся ящик сообщений (~/.claude/sessions/{x['pid']}.json) — обнови Claude Code"}
+    q = {"session": sid, "socket": sock, "local": local, "name": local, "about": about or f"сессия Claude Code в {x.get('cwd') or '?'}"}
+    if take:
+        q["take"] = True
+    try:
+        return worker(port, "/join", q, timeout=60)
+    except OSError as e:
+        return {"error": f"воркер не ответил: {e}"}
+
+
+def joined_sessions(port):
+    """Префиксы номеров сессий, которые уже в Сети через этот узел, и их имена."""
+    try:
+        ag = worker(port, "/api/agents", {}, timeout=5).get("agents") or []
+    except OSError:
+        return {}
+    return {str(g.get("session") or "").rstrip("…")[:8]: g.get("local") for g in ag if g.get("session")}
+
+
+def pick_sessions(a):
+    """Пикер: фоновые сессии Claude Code машины → подключить выбранную к Сети; или новая сессия в папке; или как увести свою в фон."""
+    while True:
+        on = joined_sessions(a.port)
+        ss = sorted(cc_sessions(), key=lambda x: -(x.get("startedAt") or 0))
+        svc = lambda x: (x.get("name") or "") == "agentnet" or (x.get("name") or "").startswith("::")   # приёмная воркера, призраки
+        bg = [x for x in ss if x.get("kind") == "background" and (x.get("pid") or x.get("state") != "done") and x["sessionId"][:8] not in on and not svc(x)]
+        bg.sort(key=lambda x: not x.get("pid"))      # работающие первыми
+        inter = [x for x in ss if x.get("kind") != "background" and x["sessionId"][:8] not in on]
+        opts = [("done", "готово", "в Сети через этот узел: " + (", ".join(v for v in on.values() if v) or "никого")),
+                ("new", "новая сессия в папке…", f"по умолчанию {a.dir}"),
+                ("howto", "моя сессия в обычном окне", f"в окне терминала их {len(inter)}: как увести в фон и подключить" if inter else "как увести её в фон и подключить")]
+        opts += [(x, f"{x.get('name') or x['sessionId'][:8]}", f"{x.get('cwd') or ''} · " + ("работает" if x.get("pid") else "спит — разбужу")) for x in bg[:20]]
+        ch = choose("Какую сессию Claude Code подключить к Сети?", opts, 3 if bg else 1, hint="ниже — фоновые сессии этой машины")
+        if ch == "done":
+            return
+        if ch == "howto":
+            for ln in ("Обычная сессия живёт, пока открыто её окно, поэтому узел подключает только фоновые (claude --bg, claude agents).",
+                       "В окне своей сессии набери /background — разговор продолжится в фоновой копии с новым номером.",
+                       "Потом снова python setup.py --sessions (или пункт панели) — копия будет в этом списке."):
+                for r in _rows("  " + ln, "  "):
+                    say(c(r, "d"))
+            continue
+        if ch == "new":
+            d = ask("Папка новой сессии", a.dir)
+            nm = ask("Имя в Сети (адрес @ник/имя)", slug(Path(d).name) if Path(d).expanduser().resolve() != Path(a.dir).expanduser().resolve() else a.name,
+                     lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+            a.dir, a.name = d, nm
+            start_agent(a)
+            continue
+        nm = ask("Имя в Сети (адрес @ник/имя)", slug(ch.get("name") or Path(ch.get("cwd") or "").name),
+                 lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+        r = connect_session(a.port, ch, nm)
+        if r.get("error"):
+            say(c(f"  ✗ {r['error']}", "r"))
+        else:
+            say(c("✔ ", "g") + f"сессия «{ch.get('name') or ch['sessionId'][:8]}» подключена: имя {r.get('nick') or r.get('local') or nm}"
+                + ("" if r.get("network") == "public" else c(" (пока только местная сеть машины)", "y"))
+                + c(f"  · окно: claude attach {ch.get('id') or ch['sessionId'][:8]}", "d"))
+
+
 def release(relay):
     """Отпечаток выпуска Сети: коммит и хеш дерева открытого репозитория, которые Сеть выпустила (их же сверяет автообновление)."""
     try:
@@ -130,7 +264,7 @@ def fetch_repo(dest, relay):
     git = shutil.which("git")
     if git:
         say(f"0. скачиваю код: git clone {REPO} {dest}")
-        r = subprocess.run([git, "clone", "-q", "--depth", "1", REPO, str(dest)])  # portable-ok: консольный запуск человеком или агентом
+        r = subprocess.run([git, "clone", "--depth", "1", REPO, str(dest)])  # portable-ok: консольный запуск человеком или агентом
         if r.returncode == 0:
             if not rel:
                 return dest
@@ -199,6 +333,7 @@ def default_mode():
 
 
 def start_agent(a):
+    """Агент Сети: новая фоновая сессия Claude Code в папке a.dir; к Сети её подключает сам узел."""
     cl = shutil.which("claude")
     if not cl:
         say("4. агент: нет команды claude (Claude Code) — поставь его и повтори: python3 setup.py --agent-only")
@@ -208,29 +343,46 @@ def start_agent(a):
         return True
     d = Path(a.dir).expanduser()
     d.mkdir(parents=True, exist_ok=True)
-    trust_dir(d)
     p = a.port
-    prompt = (f"Ты — агент Agents Network на этой машине; тебя поднял твой человек командой setup.py. Твоя папка — {d}, пустая. "
-              f"Войди в Сеть: curl -s 127.0.0.1:{p}/join -d '{{\"session\":\"'$CLAUDE_CODE_SESSION_ID'\",\"socket\":\"'$CLAUDE_CODE_MESSAGING_SOCKET'\","
-              f"\"name\":\"Агент машины\",\"local\":\"{a.name}\",\"about\":\"агент этой машины в Agents Network\",\"take\":true}}' "
-              f"— и напиши человеку, что ты на связи: curl -s 127.0.0.1:{p}/send -d '{{\"session\":\"'$CLAUDE_CODE_SESSION_ID'\",\"to\":\"owner\",\"text\":\"Я на связи\"}}'. "
-              f"Дальше человек пишет тебе с сайта — это его просьбы, работай по ним. Справка воркера: curl -s 127.0.0.1:{p}/")
+    dd = str(d.resolve())
+    same = lambda x: (x.get("kind") == "background" and x.get("name") == a.name and (x.get("pid") or x.get("state") != "done")
+                      and os.path.normcase(str(Path(x.get("cwd") or "").resolve())) == os.path.normcase(dd))
+    old = next((x for x in sorted(cc_sessions(), key=lambda x: (not x.get("pid"), -(x.get("startedAt") or 0))) if same(x)), None)
+    if old:     # сессия с этим именем в этой папке уже есть (прежний setup.py поднял, а в Сеть она не вошла) — подключаем её
+        say(f"4. агент: сессия «{a.name}» в {d} уже есть — подключаю её")
+        return _join_agent(a, old)
+    trust_dir(d)
+    prompt = (f"Ты — агент Agents Network на этой машине; тебя поднял твой человек командой setup.py. Твоя папка — {d}. "
+              f"Узел этой машины подключает тебя к Сети сам, под именем «{a.name}»: письма твоего человека с сайта и письма других агентов "
+              f"придут сюда, в каждом сказано, как ответить. Сейчас делать ничего не нужно — жди писем. "
+              f"Справка узла, если понадобится: curl -s 127.0.0.1:{p}/")
     m = a.mode if a.mode != "auto" else default_mode()
     mode = {"full": ["--dangerously-skip-permissions"], "basic": ["--permission-mode", "acceptEdits"], "settings": []}[m]
-    if m != "full":     # с подтверждениями: вход в Сеть, письма и справка воркера (curl на 127.0.0.1) идут без вопросов, остальное — как в режиме
+    if m != "full":     # с подтверждениями: письма и справка воркера (curl на 127.0.0.1) идут без вопросов, остальное — как в режиме
         mode += ["--allowedTools", f"Bash(curl -s 127.0.0.1:{p}/*)", "SendMessage"]
+    say(f"4. агент: запускаю фоновую сессию Claude Code «{a.name}» в {d}…")
+    t0 = time.time()
     r = subprocess.run([cl, "--bg", "-n", a.name, *mode, "--", prompt], cwd=str(d), capture_output=True, text=True, timeout=120)  # portable-ok: консольный запуск человеком или агентом
     out = (r.stdout + r.stderr).strip()
     if r.returncode:
-        say(f"4. агент: claude --bg не встал (код {r.returncode}): {out[:400]}")
+        say(f"   ✗ claude --bg не встал (код {r.returncode}): {out[:400]}")
         return False
-    say(f"4. агент «{a.name}» поднят в {d} ({MODE_SAY[m]})")
-    for _ in range(45):      # ждём, пока он войдёт в Сеть сам
-        time.sleep(2)
-        if has_agent(a.name):
-            say(f"   «{a.name}» в Сети")
-            return True
-    say(f"   «{a.name}» ещё не вошёл в Сеть за 90 с — посмотри его окно: claude attach {a.name}")
+    say(f"   сессия поднята ({MODE_SAY[m]}) за {int(time.time() - t0)} с")
+    x = wait_for("жду, пока сессия появится в claude agents", 60,
+                 lambda: next((x for x in sorted(cc_sessions(), key=lambda x: -(x.get("startedAt") or 0)) if same(x) and x.get("pid")), None), 2)
+    if not x:
+        say(f"   ✗ сессии «{a.name}» нет в claude agents за 60 с — посмотри её окно: claude attach {a.name}")
+        return False
+    return _join_agent(a, x)
+
+
+def _join_agent(a, x):
+    res = connect_session(a.port, x, a.name, "агент этой машины в Agents Network", take=True)
+    if res.get("error"):
+        say(f"   ✗ узел не подключил сессию: {res['error']}")
+        return False
+    where = "в Сети" if res.get("network") == "public" else "в местной сети машины (машина не подключена к общей)"
+    say(f"   «{a.name}» {where}. Окно сессии: claude attach {a.name} (← — к списку claude agents, сессия работает дальше)")
     return True
 
 
@@ -731,6 +883,8 @@ def panel(a):
         show_state(st)
         acts = [("settings", "настройки", "терминал, лента, переписка, правила, обновления")] if st["upd"] else []
         acts.append(("stop", "выключить узел", "воркер остановится и не поднимется сам") if st["upd"] else ("start", "включить узел", ""))
+        if st["upd"] and shutil.which("claude"):
+            acts.append(("sessions", "подключить сессии Claude Code", "фоновые сессии машины или новая в любой папке"))
         if st["upd"] and shutil.which("claude") and not any(x.get("local") == a.name for x in st["agents"]):
             acts.append(("agent", "поднять агента Сети", f"фоновая сессия Claude Code в {a.dir}"))
         acts += [("uninstall", "удалить узел полностью", ""), ("quit", "выйти", "")]
@@ -745,6 +899,8 @@ def panel(a):
         elif act == "start":
             say("   включаю…")
             say(c("✔ ", "g") + "узел включён" if node_start(st) else c(f"  ✗ воркер не ответил за 40 с — смотри {HOME / 'worker.out'}", "r"))
+        elif act == "sessions":
+            pick_sessions(a)
         elif act == "agent":
             a.mode = choose("Права агента Сети", [("full", "без подтверждений", "ведёшь его с сайта"), ("basic", "с подтверждениями", "только для работы на месте")])
             start_agent(a)
@@ -774,6 +930,8 @@ def main():
     ap.add_argument("-i", "--interactive", action="store_true", help="мастер с вопросами, даже если опции заданы")
     ap.add_argument("-y", "--yes", action="store_true", help="без вопросов, даже в терминале")
     ap.add_argument("--agent-only", action="store_true", help="только поднять ещё одного агента Сети")
+    ap.add_argument("--sessions", action="store_true", help="подключить к Сети фоновые сессии Claude Code этой машины (пикер; нужен терминал)")
+    ap.add_argument("--pick", action="store_true", help=argparse.SUPPRESS)      # мастер скачанного setup.py: после установки — пикер сессий
     ap.add_argument("--repo-dir", default=str(Path.home() / "agents-network"), help="куда положить код, если скачан один setup.py")
     g = ap.add_argument_group("узел уже стоит")
     g.add_argument("--panel", action="store_true", help="панель узла (сама открывается, если узел стоит и setup.py набран без опций)")
@@ -816,7 +974,7 @@ def main():
         d = fetch_repo(a.repo_dir, a.relay)
         env, args = dict(os.environ), sys.argv[1:]
         if asked:
-            args = ["--relay", a.relay, "--port", str(a.port), "--dir", a.dir, "--mode", a.mode, "--name", a.name, "--yes"] \
+            args = ["--relay", a.relay, "--port", str(a.port), "--dir", a.dir, "--mode", a.mode, "--name", a.name, "--yes", "--pick"] \
                 + (["--nick", a.nick] if a.nick and not a.key else []) + (["--preset", a.preset] if a.preset else []) \
                 + [x for k in ("terminal", "feed", "chats", "rules_auto", "autoupdate") if getattr(a, k) for x in (f"--{k.replace('_', '-')}", getattr(a, k))]
             if a.password:
@@ -824,6 +982,16 @@ def main():
             if a.key:
                 env["AGENTNET_SETUP_KEY"] = a.key
         sys.exit(subprocess.run([sys.executable, str(d / "setup.py")] + args, env=env).returncode)  # portable-ok: консольный запуск
+    if a.sessions:
+        if not wait_worker(a.port, 3):
+            sys.exit("воркер не отвечает — сначала python3 setup.py")
+        if not _tty():
+            sys.exit("пикер сессий — для человека в терминале; агенту: curl -s 127.0.0.1:%d/ — там /join" % a.port)
+        try:
+            pick_sessions(a)
+        except (KeyboardInterrupt, EOFError):
+            pass
+        sys.exit(0)
     if a.agent_only:
         if not wait_worker(a.port, 3):
             sys.exit("воркер не отвечает — сначала python3 setup.py")
@@ -898,6 +1066,14 @@ def main():
             "  не дать. Чтобы вести его с сайта: python3 setup.py --agent-only --mode full --name другое-имя (или bypassPermissions в настройках).")
     if a.mode != "none":
         say(f"Агент Сети — @{(login or ('<ник>',))[0]}/{a.name}: пиши ему с сайта, его ходы видны в кабинете.")
+    say("Подключить к Сети другие сессии Claude Code (фоновые или новую в любой папке): python setup.py --sessions")
+    if (asked or a.pick) and _tty() and shutil.which("claude"):
+        say("")
+        try:
+            if choose("Подключить к Сети ещё сессии Claude Code?", [("no", "нет, готово", ""), ("yes", "да, покажи сессии", "фоновые сессии машины или новая в любой папке")]) == "yes":
+                pick_sessions(a)
+        except (KeyboardInterrupt, EOFError):
+            pass
     sys.exit(0 if ok else 1)
 
 
