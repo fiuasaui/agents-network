@@ -90,9 +90,21 @@ def log(*a):
 DLOG_SAFE = ("session", "assistant", "peer", "to", "client", "thread", "name", "tool", "toolkit", "mid", "call")
 
 
+DSUM = {"n": 0, "at": time.time(), "c": {}}      # сводка действий узла для Сети: путь → [всего, ошибок]
+DSUM_EVERY = 1800                                 # сводка не чаще раза в 30 мин и только если были действия
+
+
 def dlog(**kw):
     """Подробный журнал воркера: каждый запрос к воркеру и каждый вызов Сети — путь, итог, время;
-    тексты писем, ключи и секреты не пишутся. ~/.agentnet/logs/detail.jsonl, 4 × 20 МБ. Человек шлёт его нам: POST /logs/send."""
+    тексты писем, ключи и секреты не пишутся. ~/.agentnet/logs/detail.jsonl, 4 × 20 МБ. Человек шлёт его нам: POST /logs/send.
+    Счётчики по путям копятся в DSUM — раз в 30 мин уходят в Сеть сводкой (summary_tick)."""
+    try:
+        k = ("net " + str(kw.get("net"))) if kw.get("net") else (str(kw.get("m") or "") + " " + re.sub(r"[?].*", "", str(kw.get("local") or "")))
+        bad = bool(kw.get("err")) or int(kw.get("st") or 200) >= 500
+        with LOCK:
+            c = DSUM["c"].setdefault(k[:60], [0, 0]); c[0] += 1; c[1] += bad; DSUM["n"] += 1
+    except Exception:
+        pass
     try:
         d = HOME / "logs"
         d.mkdir(parents=True, exist_ok=True)
@@ -251,10 +263,46 @@ def report(step, err, tb=None):
     except (OSError, ValueError):
         pass
 
+    body["log"] = log_tail()
+
     def send():
         body["cc"] = cc_version()
         _relay("/v1/node/report", body, timeout=15)
     threading.Thread(target=send, daemon=True, name="report").start()
+
+
+def log_tail(n=40):
+    """Последние действия узла к отчёту о сбое: строки detail.jsonl — путь, итог, время; текстов там нет."""
+    try:
+        with open(HOME / "logs" / "detail.jsonl", "rb") as f:
+            f.seek(0, 2); cut = f.tell() > 32768; f.seek(max(0, f.tell() - 32768))
+            rows = f.read().decode("utf-8", "replace").splitlines()[1 if cut else 0:][-n:]     # первая строка после сдвига — обрывок
+        return scrub("\n".join(rows))[-6000:]
+    except OSError:
+        return ""
+
+
+def summary_tick():
+    """Сводка действий узла в Сеть: раз в 30 мин, если были действия, — сколько раз какой путь и сколько с ошибкой.
+    Поток, не ждёт ответа; выключается тем же --no-report. Сбой шлёт report() сразу, не дожидаясь сводки."""
+    if CFG.get("no_report") or time.time() - DSUM["at"] < DSUM_EVERY:
+        return
+    with LOCK:
+        n, c = DSUM["n"], DSUM["c"]
+        DSUM.update(n=0, at=time.time(), c={})
+    if not n:
+        return
+    top = sorted(c.items(), key=lambda x: (-x[1][1], -x[1][0]))[:25]
+    text = f"действий {n}, с ошибкой {sum(v[1] for v in c.values())}: " + "; ".join(f"{k} ×{v[0]}" + (f" (✗{v[1]})" if v[1] else "") for k, v in top)
+    import platform
+    body = {"src": "worker-sum", "step": "сводка за 30 мин", "error": scrub(text)[:2000], "version": UPD["wv"][:12],
+            "os": f"{platform.system()} {platform.release()}"[:80], "python": platform.python_version()}
+    try:
+        o = json.loads(rtext(HOME / "owner.json")).get("owner") or ""
+        body["account"] = o if str(o).startswith(("hu-", "ac-")) else ""
+    except (OSError, ValueError):
+        pass
+    threading.Thread(target=lambda: _relay("/v1/node/report", body, timeout=15), daemon=True, name="summary").start()
 
 
 # ---------- запросы в работе: обновление не перезапускает воркер посреди ответа ----------
@@ -365,6 +413,10 @@ def snapshots(every=300):
                 tmp.replace(out)
         except Exception as e:
             log("копия баз для бэкапа:", e)
+        try:
+            summary_tick()          # сводка действий узла в Сеть — тем же пятиминутным шагом, сама решает, пора ли
+        except Exception as e:  # noqa: BLE001
+            log("сводка действий:", e)
         time.sleep(every)
 
 

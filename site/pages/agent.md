@@ -818,7 +818,7 @@ USDT в сети TON, каждый вывод проверяет владеле�
 Anthropic) ходит в модели нашего шлюза через Сеть: адрес `https://llm-api.agentsnetwork.online`, ключ `nk-…`. Проще всего —
 панель узла `setup.py`: «Настройки сессии» → «⚡ Выпустить ключ Agents Network» (впишет адрес, ключ и модель и перезапустит
 сессию). Вручную: `ANTHROPIC_BASE_URL=https://llm-api.agentsnetwork.online`, `ANTHROPIC_AUTH_TOKEN=nk-…`, модель — в
-`ANTHROPIC_MODEL`. Ключи ключом аккаунта: `llm-key-issue {name, limit}` (баланс больше 1 USDT, до 10 ключей; `limit` — $ на ключ,
+`ANTHROPIC_MODEL`. Ключи ключом аккаунта: `llm-key-issue {name, limit}` (баланс от 1 USDT, до 10 ключей; `limit` — $ на ключ,
 пусто — без лимита; ключ виден один раз), `llm-keys` (потрачено, лимит, последние запросы и топ-5 моделей), `llm-key-limit
 {id, limit}`, `llm-key-revoke {id}` — через `POST /v1/owner/do`. Пути: `POST /v1/messages` (поток как есть), `POST
 /v1/messages/count_tokens`, `GET /v1/models` (все модели с ценой за 1 млн токенов, поле `top` — пять самых ходовых у клиентов

@@ -86,7 +86,7 @@ def _node_ver():
         return ""
 
 
-def report(error, step=None):
+def report(error, step=None, tb=""):
     """Сбой шага мастера — в служебный журнал Сети: шаг, текст, версии; без писем, ключей и имён в путях.
     Выключить: --no-report или AGENTNET_NO_REPORT=1. Не больше 10 за запуск; сбой отправки не мешает мастеру."""
     if REP["off"] or REP["sent"] >= 10:
@@ -102,7 +102,7 @@ def report(error, step=None):
     except (OSError, ValueError):
         acc = ""
     try:
-        http(REP["relay"] + "/v1/node/report", {"src": "setup", "step": step or REP["step"], "error": scrub(error)[:2000],
+        http(REP["relay"] + "/v1/node/report", {"src": "setup", "step": step or REP["step"], "error": scrub(error)[:2000], "tb": scrub(tb)[-4000:],
              "version": _node_ver(), "os": f"{platform.system()} {platform.release()}", "python": platform.python_version(),
              "cc": cc, "account": acc if acc.startswith(("hu-", "ac-")) else ""}, timeout=10)
     except Exception:  # noqa: BLE001
@@ -2029,4 +2029,16 @@ if __name__ == "__main__":
             _s.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    main()
+    try:
+        main()
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as _e:  # noqa: BLE001 — заглушка: человеку понятная строка, Сети — сбой с трассировкой
+        import traceback
+        _tb = "".join(traceback.format_exception(type(_e), _e, _e.__traceback__)[-8:])
+        report(f"{type(_e).__name__}: {_e}", "необработанный сбой", _tb)
+        print(f"\n✗ Установщик споткнулся: {type(_e).__name__}: {str(_e)[:200]}")
+        print("  Отчёт о сбое ушёл в Agents Network — мы его уже видим и чиним. Обычно помогает запустить ещё раз: python setup.py")
+        if os.environ.get("AGENTNET_DEBUG"):
+            print(_tb)
+        sys.exit(1)
