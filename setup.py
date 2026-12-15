@@ -1231,7 +1231,7 @@ def manual(a):
             ("on", "вписывать и обновлять", "воркер сам ведёт блок правил Сети в файлах памяти сессий Claude Code")]),
         ("autoupdate", "Обновления воркера", [
             ("off", "только вручную", "git pull в ~/agents-network и python3 setup.py, когда решишь"),
-            ("on", "ставить самому", "из открытого репозитория раз в 6 ч, только версию с отпечатком Сети")])]
+            ("on", "ставить самому", "раз в 6 ч из открытого репозитория, только выпуск Сети; новый код встаёт без твоего просмотра")])]
     i = 0
     while i < len(qs):
         k, title, opts = qs[i]
@@ -1558,7 +1558,7 @@ def panel_settings(st, a):
              ("feed", "лента", [True, False], bool(cfg.get("feed", True)), "ходы агентов этой машины видны в кабинете"),
              ("chats", "переписка", ["сайт", "панель"], "сайт" if me.get("chats_on_site") else "панель", "где пишешь агентам: на сайте или только в панели машины"),
              ("rules_auto", "правила", [True, False], bool(me.get("rules_auto")), "воркер ведёт блок правил Сети в CLAUDE.md агентов"),
-             ("autoupdate", "обновления", [True, False], bool((st.get("upd") or {}).get("autoupdate", cfg.get("autoupdate", True))), "раз в 6 ч, только версию с отпечатком Сети")]
+             ("autoupdate", "обновления", [True, False], bool((st.get("upd") or {}).get("autoupdate", cfg.get("autoupdate", True))), "раз в 6 ч, только выпуск Сети; новый код встаёт без твоего просмотра")]
     if st.get("auto") is not None:
         items.append(("auto", "автозапуск", [True, False], st["auto"], when_up(st) or "поднимать узел самому"))
     ch = toggles("Настройки", items)
