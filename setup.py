@@ -553,31 +553,44 @@ def sess_settings(a, x):
     rows = {"url": ("адрес API", "Anthropic", "куда сессия шлёт запросы; пусто — Anthropic или то, что в настройках Claude Code машины"),
             "key": ("ключ", "как у машины", "ключ этого адреса"),
             "model": ("модель", "как у машины", "имя модели у провайдера; окно 1M допишу сам")}
-    NK = ("nk", "  ⚡ Выпустить ключ Agents Network", "модели нашего шлюза с оплатой с баланса Сети: ключ, адрес и модель впишу сам, лимит ключа — твой")
+    NK = ("nk", "⚡ Выпустить ключ Agents Network", "модели нашего шлюза с оплатой с баланса Сети: ключ, адрес и модель впишу сам, лимит ключа — твой", 9)
     nm = x.get("name") or x["sessionId"][:8]
-    i = 0
+    show = lambda k: (mask(v[k]) if k == "key" else v[k][:34] + ("[1m]" if k == "model" else "")) if v[k] else rows[k][1]
+
+    def provider():
+        """Подменю «Провайдер»: адрес, ключ, модель — одна настройка по смыслу. Enter на строке — ввести новое."""
+        i = 0
+        while True:
+            opts = [(k, ("•" if v[k] != old[k] else " ") + rows[k][0].ljust(10) + show(k), rows[k][2]) for k in rows]
+            try:
+                k = choose(f"Провайдер сессии «{nm}»", opts, i, hint="Enter — изменить", echo=False)
+            except Back:
+                return
+            i = list(rows).index(k)
+            try:
+                s = ask(f"{rows[k][0].capitalize()} (Enter — не менять, «-» — {rows[k][1]})", "", url_ok if k == "url" else None, secret=(k == "key"))
+            except Back:
+                s = ""
+            if _tty():      # строку ввода убираем — пикер встаёт на прежнее место
+                sys.stdout.write("\033[1A\r\033[J"); sys.stdout.flush()
+            if s:
+                v[k] = "" if s == "-" else (_nosfx(s) if k == "model" else s.rstrip("/") if k == "url" else s)
+
     while True:
-        show = lambda k: (mask(v[k]) if k == "key" else v[k][:34] + ("[1m]" if k == "model" else "")) if v[k] else rows[k][1]
-        opts = [(k, ("•" if v[k] != old[k] else " ") + rows[k][0].ljust(10) + show(k), rows[k][2]) for k in rows] + [NK]
+        pv = (v["url"] or "Anthropic")[:30] + (" · " + v["model"][:24] if v["model"] else "")
+        opts = [("prov", ("•" if v != old else " ") + "Провайдер".ljust(10) + pv, "адрес API, ключ и модель"),
+                (HEAD, "", ""), NK]
         try:
-            k = choose(f"Настройки сессии «{nm}»", opts, i, hint="Enter — изменить" + ("  при выходе сохраню и перезапущу" if v != old else ""), echo=False)
+            k = choose(f"Настройки сессии «{nm}»", opts, 0, hint="при выходе сохраню и перезапущу" if v != old else "", echo=False)
         except Back:
             break
-        if k == "nk":
-            got = net_key(nm)
-            if got:
-                v.update(got)
-                break       # ключ показан один раз — сохраняем сразу
+        if k == "prov":
+            provider()
             continue
-        i = list(rows).index(k)
-        try:
-            s = ask(f"{rows[k][0].capitalize()} (Enter — не менять, «-» — {rows[k][1]})", "", url_ok if k == "url" else None, secret=(k == "key"))
-        except Back:
-            s = ""
-        if _tty():      # строку ввода убираем — пикер встаёт на прежнее место
-            sys.stdout.write("\033[1A\r\033[J"); sys.stdout.flush()
-        if s:
-            v[k] = "" if s == "-" else (_nosfx(s) if k == "model" else s.rstrip("/") if k == "url" else s)
+        got = net_key(nm)
+        if got:
+            v.update(got)
+            break       # ключ показан один раз — сохраняем сразу
     if v == old:
         return False
     say("   сохраняю и перезапускаю сессию…")
@@ -937,6 +950,11 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
     Пункты — одной строкой каждый, пояснение — только у выбранного, под списком; все строки уже окна, поэтому стереть меню
     можно точно."""
     sel = [j for j, o in enumerate(opts) if o[0] is not HEAD]
+    num = {j: (o[3] if len(o) > 3 else None) for j, o in enumerate(opts)}      # 4-е поле — свой номер пункта
+    nums, used = {}, set(v for v in num.values() if v)
+    for k_, j in enumerate(sel):
+        n_ = num[j] or next(d for d in range(k_ + 1, 100) if d not in used and d not in nums)
+        nums[n_] = j
     i = min(default, len(opts) - 1)
     if i not in sel:
         i = next((j for j in sel if j > i), sel[0])
@@ -947,12 +965,12 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
     shown = [0]
     def draw():
         rows = []
-        for j, (v, lab, _d) in enumerate(opts):
+        for j, (v, lab, _d, *_n) in enumerate(opts):
             if v is HEAD:
-                rows += [c(r, "d") for r in _rows("   ── " + lab + " ──", "      ")]
+                rows += [c(r, "d") for r in _rows("   ── " + lab + " ──" if lab else "   " + "─" * 30, "      ")]
                 continue
-            k = sel.index(j)
-            n = f"{k + 1}. " if k < 9 else "   "
+            k = next(d for d, jj in nums.items() if jj == j)
+            n = f"{k}. " if k <= 9 else "   "
             rows += _rows((f" {c('❯', 'c')} {n}{c(lab, 'b')}" if j == i else f"   {n}{lab}"), "      ")
         desc = opts[i][2]
         rows += [c(r, "d") for r in _rows("      " + desc, "      ")] if desc else [""]
@@ -973,8 +991,8 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
             if back and k in ("back", "0"):
                 went_back = True
                 break
-            if k.isdigit() and 1 <= int(k) <= min(9, len(sel)):
-                i = sel[int(k) - 1]
+            if k.isdigit() and int(k) in nums:
+                i = nums[int(k)]
                 break
             if k in ("up", "down"):
                 i = sel[(sel.index(i) + (1 if k == "down" else -1)) % len(sel)]
@@ -983,12 +1001,12 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
             wipe(shown[0]); draw()
     except (ImportError, OSError):            # клавиши не читаются — номером
         while True:
-            s = input(f"   номер [{sel.index(i) + 1}]" + (", 0 — назад" if back else "") + ": ").strip()
+            s = input(f"   номер [{next(d for d, jj in nums.items() if jj == i)}]" + (", 0 — назад" if back else "") + ": ").strip()
             if back and s == "0":
                 went_back = True
                 break
-            if not s or (s.isdigit() and 1 <= int(s) <= len(sel)):
-                i = sel[int(s) - 1] if s else i
+            if not s or (s.isdigit() and int(s) in nums):
+                i = nums[int(s)] if s else i
                 break
         shown[0] += 1
     wipe(shown[0] + len(head))
