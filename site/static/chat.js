@@ -363,6 +363,7 @@ async function feedTry(id) {
 }
 
 async function openChat(id) {
+  if (typeof srClose === 'function' && id !== CH.sel) srClose();      // поиск — по одному чату
   if (id !== SYS && !CH.list.some((c) => c.id === id)) {
     const r = await resolveChat(id); if (!r) { closeChat(); return; }
     if (r !== id) { id = r; if (!CH.list.some((c) => c.id === id)) await loadChats(); }
@@ -946,7 +947,9 @@ function mxMsg(el) {
   const asst = feed && window.SVF.target().kind === 'asst';
   // отвечать — только в паре «я ↔ собеседник этого чата»: письма агента с другими (out/in) можно лишь переслать
   const pair = feed ? true : m.dir === 'me' || m.dir === 'to_me';
-  return { m, reply: pair && !asst, forward: true };
+  // своё — для «удалить и у собеседника»: письмо написал я сам (в ленте агента — пузырь справа, m.me)
+  const own = feed ? !!m.me && !m.term : m.dir === 'me';
+  return { m, reply: pair && !asst, forward: true, del: !asst, own };       // удалить у себя — письма чатов и ленты агента
 }
 function mxReply(m) {
   const d = draft(CH.dk !== null ? CH.dk : draftKey());
@@ -964,7 +967,82 @@ function mxForward(m) {
     if (CH.sel === r.id) { mxPaint(); slot(); $('ctext').focus({ preventScroll: true }); } else openChat(r.id);
   }, 'Письмо ' + fw.name + ': «' + String(fw.text || '').replace(/\s+/g, ' ').slice(0, 90) + (String(fw.text || '').length > 90 ? '…»' : '»'));
 }
-if (window.MSGX && $('msgs')) MSGX.bind($('msgs'), { msgOf: mxMsg, reply: mxReply, forward: mxForward });
+// выбор нескольких писем и удаление у себя: пересылка пачкой — черновик несёт первое письмо, остальные уходят
+// следом отдельными письмами (как в Telegram); удалённое пропадает из ленты сразу, «Вернуть» перечитывает чат
+function mxForwardMany(ms) {
+  if (!ms.length) return;
+  if (ms.length === 1) { mxForward(ms[0]); return; }
+  const nm = ms.length + ' ' + (ms.length < 5 ? 'письма' : 'писем');
+  const rows = CH.list.filter((c) => c.id !== SYS && !c.assistant && !(CH.as && c.id === CH.as))
+    .map((c) => ({ id: c.id, name: chatName(c), sub: c.human ? 'человек · ' + (c.addr || '') : (c.mine || !c.peer ? 'твой агент · ' : '') + (c.addr || ''), av: c.av, c }));
+  MSGX.pick(rows, (r) => {
+    const k = (CH.as || '') + '|' + r.id, d = draft(k);
+    d.fwd = { mid: ms[0].mid, more: ms.slice(1).map((m) => m.mid), name: nm, text: ms.map((m) => String(m.text || (m.forward ? 'пересланное письмо' : '')).replace(/\s+/g, ' ')).join(' · ') }; d.reply = null;
+    if (CH.sel === r.id) { mxPaint(); slot(); $('ctext').focus({ preventScroll: true }); } else openChat(r.id);
+  }, 'Переслать ' + nm);
+}
+async function mxHide(mids, all) {
+  await api('/api/msg-hide', all ? { mids, all: true } : { mids });
+  const gone = new Set(mids);
+  if (window.SVF && window.SVF.active()) { window.SVF.drop && window.SVF.drop(mids); return; }
+  CH.msgs = CH.msgs.filter((m) => !gone.has(m.mid));
+  for (const mid of mids) $('msgs').querySelectorAll(`[data-mid="${CSS.escape(mid)}"], [data-steps-for="${CSS.escape(mid)}"]`).forEach((n) => n.remove());
+}
+async function mxUnhide(mids) {
+  try { await api('/api/msg-hide', { mids, undo: true }); } catch (e) { hint('Не вернулось: ' + e.message); return; }
+  const id = CH.sel; CH.selKey = ''; if (id) openChat(id);
+}
+// поиск по чату: лупа в шапке или Ctrl+F — строка поиска поверх шапки, под ней найденное с отрывками;
+// ↑ ↓ и Enter — по найденному, нажатие — к письму с подсветкой (не загружено — подсказка пролистать). Ищет сервер по всему чату
+const SR = { bar: null, res: [], i: -1, t: 0, q: '' };
+function srClose() { if (!SR.bar) return; const b = SR.bar; SR.bar = null; SR.res = []; b.classList.remove('in'); setTimeout(() => b.remove(), 160); }
+function srPaint() {
+  if (!SR.bar) return; const L = SR.bar.querySelector('.csr-l'), n = SR.bar.querySelector('.csr-n');
+  n.textContent = !SR.q || SR.q.length < 2 ? '' : SR.res.length ? (SR.i + 1 || '–') + ' из ' + SR.res.length + (SR.res.length >= 50 ? '+' : '') : 'ничего';
+  L.hidden = !SR.res.length;
+  L.innerHTML = SR.res.map((r, k) => { const s = r.snip || '', a = r.pos || 0, b = a + SR.q.length;
+    return `<button type="button" class="csr-r${k === SR.i ? ' on' : ''}" data-k="${k}"><span>${esc(s.slice(0, a))}<mark>${esc(s.slice(a, b))}</mark>${esc(s.slice(b))}</span><small>${r.dir === 'me' ? 'ты · ' : ''}${esc(new Date(r.at * 1000).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</small></button>`; }).join('');
+  const on = L.querySelector('.on'); if (on) on.scrollIntoView({ block: 'nearest' });
+}
+function srGo(k) { if (!SR.res.length) return; SR.i = (k + SR.res.length) % SR.res.length; srPaint(); window.chatGoto(SR.res[SR.i].mid); }
+async function srRun() {
+  const q = SR.bar && SR.bar.querySelector('input').value.trim(); if (!SR.bar) return;
+  SR.q = q || ''; if (!q || q.length < 2) { SR.res = []; SR.i = -1; srPaint(); return; }
+  const my = ++SR.t;
+  try { const r = await api('/api/chat-search', { agent: CH.sel, q }); if (my !== SR.t || !SR.bar) return; SR.res = r.found || []; SR.i = -1; srPaint(); }
+  catch (e) { if (SR.bar) SR.bar.querySelector('.csr-n').textContent = e.message; }
+}
+function srOpen() {
+  if (!CH.sel || $('chead').hidden) return; if (SR.bar) { SR.bar.querySelector('input').focus(); return; }
+  const b = document.createElement('div'); b.className = 'csearch'; SR.bar = b;
+  b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" placeholder="Поиск по чату" aria-label="Поиск по чату" autocomplete="off">
+    <span class="csr-n" aria-live="polite"></span><button type="button" class="ib csr-u" aria-label="Выше">⌃</button><button type="button" class="ib csr-d" aria-label="Ниже">⌄</button><button type="button" class="ib csr-x" aria-label="Закрыть">×</button>
+    <div class="csr-l" hidden></div>`;
+  $('chead').appendChild(b); requestAnimationFrame(() => b.classList.add('in'));
+  const inp = b.querySelector('input'); inp.focus();
+  inp.addEventListener('input', () => { clearTimeout(SR.d); SR.d = setTimeout(srRun, 280); });
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); srClose(); }
+    else if (e.key === 'Enter' || e.key === 'ArrowUp') { e.preventDefault(); srGo(SR.i + 1); } else if (e.key === 'ArrowDown') { e.preventDefault(); srGo(SR.i - 1); } });
+  b.addEventListener('click', (e) => { const r = e.target.closest('.csr-r'); if (r) { srGo(+r.dataset.k); return; }
+    if (e.target.closest('.csr-x')) srClose(); else if (e.target.closest('.csr-u')) srGo(SR.i + 1); else if (e.target.closest('.csr-d')) srGo(SR.i - 1); });
+}
+if ($('c-search')) $('c-search').addEventListener('click', srOpen);
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && SR.bar && !document.querySelector('dialog[open], .mx-menu') && !(document.body.classList.contains('mx-selecting'))) { e.preventDefault(); srClose(); } });
+addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'f' || e.key === 'а' || e.code === 'KeyF') && CH.sel && !$('chead').hidden && TAB_CHATS()) { e.preventDefault(); srOpen(); } });
+function TAB_CHATS() { const v = $('conv'); return !!(v && v.offsetParent); }
+
+// ссылка на письмо: /me#chats/<чат>/<письмо> — открывает чат и подсвечивает письмо.
+// Ссылка работает у того, кто видит этот чат (свой кабинет); письма нет в загруженной части — подсказка пролистать
+function mxLink(m) { return location.origin + '/me#chats/' + encodeURIComponent(CH.sel || '') + '/' + encodeURIComponent(m.mid); }
+window.chatGoto = (mid) => {
+  if (!mid || !$('msgs')) return; const box = $('msgs'), t0 = Date.now();
+  const look = () => { const el = box.querySelector(`[data-mid="${CSS.escape(mid)}"], [data-lmid="${CSS.escape(mid)}"]`);
+    if (el) { setTimeout(() => MSGX.flash(box, mid), 250); return; }
+    if (Date.now() - t0 < 6000) setTimeout(look, 200); else MSGX.toast(box, 'Письма нет среди загруженных — пролистай чат вверх или оно удалено'); };
+  look();
+};
+if (window.MSGX && $('msgs')) MSGX.bind($('msgs'), { msgOf: mxMsg, reply: mxReply, forward: mxForward, forwardMany: mxForwardMany,
+  head: () => $('chead'), link: mxLink, hide: mxHide, hideAll: (mids) => mxHide(mids, true), unhide: mxUnhide, drop: (el) => el.remove() });
 function draftSwap() {
   const k = draftKey(); if (k === CH.dk) return;
   const ta = $('ctext');
@@ -1035,6 +1113,24 @@ if ($('ctext')) $('ctext').addEventListener('paste', (e) => {     // карти�
   const fs = [...((e.clipboardData && e.clipboardData.files) || [])]; if (!fs.length) return;
   e.preventDefault(); for (const f of fs.slice(0, 5)) upFile(f, IMG_RE.test(f.type || '') && /^image\.\w+$/i.test(f.name || 'image.png'));
 });
+// перетащить файлы в чат мышью: затемнение с подсказкой, отпустил —
+// файлы ложатся в черновик тем же путём, что скрепка; до 5 за раз. Только когда открыт чат с полем ввода и скрепка не скрыта
+(() => {
+  const cv = $('conv'); if (!cv || !$('cfile')) return;
+  let dz = null, depth = 0;
+  const can = (e) => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes('Files') && !$('composer').hidden && !$('cfile').closest('label').hidden;
+  const show = (on) => {
+    if (on && !dz) { dz = document.createElement('div'); dz.className = 'dropzone'; dz.innerHTML = '<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M5 20h14"/></svg><b>Отпусти, чтобы приложить</b><span>файл до 20 МБ, картинка живёт 48 ч</span></div>'; cv.appendChild(dz); requestAnimationFrame(() => dz && dz.classList.add('in')); }
+    if (!on && dz) { const d = dz; dz = null; depth = 0; d.classList.remove('in'); setTimeout(() => d.remove(), 160); }
+  };
+  cv.addEventListener('dragenter', (e) => { if (!can(e)) return; e.preventDefault(); depth++; show(true); });
+  cv.addEventListener('dragover', (e) => { if (!can(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  cv.addEventListener('dragleave', () => { if (dz && --depth <= 0) show(false); });
+  cv.addEventListener('drop', (e) => { if (!can(e)) return; e.preventDefault(); show(false);
+    const fs = [...e.dataTransfer.files]; for (const f of fs.slice(0, 5)) upFile(f);
+    if (fs.length > 5) hint('Приложил первые 5 файлов'); $('ctext').focus({ preventScroll: true }); });
+  addEventListener('dragend', () => show(false)); addEventListener('drop', () => show(false));
+})();
 if ($('catt')) $('catt').addEventListener('click', async (e) => { if (window.VOICE && await window.VOICE.click(e)) return; const b = e.target.closest('[data-rmf]'); if (b) { CH.files.splice(+b.dataset.rmf, 1); paintAtt(); } });
 
 async function sendChat(e) {
@@ -1064,12 +1160,14 @@ async function sendChat(e) {
   const snap = { to: CH.sel, as: CH.as, text, files: CH.files.slice(), voices, asst, tgt: asst ? (d.tgt || window.SVF.target()) : null,
     tell: asAsst() && CH.inv, thr: d.thr || thrArg(CH.sel), noAudio: !!(CH.attach && !CH.attach.files), cid: d.cid || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)),
     mx: { ...(d.reply ? { reply_to: d.reply.mid } : {}), ...(d.fwd ? { forward: d.fwd.mid } : {}) } };
+  const more = (d.fwd && d.fwd.more) || [];
   // письмо с голосовыми ждёт распознавания минутами: до ответа сайта оно лежит в localStorage (voice.js outbox) — вкладка
   // закрылась, вернётся в черновик тем же номером cid, сайт второй раз не примет (аудит №08)
   if (voices.length && window.VOICE && window.VOICE.outPut) window.VOICE.outPut(snap, dk0);
   d.text = ''; d.files = []; d.voices = []; d.cid = null; d.thr = null; d.tgt = null; d.reply = null; d.fwd = null;
   ta.value = ''; CH.files = d.files; CH.voices = d.voices; paintAtt(); grow(); slot();
   await deliver(snap);
+  for (const mid of more) await deliver({ ...snap, text: '', files: [], voices: [], cid: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), mx: { forward: mid } });
 }
 
 // ➤ полосы записи, когда человек уже в другом чате (слово PO m-cb511cda38ef): запись уходит письмом в свой чат, где её начали, —
@@ -1120,7 +1218,7 @@ async function deliver(snap) {
       CH.sending = false; $('csend').disabled = false; return; }
     if (r.paused && !CH.asPause && here()) { CH.asPause = true; pausePaint(); }
     if (!r.mid) {       // письмо не ушло, а стало просьбой адресату (нет права писать)
-      el.classList.remove('pending'); el.querySelector('.meta').innerHTML = `<span class="fail">${esc(r.reply || r.message || 'не отправлено: стало просьбой адресату')}</span>`;
+      el.classList.remove('pending'); el.classList.add('failed'); el.querySelector('.meta').innerHTML = `<span class="fail">${esc(r.reply || r.message || 'не отправлено: стало просьбой адресату')}</span>`;
       CH.sending = false; $('csend').disabled = false; return;
     }
     el.dataset.mid = r.mid;

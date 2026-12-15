@@ -510,6 +510,36 @@ def attach(x):
     say("")
 
 
+def net_key(nm):
+    """«Выпустить ключ Agents Network»: ключ «nk-…» на модели нашего шлюза с оплатой с баланса Сети.
+    Ключ аккаунта машины — из ~/.agentnet/owner.json; лимит ключа спрашиваем; модель — пять самых ходовых за сутки или своя.
+    → {url, key, model} или None (передумал, ошибка — сказано человеку)."""
+    try:
+        o = json.loads((HOME / "owner.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        note(c("  ✗ машина не подключена к Сети — сначала «Подключить к сети» (ключ аккаунта)", "r"))
+        return None
+    try:
+        lim = ask("Лимит ключа в $ (Enter — без лимита; поменять можно в кабинете)", "", lambda s: None if not s or re.fullmatch(r"\d+([.,]\d+)?", s) else "число, например 5 или 0.5")
+    except Back:
+        return None
+    r = http(REP["relay"] + "/v1/owner/do", {"owner": o.get("owner"), "owner_secret": o.get("owner_secret"), "action": "llm-key-issue",
+                                            "args": {"name": f"сессия {nm}"[:60], "limit": lim}})
+    if not r.get("key"):
+        note(c("  ✗ " + str(r.get("error") or "Сеть не выдала ключ")[:200], "r"))
+        return None
+    top = (http(REP["relay"] + "/llm/v1/models", timeout=15).get("top") or [])[:5]
+    opts = [(m, m, "среди пяти самых ходовых у клиентов шлюза за сутки") for m in top] + [("", "своя модель…", "имя модели нашего шлюза; список — https://llm-api.agentsnetwork.online/v1/models")]
+    try:
+        m = choose("Модель сессии", opts, 0, echo=False)
+        if not m:
+            m = ask("Имя модели", "", None)
+    except Back:
+        m = top[0] if top else ""
+    say(c(f"  ✔ ключ «{mask(r['key'])}» выпущен · лимит {lim + ' $' if lim else 'нет'} · расход видно в кабинете: Настройки → Ключи модели", "g"))
+    return {"url": str(r.get("base_url") or "https://llm-api.agentsnetwork.online"), "key": r["key"], "model": _nosfx(m)}
+
+
 def sess_settings(a, x):
     """Настройки сессии — пикер из трёх строк с текущими значениями: адрес API, ключ, модель. Enter на строке —
     ввести новое (пустой Enter или 0 — без изменения, «-» — как у машины); изменённые строки помечены •. Выход ← или 0:
@@ -523,15 +553,22 @@ def sess_settings(a, x):
     rows = {"url": ("адрес API", "Anthropic", "куда сессия шлёт запросы; пусто — Anthropic или то, что в настройках Claude Code машины"),
             "key": ("ключ", "как у машины", "ключ этого адреса"),
             "model": ("модель", "как у машины", "имя модели у провайдера; окно 1M допишу сам")}
+    NK = ("nk", "  ⚡ Выпустить ключ Agents Network", "модели нашего шлюза с оплатой с баланса Сети: ключ, адрес и модель впишу сам, лимит ключа — твой")
     nm = x.get("name") or x["sessionId"][:8]
     i = 0
     while True:
         show = lambda k: (mask(v[k]) if k == "key" else v[k][:34] + ("[1m]" if k == "model" else "")) if v[k] else rows[k][1]
-        opts = [(k, ("•" if v[k] != old[k] else " ") + rows[k][0].ljust(10) + show(k), rows[k][2]) for k in rows]
+        opts = [(k, ("•" if v[k] != old[k] else " ") + rows[k][0].ljust(10) + show(k), rows[k][2]) for k in rows] + [NK]
         try:
             k = choose(f"Настройки сессии «{nm}»", opts, i, hint="Enter — изменить" + ("  при выходе сохраню и перезапущу" if v != old else ""), echo=False)
         except Back:
             break
+        if k == "nk":
+            got = net_key(nm)
+            if got:
+                v.update(got)
+                break       # ключ показан один раз — сохраняем сразу
+            continue
         i = list(rows).index(k)
         try:
             s = ask(f"{rows[k][0].capitalize()} (Enter — не менять, «-» — {rows[k][1]})", "", url_ok if k == "url" else None, secret=(k == "key"))
