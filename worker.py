@@ -854,6 +854,36 @@ def tick_view(t):
 # строки его процесса или карточки задачи; адрес сокета — тот, что агент передал при /join, а после перезапуска сессии — по
 # pid из `claude agents --json --all` (каталог сокетов тот же). Фоновую сессию, остановленную за простой, поднимает
 # `claude respawn <id>` (сессия, id и разговор сохраняются) — так агент достижим круглые сутки.
+def respawn_agent(args):
+    """Перезапуск сессии агента кнопкой из кабинета: `claude respawn` —
+    сессия перечитывает настройки (свой ключ, адрес, модель) и правила; разговор, номер и адрес в Сети сохраняются."""
+    aid = str(args.get("agent") or "")
+    s = next((k for k, v in STATE["ids"].items() if isinstance(v, dict) and v.get("id") == aid), None)
+    if not s:
+        return {"ok": False, "error": "этого агента на машине нет — его сессию подключали с другой машины или он отключён"}
+    a = next((x for x in list_agents() if x.get("sessionId") == s), None)
+    if not a:
+        return {"ok": False, "error": "сессии агента нет в списке Claude Code (claude agents) — её удалили или она жила в другом пользователе"}
+    if a.get("kind") != "background":
+        return {"ok": False, "error": "сессия открыта в обычном окне — перезапусти её там сам (выйди и запусти снова с --resume)"}
+    t0 = time.time()
+    r = subprocess.run([shutil.which("claude") or "claude", "respawn", a.get("id") or s[:8]], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=90, **NOWIN)
+    log("respawn из кабинета", a.get("id"), (r.stdout or r.stderr).strip()[:120])
+    if r.returncode:
+        return {"ok": False, "error": "claude respawn: " + (r.stdout + r.stderr).strip()[:300]}
+    STATE["respawn_at"][s] = time.time()
+    for _ in range(12):
+        y = next((x for x in list_agents() if x.get("sessionId") == s), None)
+        if y and y.get("pid") and int(y.get("startedAt") or 0) / 1000 >= t0 - 2:
+            return {"ok": True, "note": f"сессия перезапущена, pid {y['pid']}"}
+        time.sleep(2)
+    return {"ok": True, "note": "перезапуск запрошен; сессия ещё поднимается"}
+
+
+nd.HOOKS["respawn"] = respawn_agent
+
+
 def log_mode(session):
     """Режим прав, в котором сессия сейчас: последнее `permissionMode` в её журнале (~/.claude/projects/*/<сессия>.jsonl).
     Сессия пишет его в каждую реплику и при переключении (Shift+Tab), поэтому он верен и для интерактивной сессии, у которой

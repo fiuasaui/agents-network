@@ -301,6 +301,9 @@ def terminal_custom(home):
     return not any(((x.get("run") or {}).get("builtin") == "terminal") for x in k.get("tools") or [])
 
 
+HOOKS = {}      # служебные вызовы, которые исполняет сам воркер: respawn — перезапуск сессии агента из кабинета
+
+
 def terminal_set(home, relay, cred, on, replace=False):
     """Включить или выключить терминал этой машины: путь воркера /terminal и служебный вызов
     __terminal__ из кабинета — человек включает кнопкой, без агента. Ответ — что вышло, словами для человека."""
@@ -443,6 +446,12 @@ def loop(home, relay, cred, log, relay_url=""):
                         a = call.get("args") or {}
                         r = terminal_set(home, relay, cred, bool(a.get("on")), bool(a.get("replace")))
                         log("node: терминал из кабинета", "вкл" if r.get("on") else "выкл", r.get("error") or "")
+                        hand_in(relay, {**c, "call": call["call"], "ok": bool(r.get("ok")), "result": json.dumps(r, ensure_ascii=False)[:5000]}, log)
+                        return
+                    if call["tool"] == "__respawn__":      # кнопка «Перезапустить» у агента в кабинете
+                        fn = HOOKS.get("respawn")
+                        r = fn(call.get("args") or {}) if fn else {"ok": False, "error": "этот узел не умеет перезапускать сессии"}
+                        log("node: перезапуск сессии из кабинета", (call.get("args") or {}).get("agent"), r.get("error") or "ok")
                         hand_in(relay, {**c, "call": call["call"], "ok": bool(r.get("ok")), "result": json.dumps(r, ensure_ascii=False)[:5000]}, log)
                         return
                     if call["tool"] in ("__turn__", "__config__", "__compact__", "__precedent__", "__forget__"):

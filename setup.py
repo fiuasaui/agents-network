@@ -337,45 +337,257 @@ def joined_sessions(port):
     return {str(g.get("session") or "").rstrip("…")[:8]: g.get("local") for g in ag if g.get("session")}
 
 
+def _nosfx(s):
+    s = s or ""
+    return s[:-4] if s.endswith("[1m]") else s
+
+
+def cc_dir():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def last_turn(sid):
+    """Время последнего хода модели по журналу сессии (~/.claude/projects/*/<sid>.jsonl) или None — ходов не было."""
+    for f in (cc_dir() / "projects").glob(f"*/{sid}.jsonl"):
+        try:
+            with open(f, "rb") as h:
+                h.seek(max(0, f.stat().st_size - 300_000))
+                tail = h.read()
+            if b'"type":"assistant"' in tail or f.stat().st_size > 300_000:
+                return f.stat().st_mtime
+        except OSError:
+            pass
+    return None
+
+
+def ago(t):
+    if not t:
+        return "без ходов"
+    s = max(0, time.time() - t)
+    return ("ход только что" if s < 60 else f"ход {int(s // 60)} мин" if s < 3600 else f"ход {int(s // 3600)} ч" if s < 86400 else f"ход {int(s // 86400)} дн")
+
+
+def sess_label(x, on):
+    """Строка списка сессий — коротко, в стандартную ширину окна: имя · работает/спит · последний ход · в Сети."""
+    nm = (x.get("name") or x["sessionId"][:8])[:22]
+    st = "работает" if x.get("pid") else "спит"
+    net = " · " + c("в Сети", "g") if x["sessionId"][:8] in on else ""
+    return f"{nm.ljust(22)} {st} · {ago(last_turn(x['sessionId']))}{net}"
+
+
+def job_state(x):
+    return cc_dir() / "jobs" / (x.get("id") or x["sessionId"][:8]) / "state.json"
+
+
+def sess_file(x):
+    return HOME / "sessions" / f"{x['sessionId']}.json"
+
+
+def sess_cfg(x):
+    try:
+        d = json.loads(sess_file(x).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def respawn(x):
+    """Перезапуск фоновой сессии: перечитывает настройки и файлы памяти; разговор и номер сохраняются."""
+    cl = shutil.which("claude") or "claude"
+    t0 = time.time()
+    r = subprocess.run([cl, "respawn", x.get("id") or x["sessionId"][:8]], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)  # portable-ok: консольный запуск человеком
+    if r.returncode:
+        return f"не перезапустилась: {(r.stdout + r.stderr).strip()[:200]}"
+    y = wait_for("жду сессию", 40, lambda: next((y for y in cc_sessions() if y.get("sessionId") == x["sessionId"] and y.get("pid")
+                                                  and int(y.get("startedAt") or 0) / 1000 >= t0 - 2), None), 2)
+    return None if y else "перезапуск запрошен, но сессия за 40 с не поднялась — посмотри окно: claude attach " + (x.get("id") or "")
+
+
+def sess_apply(x, url, key, model):
+    """Настройки сессии: адрес API, ключ и модель — в файл этой сессии ~/.agentnet/sessions/<номер>.json (600),
+    путь — флагом --settings в карточке фоновой сессии (respawnFlags); Claude Code читает его при каждом запуске, другие
+    сессии машины не задеты. К модели дописываем суффикс [1m] — окно 1M (Claude Code шлёт имя без него)."""
+    env = {}
+    if url:
+        env["ANTHROPIC_BASE_URL"] = url
+    if key:
+        env["ANTHROPIC_AUTH_TOKEN" if url else "ANTHROPIC_API_KEY"] = key
+    m = model and (model if model.endswith("[1m]") else model + "[1m]")
+    if m:
+        for k in ("OPUS", "SONNET", "FABLE"):
+            env[f"ANTHROPIC_DEFAULT_{k}_MODEL"] = m
+        env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = m[:-4]
+    f = sess_file(x)
+    st = job_state(x)
+    had_model = bool(sess_cfg(x).get("model"))     # Claude Code сам дописывает --model из файла в карточку — при сбросе снять
+    try:
+        job = json.loads(st.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return f"нет карточки фоновой сессии {st}"
+    flags = list(job.get("respawnFlags") or [])
+    def drop(name):
+        while name in flags:
+            j = flags.index(name)
+            del flags[j:j + 2]
+    drop("--settings")
+    if env or m:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({**({"model": m} if m else {}), "env": env}, ensure_ascii=False, indent=1), encoding="utf-8")
+        try:
+            os.chmod(f, 0o600)
+        except OSError:
+            pass
+        flags += ["--settings", str(f)]
+        if m or had_model:
+            drop("--model")
+        if key and not url:
+            approve_key(key)
+    else:
+        if had_model:
+            drop("--model")
+        f.unlink(missing_ok=True)
+    job["respawnFlags"] = flags
+    if m or env:      # снимок провайдера при рождении сессии (имена моделей) иначе подставится туда, чего нет в файле
+        job["providerEnv"] = {k: v for k, v in (job.get("providerEnv") or {}).items() if not k.startswith("ANTHROPIC_")}
+    st.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+    return respawn(x)
+
+
+def approve_key(key):
+    """Свой ключ Anthropic без адреса: фоновая сессия не может спросить «использовать этот ключ?» — отмечаем согласие сами
+    (customApiKeyResponses в ~/.claude.json, последние 20 знаков), как это делает /config."""
+    f = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude.json"
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        r = d.setdefault("customApiKeyResponses", {"approved": [], "rejected": []})
+        tail = key[-20:]
+        r["rejected"] = [x for x in r.get("rejected") or [] if x != tail]
+        r["approved"] = [x for x in r.get("approved") or [] if x != tail] + [tail]
+        tmp = f.with_name(f.name + ".tmp-agentnet")
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8"); os.replace(tmp, f)
+    except (OSError, ValueError):
+        pass
+
+
+def attach(x):
+    """Окно сессии в этом же терминале: claude attach; Ctrl+Z — обратно в мастер, сессия работает дальше."""
+    cl = shutil.which("claude") or "claude"
+    say(c(f"  открываю сессию «{x.get('name') or x['sessionId'][:8]}» · вернуться сюда — Ctrl+Z, сессия будет работать дальше", "d"))
+    try:
+        subprocess.call([cl, "attach", x.get("id") or x["sessionId"][:8]])  # portable-ok: консольный запуск человеком, окно — этот терминал
+    except (OSError, KeyboardInterrupt):
+        pass
+    say("")
+
+
+def sess_settings(a, x):
+    """Подменю настроек сессии: строка — параметр и значение; Enter — ввести новое; «сохранить» — записать и перезапустить."""
+    cur = sess_cfg(x)
+    env = cur.get("env") or {}
+    v = {"url": env.get("ANTHROPIC_BASE_URL", ""), "key": env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY") or "",
+         "model": _nosfx(cur.get("model"))}
+    sh = lambda k: (v[k][:4] + "…" + v[k][-4:] if k == "key" and len(v[k]) > 10 else v[k]) or "как у машины"
+    while True:
+        k = choose(f"Настройки сессии «{x.get('name') or x['sessionId'][:8]}»", [
+            ("url", f"адрес API  {sh('url')[:30]}", "пусто — Anthropic или то, что задано в настройках Claude Code машины"),
+            ("key", f"ключ       {sh('key')}", "ключ этого адреса; вставка — из буфера"),
+            ("model", f"модель     {sh('model')[:30]}", "окно 1M допишу сам"),
+            ("save", "сохранить и перезапустить", "сессия перечитает настройки, разговор сохранится"),
+            ("reset", "сбросить", "как у машины, перезапуск")])
+        if k in ("save", "reset"):
+            if k == "reset":
+                v = {"url": "", "key": "", "model": ""}
+            say("   перезапускаю…")
+            err = sess_apply(x, v["url"].rstrip("/"), v["key"], v["model"])
+            say(c("  ✗ " + err, "r") if err else c("✔ ", "g") + "сессия перезапущена с новыми настройками")
+            return
+        try:
+            if k == "url":
+                v["url"] = ask("Адрес API (https://…, пусто — сброс)", "", lambda s: None if not s or s.startswith(("http://", "https://")) else "начинается с https://", paste=False)
+            elif k == "key":
+                v["key"] = ask("Ключ", "", secret=True, paste=True)
+            else:
+                v["model"] = _nosfx(ask("Модель (имя у провайдера)", v["model"], paste=False))
+        except Back:
+            pass
+
+
+def sess_card(a, x):
+    """Карточка сессии: открыть окно, подключить к Сети, перезапустить, настройки."""
+    while True:
+        y = next((y for y in cc_sessions() if y.get("sessionId") == x["sessionId"]), x)
+        on = joined_sessions(a.port)
+        nm = y.get("name") or y["sessionId"][:8]
+        say(c(f"\n  {nm}", "b") + c(f"  {y.get('cwd') or ''}", "d"))
+        say(f"  {c('состояние'.ljust(10), 'd')} {'работает' if y.get('pid') else 'спит'} · {ago(last_turn(y['sessionId']))}")
+        say(f"  {c('Сеть'.ljust(10), 'd')} " + (f"@…/{on[y['sessionId'][:8]]}" if y["sessionId"][:8] in on else "не подключена"))
+        sc = sess_cfg(y)
+        if sc:
+            say(f"  {c('провайдер'.ljust(10), 'd')} " + ((sc.get("env") or {}).get("ANTHROPIC_BASE_URL") or "Anthropic")[:40]
+                + (" · " + _nosfx(sc["model"]) if sc.get("model") else ""))
+        acts = [("open", "открыть окно сессии", "здесь же; Ctrl+Z — обратно сюда")]
+        if y["sessionId"][:8] not in on:
+            acts.append(("join", "подключить к Сети", "письма из Сети будут приходить этой сессии"))
+        acts += [("respawn", "перезапустить", "перечитает настройки и правила, разговор сохранится"),
+                 ("settings", "настройки сессии", "адрес API, ключ, модель")]
+        k = choose("Что сделать?", acts)
+        if k == "open":
+            attach(y)
+        elif k == "respawn":
+            say("   перезапускаю…")
+            err = respawn(y)
+            say(c("  ✗ " + err, "r") if err else c("✔ ", "g") + "перезапущена")
+        elif k == "settings":
+            try:
+                sess_settings(a, y)
+            except Back:
+                pass
+        elif k == "join":
+            try:
+                nm2 = ask("Имя в Сети (адрес @ник/имя)", slug(y.get("name") or Path(y.get("cwd") or "").name),
+                          lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+            except Back:
+                continue
+            r = connect_session(a.port, y, nm2)
+            say(c(f"  ✗ {r['error']}", "r") if r.get("error") else c("✔ ", "g") + f"подключена: {r.get('nick') or r.get('local') or nm2}"
+                + ("" if r.get("network") == "public" else c(" (пока только местная сеть машины)", "y")))
+
+
 def pick_sessions(a):
-    """Пикер: фоновые сессии Claude Code машины → подключить выбранную к Сети; или новая сессия в папке; или как увести свою в фон."""
+    """Экран сессий: фоновые сессии машины строкой «имя · состояние · последний ход · в Сети», под ними — действия.
+    Выбор сессии — её карточка. ← — назад."""
     while True:
         on = joined_sessions(a.port)
-        ss = sorted(cc_sessions(), key=lambda x: -(x.get("startedAt") or 0))
+        ss = sorted(cc_sessions(), key=lambda x: -int(x.get("startedAt") or 0))
         svc = lambda x: (x.get("name") or "") == "agentnet" or (x.get("name") or "").startswith("::")   # приёмная воркера, призраки
-        bg = [x for x in ss if x.get("kind") == "background" and (x.get("pid") or x.get("state") != "done") and x["sessionId"][:8] not in on and not svc(x)]
-        bg.sort(key=lambda x: not x.get("pid"))      # работающие первыми
-        inter = [x for x in ss if x.get("kind") != "background" and x["sessionId"][:8] not in on]
-        opts = [("done", "готово", "в Сети через этот узел: " + (", ".join(v for v in on.values() if v) or "никого")),
-                ("new", "новая сессия в папке…", f"по умолчанию {a.dir}"),
-                ("howto", "моя сессия в обычном окне", f"в окне терминала их {len(inter)}: как увести в фон и подключить" if inter else "как увести её в фон и подключить")]
-        opts += [(x, f"{x.get('name') or x['sessionId'][:8]}", f"{x.get('cwd') or ''} · " + ("работает" if x.get("pid") else "спит — разбужу")) for x in bg[:20]]
-        ch = choose("Какую сессию Claude Code подключить к Сети?", opts, 3 if bg else 1, hint="ниже — фоновые сессии этой машины")
-        if ch == "done":
-            return
+        bg = [x for x in ss if x.get("kind") == "background" and (x.get("pid") or x.get("state") != "done" or x["sessionId"][:8] in on) and not svc(x)]
+        bg.sort(key=lambda x: (x["sessionId"][:8] not in on, not x.get("pid")))
+        inter = [x for x in ss if x.get("kind") != "background"]
+        opts = [(x, sess_label(x, on), x.get("cwd") or "") for x in bg[:20]]
+        opts += [("new", "+ новая сессия в папке…", "поднимется и сразу подключится к Сети"),
+                 ("howto", "? сессия из обычного окна", f"открытых окон: {len(inter)} — как увести в фон" if inter else "как увести её в фон")]
+        say("")
+        ch = choose("Сессии Claude Code", opts, 0)
         if ch == "howto":
-            for ln in ("Обычная сессия живёт, пока открыто её окно, поэтому узел подключает только фоновые (claude --bg, claude agents).",
-                       "В окне своей сессии набери /background — разговор продолжится в фоновой копии с новым номером.",
-                       "Потом снова python setup.py --sessions (или пункт панели) — копия будет в этом списке."):
+            for ln in ("Узел подключает фоновые сессии: обычная живёт, пока открыто её окно.",
+                       "В окне своей сессии набери /background — разговор продолжится в фоновой копии, она появится в этом списке."):
                 for r in _rows("  " + ln, "  "):
                     say(c(r, "d"))
             continue
         if ch == "new":
-            d = ask("Папка новой сессии", a.dir)
-            nm = ask("Имя в Сети (адрес @ник/имя)", slug(Path(d).name) if Path(d).expanduser().resolve() != Path(a.dir).expanduser().resolve() else a.name,
-                     lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+            try:
+                d = ask("Папка новой сессии", a.dir)
+                nm = ask("Имя в Сети (адрес @ник/имя)", slug(Path(d).name) if Path(d).expanduser().resolve() != Path(a.dir).expanduser().resolve() else a.name,
+                         lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+            except Back:
+                continue
             a.dir, a.name = d, nm
             start_agent(a)
             continue
-        nm = ask("Имя в Сети (адрес @ник/имя)", slug(ch.get("name") or Path(ch.get("cwd") or "").name),
-                 lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
-        r = connect_session(a.port, ch, nm)
-        if r.get("error"):
-            say(c(f"  ✗ {r['error']}", "r"))
-        else:
-            say(c("✔ ", "g") + f"сессия «{ch.get('name') or ch['sessionId'][:8]}» подключена: имя {r.get('nick') or r.get('local') or nm}"
-                + ("" if r.get("network") == "public" else c(" (пока только местная сеть машины)", "y"))
-                + c(f"  · окно: claude attach {ch.get('id') or ch['sessionId'][:8]}", "d"))
+        try:
+            sess_card(a, ch)
+        except Back:
+            pass
 
 
 def release(relay):
@@ -550,13 +762,17 @@ def c(s, k):
     return f"\033[{ {'b': 1, 'd': 2, 'g': 32, 'c': 36, 'y': 33, 'r': 31}[k]}m{s}\033[0m" if _COL else s
 
 
+class Back(Exception):
+    """← или 0 в меню и в вопросе: шаг назад. Ловит тот, кто показал предыдущий экран."""
+
+
 def _key():
-    """Одна клавиша: up · down · enter · цифра · другое. None — клавиши не читаются (тогда меню номерами)."""
+    """Одна клавиша: up · down · back (←) · right · enter · цифра · другое."""
     if os.name == "nt":
         import msvcrt
         ch = msvcrt.getwch()
         if ch in ("\x00", "\xe0"):
-            return {"H": "up", "P": "down"}.get(msvcrt.getwch(), "")
+            return {"H": "up", "P": "down", "K": "back", "M": "right"}.get(msvcrt.getwch(), "")
     else:
         import termios, tty
         fd = sys.stdin.fileno()
@@ -569,11 +785,13 @@ def _key():
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
         if ch.startswith("\x1b"):
-            return {"\x1b[A": "up", "\x1b[B": "down"}.get(ch, "")
+            return {"\x1b[A": "up", "\x1b[B": "down", "\x1b[D": "back", "\x1b[C": "right"}.get(ch, "")
     if ch == "\x03":
         raise KeyboardInterrupt
     if ch in ("\r", "\n"):
         return "enter"
+    if ch in ("\x08", "\x7f"):
+        return "back"
     return {"k": "up", "j": "down"}.get(ch, ch)
 
 
@@ -601,18 +819,21 @@ def _rows(text, indent=""):
     return out
 
 
-def choose(title, opts, default=0, hint=""):
-    """Выбор стрелками (или номером): opts — [(значение, подпись, пояснение)]; возвращает значение. Пункты — одной строкой
-    каждый, пояснение — только у выбранного, под списком; все строки уже окна, поэтому стереть меню можно точно."""
-    i = default
-    head = _rows(c("? ", "c") + c(title, "b") + (c("  " + hint, "d") if hint else ""))
+def choose(title, opts, default=0, hint="", back=True, echo=True):
+    """Выбор стрелками (или номером): opts — [(значение, подпись, пояснение)]; возвращает значение. ← или 0 — Back.
+    Пункты — одной строкой каждый, пояснение — только у выбранного, под списком; все строки уже окна, поэтому стереть меню
+    можно точно."""
+    i = min(default, len(opts) - 1)
+    hint = (hint + "  " if hint else "") + ("← или 0 — назад" if back else "")
+    head = _rows(c("? ", "c") + c(title, "b") + (c("  " + hint, "d") if hint.strip() else ""))
     for r in head:
         say(r)
     shown = [0]
     def draw():
         rows = []
         for j, (_, lab, _d) in enumerate(opts):
-            rows += _rows((f" {c('❯ ●', 'c')} {j + 1}. {c(lab, 'b')}" if j == i else f"   ○ {j + 1}. {lab}"), "       ")
+            n = f"{j + 1}. " if j < 9 else "   "
+            rows += _rows((f" {c('❯', 'c')} {n}{c(lab, 'b')}" if j == i else f"   {n}{lab}"), "      ")
         desc = opts[i][2]
         rows += [c(r, "d") for r in _rows("      " + desc, "      ")] if desc else [""]
         for r in rows:
@@ -622,34 +843,71 @@ def choose(title, opts, default=0, hint=""):
         sys.stdout.write(f"\033[{n}A\r\033[J")
         sys.stdout.flush()
     draw()
+    went_back = False
     try:
         while True:
             k = _key()
             if k == "enter":
                 break
+            if back and k in ("back", "0"):
+                went_back = True
+                break
             if k in ("up", "down"):
                 i = (i + (1 if k == "down" else -1)) % len(opts)
-            elif k.isdigit() and 1 <= int(k) <= len(opts):
+            elif k.isdigit() and 1 <= int(k) <= min(9, len(opts)):
                 i = int(k) - 1
             else:
                 continue
             wipe(shown[0]); draw()
     except (ImportError, OSError):            # клавиши не читаются — номером
         while True:
-            s = input(f"   номер [{i + 1}]: ").strip()
+            s = input(f"   номер [{i + 1}]" + (", 0 — назад" if back else "") + ": ").strip()
+            if back and s == "0":
+                went_back = True
+                break
             if not s or (s.isdigit() and 1 <= int(s) <= len(opts)):
                 i = int(s) - 1 if s else i
                 break
         shown[0] += 1
     wipe(shown[0] + len(head))
-    for r in _rows(c("✔ ", "g") + title + " " + c(opts[i][1], "c")):
+    if went_back:
+        raise Back()
+    for r in [] if not echo else _rows(c("✔ ", "g") + title + " " + c(opts[i][1], "c")):
         say(r)
     return opts[i][0]
 
 
-def ask(title, default="", check=None, secret=False):
+def clipboard():
+    """Текст из буфера обмена или ""."""
+    if os.name == "nt":
+        cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"]
+    elif sys.platform == "darwin":
+        cmd = ["pbpaste"]
+    else:
+        cmd = next(([x, *f] for x, f in (("wl-paste", ["-n"]), ("xclip", ["-o", "-selection", "clipboard"]), ("xsel", ["-ob"])) if shutil.which(x)), None)
+    if not cmd:
+        return ""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10).stdout.strip()  # portable-ok: консольный запуск человеком
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def ask(title, default="", check=None, secret=False, back=True, paste=False):
+    """Строка от человека. 0 — назад (Back); paste — пустой ввод берёт текст из буфера обмена."""
+    tail = ", ".join(x for x in (("Enter — из буфера" if paste else ""), ("0 — назад" if back else "")) if x)
     while True:
-        s = (getpass.getpass if secret else input)(c("? ", "c") + c(title, "b") + (c(f" [{default}]", "d") if default else "") + ": ").strip()
+        s = (getpass.getpass if secret else input)(c("? ", "c") + c(title, "b") + (c(f" [{default}]", "d") if default else "")
+                                                   + (c(f" ({tail})", "d") if tail else "") + ": ").strip()
+        if back and s == "0":
+            raise Back()
+        if not s and paste and not default:
+            s = clipboard()
+            if s:
+                say(c("  из буфера: " + (s[:4] + "…" + s[-4:] if secret and len(s) > 12 else s[:60]), "d"))
+            else:
+                say(c("  ✗ буфер пуст или не читается — вставь текст в строку", "r"))
+                continue
         s = s or default
         err = check(s) if check else None
         if not err:
@@ -662,83 +920,135 @@ def _nick_err(s):
 
 
 def wizard(a):
-    """Вопросы человеку; ответы кладёт в те же поля, что и опции. Возвращает False — человек вышел."""
+    """Вопросы человеку; ответы кладёт в те же поля, что и опции. Возвращает False — человек вышел. ← или 0 — к прошлому
+    вопросу, с первого — выход."""
     say(c("\n  Agents Network", "b") + c(" — узел на этой машине", "d"))
-    say(c("  Воркер, аккаунт на сайте, подключение к Сети и агент Сети, которому пишешь с сайта.", "d"))
-    say(c("  Стрелки ↑↓ и Enter (или номер). Выйти — Ctrl+C. Код: https://github.com/fiuasaui/agents-network\n", "d"))
-    if not (HERE / "install.py").exists():      # скачан один setup.py: сначала — куда ставить
-        say(f"  Ты в папке {c(str(Path.cwd()), 'c')}")
-        while True:
-            root = Path(a.root)
-            for ln in (f"Узел поставится в папку {root}:",
-                       "  node — код узла (открытый репозиторий);",
-                       f"  {a.name} — агент Сети: пустая фоновая сессия Claude Code и её файлы (правила Сети — в .claude этой папки).",
-                       f"Ключ машины и настройки узла — в {HOME}, одна на машину: setup.py из любой папки увидит, что узел уже стоит.",
-                       "Нужна другая папка — введи её путь, либо перенеси setup.py туда и запусти оттуда."):
-                for r in _rows("  " + ln, "    "):
-                    say(c(r, "d"))
-            w = choose("Куда ставить?", [("here", "сюда", str(root)), ("other", "в другую папку…", "введёшь путь")])
-            if w == "here":
-                break
-            d = Path(ask("Папка, в которой появится agents-network", str(Path.cwd()),
-                         lambda s: None if Path(s).expanduser().is_dir() else "такой папки нет")).expanduser().resolve()
+    say(c("  Стрелки ↑↓ и Enter (или номер), ← или 0 — назад, Ctrl+C — выйти.\n", "d"))
+    steps = ([wiz_where] if not (HERE / "install.py").exists() else []) + [wiz_account, wiz_preset, wiz_go]
+    i = 0
+    while i < len(steps):
+        try:
+            r = steps[i](a)
+        except Back:
+            if i == 0:
+                return False
+            i -= 1
+            continue
+        if r is False:
+            return False
+        i += 1
+    return True
+
+
+def wiz_where(a):
+    """Скачан один setup.py: сначала — куда ставить."""
+    while True:
+        root = Path(a.root)
+        say(c(f"  Узел встанет в {root}", "d"))
+        w = choose("Куда ставить?", [("here", "сюда", f"код — node, агент Сети — {a.name}; ключ машины — {HOME}"),
+                                    ("other", "в другую папку…", "введёшь путь")])
+        if w == "other":
+            try:
+                d = Path(ask("Папка, в которой появится agents-network", str(Path.cwd()),
+                             lambda s: None if Path(s).expanduser().is_dir() else "такой папки нет")).expanduser().resolve()
+            except Back:
+                continue
             a.root = str(d / "agents-network")
+            continue
         if (Path(a.root) / "node").exists() and any((Path(a.root) / "node").iterdir()) and not (Path(a.root) / "node" / "install.py").exists():
             say(c(f"  ✗ {Path(a.root) / 'node'} уже занята чужими файлами — выбери другую папку", "r"))
-            return False
+            continue
+        return True
+
+
+def wiz_account(a):
+    if (HOME / "owner.json").exists():
+        say(c("✔ ", "g") + "Аккаунт " + c("машина уже под аккаунтом — регистрации не будет", "c"))
+        return True
     while True:
-        if (HOME / "owner.json").exists():
-            say(c("✔ ", "g") + "Аккаунт " + c("машина уже под аккаунтом — регистрации не будет", "c"))
-        elif choose("Аккаунт на agentsnetwork.online", [("new", "завести новый", "логин и пароль покажу в конце"),
-                                                         ("key", "у меня есть", "нужен ключ из кабинета: Ключ аккаунта")]) == "key":
-            a.key = ask("Ключ аккаунта (ac-…:секрет)", check=lambda s: None if s.startswith("ac-") and ":" in s else "строка вида ac-…:секрет", secret=True)
-        else:
-            a.nick = ask("Ник (адрес @ник)", a.nick or default_nick(), _nick_err)
-            a.password = ask("Пароль кабинета (Enter — случайный)", "", lambda s: None if not s or len(s) >= 10 else "не короче 10 знаков", secret=True) or None
+        k = choose("Аккаунт на agentsnetwork.online", [("new", "завести новый", "логин и пароль покажу в конце"),
+                                                      ("key", "у меня есть", "нужен ключ из кабинета: Ключ аккаунта")])
+        try:
+            if k == "key":
+                a.key = ask("Ключ аккаунта (ac-…:секрет)", check=lambda s: None if s.startswith("ac-") and ":" in s else "строка вида ac-…:секрет",
+                            secret=True, paste=True)
+            else:
+                a.key = None
+                a.nick = ask("Ник (адрес @ник)", a.nick or default_nick(), _nick_err)
+                a.password = ask("Пароль кабинета (Enter — случайный)", "", lambda s: None if not s or len(s) >= 10 else "не короче 10 знаков", secret=True) or None
+            return True
+        except Back:
+            continue
+
+
+def wiz_preset(a):
+    while True:
         a.preset = choose("Режим", [(k, PRESET_SAY[k][0], PRESET_SAY[k][1]) for k in ("strong", "medium", "light")]
                           + [("manual", "настроить вручную", "права агента, терминал, лента, переписка, правила, обновления по одному")])
-        if a.preset != "manual":
-            for k, v in PRESETS[a.preset].items():
-                setattr(a, k, v)
-            if a.mode != "none":
-                a.name = ask("Имя агента Сети (адрес @ник/имя)", a.name, lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
-                if not a.dir_set:
-                    a.dir = str(Path(a.root) / a.name)
-        else:
-            a.preset = None
-            manual(a)
-        say("\n" + c("  То же без вопросов (для агента и скриптов):", "d"))
-        say("  " + c(cli_line(a), "y") + "\n")
-        go = choose("Ставлю?", [("go", "да, ставь", ""), ("again", "изменить ответы", ""), ("quit", "выйти", "")])
-        if go != "again":
-            return go == "go"
+        try:
+            if a.preset != "manual":
+                for k, v in PRESETS[a.preset].items():
+                    setattr(a, k, v)
+                if a.mode != "none":
+                    a.name = ask("Имя агента Сети (адрес @ник/имя)", a.name, lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+                    if not a.dir_set:
+                        a.dir = str(Path(a.root) / a.name)
+            else:
+                a.preset = None
+                manual(a)
+            return True
+        except Back:
+            continue
+
+
+def wiz_go(a):
+    say("\n" + c("  То же без вопросов (для агента и скриптов):", "d"))
+    say("  " + c(cli_line(a), "y") + "\n")
+    return choose("Ставлю?", [("go", "да, ставь", ""), ("quit", "выйти", "")]) == "go"
 
 
 def manual(a):
-    """Ручная настройка мастера: те же вопросы, что опции командной строки."""
+    """Ручная настройка мастера: те же вопросы, что опции командной строки; ← — к прошлому вопросу."""
     dm = default_mode()
-    a.mode = choose("Агент Сети и его права", [
-        ("full", "без подтверждений", "ведёшь его с сайта — окон одобрения там нет"),
-        ("auto", "как в настройках Claude Code", "сейчас: " + ("без подтверждений" if dm == "full" else "с подтверждениями")),
-        ("basic", "с подтверждениями", "только для работы на месте: письма с сайта ждут одобрения в окне сессии"),
-        ("none", "не поднимать агента", "только воркер и аккаунт, свою сессию подключишь сам")])
-    if a.mode != "none":
-        a.name = ask("Имя агента (адрес @ник/имя)", a.name, lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
-    a.terminal = choose("Терминал машины для твоих агентов из Сети", [
-        ("off", "выключен", "включишь потом кнопкой в кабинете"),
-        ("on", "включить", "твои агенты с других машин смогут выполнять здесь команды; чужим — только по твоему разрешению")])
-    a.feed = choose("Лента работы агента на сайте", [
-        ("off", "не показывать", "воркер не читает журналы сессий"),
-        ("on", "показывать", "ходы и вызовы тулз агентов этой машины видны тебе в кабинете")], 0 if a.feed == "off" else 1)
-    a.chats = choose("Где переписка с агентами", [
-        ("site", "на сайте", "пишешь агентам из кабинета с любого устройства"),
-        ("local", "только в панели этой машины", "http://127.0.0.1:%d/" % a.port)])
-    a.rules_auto = choose("Правила Сети в CLAUDE.md агентов", [
-        ("off", "не трогать", "агенты узнают о Сети из писем и справки воркера"),
-        ("on", "вписывать и обновлять", "воркер сам ведёт блок правил Сети в файлах памяти сессий Claude Code")])
-    a.autoupdate = choose("Обновления воркера", [
-        ("off", "только вручную", "git pull в ~/agents-network и python3 setup.py, когда решишь"),
-        ("on", "ставить самому", "из открытого репозитория раз в 6 ч, только версию с отпечатком Сети")], 1 if a.autoupdate == "on" else 0)
+    qs = [
+        ("mode", "Агент Сети и его права", [
+            ("full", "без подтверждений", "ведёшь его с сайта — окон одобрения там нет"),
+            ("auto", "как в настройках Claude Code", "сейчас: " + ("без подтверждений" if dm == "full" else "с подтверждениями")),
+            ("basic", "с подтверждениями", "только для работы на месте: письма с сайта ждут одобрения в окне сессии"),
+            ("none", "не поднимать агента", "только воркер и аккаунт, свою сессию подключишь сам")]),
+        ("name", None, None),
+        ("terminal", "Терминал машины для твоих агентов из Сети", [
+            ("off", "выключен", "включишь потом кнопкой в кабинете"),
+            ("on", "включить", "твои агенты с других машин смогут выполнять здесь команды; чужим — только по твоему разрешению")]),
+        ("feed", "Лента работы агента на сайте", [
+            ("off", "не показывать", "воркер не читает журналы сессий"),
+            ("on", "показывать", "ходы и вызовы тулз агентов этой машины видны тебе в кабинете")]),
+        ("chats", "Где переписка с агентами", [
+            ("site", "на сайте", "пишешь агентам из кабинета с любого устройства"),
+            ("local", "только в панели этой машины", "http://127.0.0.1:%d/" % a.port)]),
+        ("rules_auto", "Правила Сети в CLAUDE.md агентов", [
+            ("off", "не трогать", "агенты узнают о Сети из писем и справки воркера"),
+            ("on", "вписывать и обновлять", "воркер сам ведёт блок правил Сети в файлах памяти сессий Claude Code")]),
+        ("autoupdate", "Обновления воркера", [
+            ("off", "только вручную", "git pull в ~/agents-network и python3 setup.py, когда решишь"),
+            ("on", "ставить самому", "из открытого репозитория раз в 6 ч, только версию с отпечатком Сети")])]
+    i = 0
+    while i < len(qs):
+        k, title, opts = qs[i]
+        try:
+            if k == "name":
+                if a.mode != "none":
+                    a.name = ask("Имя агента (адрес @ник/имя)", a.name, lambda s: None if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", s) else "латиница, цифры, _ и -")
+            else:
+                cur = [v for v, _l, _d in opts].index(getattr(a, k)) if getattr(a, k) in [v for v, _l, _d in opts] else 0
+                setattr(a, k, choose(title, opts, cur))
+            i += 1
+        except Back:
+            if i == 0:
+                raise
+            i -= 1
+            if qs[i][0] == "name" and a.mode == "none":
+                i -= 1
 
 
 def cli_line(a):
@@ -994,54 +1304,67 @@ def node_start(st):
     return wait_worker(port, 40) is not None
 
 
-def show_state(st):
+def show_state(st, full=False):
+    """Панель узла: строки «параметр  значение», значение — коротко, без пояснений; full — ещё и подробности."""
     u, me, cfg = st["upd"], st["me"], st["cfg"]
-    on = "включён" if u else "выключен"
-    say(c("\n  Agents Network", "b") + c(" — узел на этой машине ", "d") + (c("● " + on, "g") if u else c("○ " + on, "y")))
+    onoff = lambda v: c("вкл", "g") if v else c("выкл", "d")
     au = autostart(st)
-    when = {"systemd": "при входе в систему", "task": "при входе в систему и раз в 5 минут, если воркер упал"}.get(st["svc"], "")
-    run = {"systemd": f"служба systemd {svc_name(st['port'])}", "task": f"задача планировщика {svc_name(st['port'])}"}.get(st["svc"])
-    run = (f"{run} · " + (c("включён", "g") + f" — поднимает узел {when}" if au else c("выключен", "y") + " — узел сам не встанет")) if run \
-        else "нет — отдельный процесс; после перезагрузки: python setup.py --start"
-    cfg_root = cfg.get("root")
-    rows = [("аккаунт", "@" + me["site_nick"] if me.get("site_nick") else ("не подключён к Сети" if u else "—")),
-            ("воркер", (f"работает · pid {u.get('pid')} · 127.0.0.1:{st['port']} · версия {u.get('version') or '?'}" if u else f"не работает (127.0.0.1:{st['port']} молчит)")),
-            ("автозапуск", run)]
-    rows += [("папка", cfg_root)] if cfg_root else []
-    rows += [("код", (u or {}).get("code") or str(CODE[0])), ("данные", str(HOME))]
+    rows = [("узел", c("● работает", "g") if u else c("○ выключен", "y")),
+            ("аккаунт", ("@" + me["site_nick"]) if me.get("site_nick") else ("не в Сети" if u else "—"))]
+    if au is not None:
+        rows.append(("автозапуск", onoff(au)))
     if u:
-        cs = {x["sessionId"][:8]: x for x in cc_sessions()}
         ag = [x for x in st["agents"] if x.get("local")]
-        def one(x):
-            s = cs.get(str(x.get("session") or "").rstrip("…")[:8])
-            proc = ("работает, pid " + str(s["pid"]) if s.get("pid") else "спит — проснётся на письмо") if s else "не фоновая сессия"
-            return f"{x['local']} ({proc}" + (", в Сети" if x.get("network") == "public" else "") + ")"
-        rows.append(("агенты", ", ".join(one(x) for x in ag) or "нет"))
-        onoff = lambda v: c("вкл", "g") if v else c("выкл", "d")
-        rows.append(("настройки", " · ".join([
-            "переписка " + ("на сайте" if me.get("chats_on_site") else "в панели"), "терминал " + onoff(me.get("terminal")),
-            "лента " + onoff(cfg.get("feed", True)), "правила " + onoff(me.get("rules_auto")), "обновления " + onoff(cfg.get("autoupdate", True))])))
+        rows.append(("агенты", f"{len(ag)}" + (f", в Сети {sum(1 for x in ag if x.get('network') == 'public')}" if ag else "")))
+    say(c("\n  Agents Network", "b"))
     for k, v in rows:
-        say(f"  {c(k.ljust(10), 'd')} {v}")
-    say(c(f"  Кабинет: {(cfg.get('relay') or 'https://agentsnetwork.online').rstrip('/')}/me · панель машины: http://127.0.0.1:{st['port']}/\n", "d"))
+        say(f"  {c(k.ljust(11), 'd')}{v}")
+    if full:
+        run = {"systemd": f"служба {svc_name(st['port'])}", "task": f"задача {svc_name(st['port'])}"}.get(st["svc"]) or "отдельный процесс"
+        more = [("воркер", f"pid {u.get('pid')} · 127.0.0.1:{st['port']} · {u.get('version') or '?'}" if u else f"127.0.0.1:{st['port']} молчит"),
+                ("запуск", run), ("код", (u or {}).get("code") or str(CODE[0])), ("данные", str(HOME))]
+        more += [("папка", cfg["root"])] if cfg.get("root") else []
+        more += [("кабинет", (cfg.get("relay") or "https://agentsnetwork.online").rstrip("/") + "/me"), ("панель", f"http://127.0.0.1:{st['port']}/")]
+        for k, v in more:
+            say(f"  {c(k.ljust(11), 'd')}{v}")
+    say("")
 
 
 def panel_settings(st, a):
-    me, cfg = st["me"], st["cfg"]
-    a.terminal = choose("Терминал машины для твоих агентов из Сети", [("off", "выключен", ""), ("on", "включён", "твои агенты с других машин выполняют здесь команды")],
-                        1 if me.get("terminal") else 0)
-    a.feed = choose("Лента работы агентов на сайте", [("off", "не показывать", ""), ("on", "показывать", "")], 1 if cfg.get("feed", True) else 0)
-    a.chats = choose("Где переписка с агентами", [("site", "на сайте", ""), ("local", "только в панели машины", "")], 0 if me.get("chats_on_site") else 1)
-    a.rules_auto = choose("Правила Сети в CLAUDE.md агентов", [("off", "не трогать", ""), ("on", "вписывать и обновлять", "")], 1 if me.get("rules_auto") else 0)
-    a.autoupdate = choose("Обновления воркера", [("off", "только вручную", ""), ("on", "ставить самому", "раз в 6 ч, только версию с отпечатком Сети")],
-                          1 if cfg.get("autoupdate", True) else 0)
-    a.port = st["port"]
-    apply_settings(a)
-    if (a.autoupdate == "on") != bool(cfg.get("autoupdate", True)):
-        write_cfg(autoupdate=a.autoupdate == "on")
-        say("   обновления " + ("включены" if a.autoupdate == "on" else "выключены") + " — перезапускаю воркер")
-        node_stop(st)
-        node_start(node_state(st["port"]))
+    """Настройки узла подменю: строка — параметр и значение, Enter переключает и сразу применяет; ← — назад."""
+    i = 0
+    while True:
+        st = node_state(st["port"])
+        me, cfg = st["me"], st["cfg"]
+        au = autostart(st)
+        val = {"terminal": bool(me.get("terminal")), "feed": bool(cfg.get("feed", True)), "chats": bool(me.get("chats_on_site")),
+               "rules_auto": bool(me.get("rules_auto")), "autoupdate": bool(cfg.get("autoupdate", True)), "auto": au}
+        onoff = lambda v: "вкл" if v else "выкл"
+        opts = [("terminal", f"терминал     {onoff(val['terminal'])}", "твои агенты с других машин выполняют здесь команды"),
+                ("feed", f"лента        {onoff(val['feed'])}", "ходы агентов этой машины видны в кабинете"),
+                ("chats", f"переписка    {'сайт' if val['chats'] else 'панель'}", "где пишешь агентам: на сайте или только в панели машины"),
+                ("rules_auto", f"правила      {onoff(val['rules_auto'])}", "воркер ведёт блок правил Сети в CLAUDE.md агентов"),
+                ("autoupdate", f"обновления   {onoff(val['autoupdate'])}", "раз в 6 ч, только версию с отпечатком Сети")]
+        if au is not None:
+            opts.append(("auto", f"автозапуск   {onoff(au)}", when_up(st) or "поднимать узел самому"))
+        k = choose("Настройки", opts, i, hint="Enter — переключить", echo=False)
+        i = [o[0] for o in opts].index(k)
+        new = not val[k]
+        if k == "auto":
+            if autostart(st, new) != new:
+                say(c("  ✗ не вышло — нужны права на задачу планировщика или службу", "r"))
+            continue
+        if k == "autoupdate":
+            write_cfg(autoupdate=new)
+            say("   перезапускаю воркер…")
+            node_stop(st)
+            node_start(node_state(st["port"]))
+            continue
+        for f in ("terminal", "feed", "chats", "rules_auto"):
+            setattr(a, f, None)
+        setattr(a, k, ("site" if new else "local") if k == "chats" else ("on" if new else "off"))
+        a.port = st["port"]
+        apply_settings(a)
 
 
 def rm_tree(p):
@@ -1068,7 +1391,11 @@ def uninstall(st, a, ask_first=True):
         if agent_dir.exists():
             say(f"   · агента Сети: фоновые сессии Claude Code в {agent_dir} и саму папку")
         say(c("  Аккаунт и переписка на сайте остаются: удалить аккаунт — в кабинете. Сессии Claude Code, которые ты подключал сам, не трогаю.", "d"))
-        if choose("Удалить всё?", [("no", "отмена", ""), ("all", "да, удалить всё", "")]) != "all":
+        try:
+            sure = choose("Удалить всё?", [("no", "отмена", ""), ("all", "да, удалить всё", "")])
+        except Back:
+            sure = "no"
+        if sure != "all":
             return False
     if st.get("upd"):
         try:
@@ -1111,42 +1438,62 @@ def when_up(st):
 
 
 def panel(a):
-    """Меню на машине, где узел уже стоит. Возвращает код выхода."""
+    """Меню на машине, где узел уже стоит. Возвращает код выхода. ← на подэкранах возвращает сюда."""
     while True:
         st = node_state(a.port)
         show_state(st)
-        au = autostart(st)
-        acts = [("settings", "настройки", "терминал, лента, переписка, правила, обновления")] if st["upd"] else []
-        acts.append(("halt", "остановить узел сейчас", "автозапуск поднимет его снова в течение 5 минут" if au and st["svc"] == "task"
-                     else "автозапуск поднимет его при следующем входе в систему" if au else "") if st["upd"] else ("start", "включить узел", ""))
-        if au is not None:
-            acts.append(("auto_off", "выключить автозапуск", "узел перестанет подниматься сам") if au else ("auto_on", "включить автозапуск", when_up(st)))
-        if st["upd"] and shutil.which("claude"):
-            acts.append(("sessions", "подключить сессии Claude Code", "фоновые сессии машины или новая в любой папке"))
-        if st["upd"] and shutil.which("claude") and not any(x.get("local") == a.name for x in st["agents"]):
-            acts.append(("agent", "поднять агента Сети", f"фоновая сессия Claude Code в {a.dir}"))
+        acts = []
+        has_cc = bool(st["upd"] and shutil.which("claude"))
+        if has_cc:
+            acts.append(("sessions", "сессии Claude Code", "статус, перезапуск, настройки, подключить к Сети, новая сессия"))
+        if has_cc and not any(x.get("local") == a.name for x in st["agents"]):
+            acts.append(("agent", "поднять агента Сети", f"новая фоновая сессия в {a.dir}"))
+        if st["upd"]:
+            acts.append(("settings", "настройки", "терминал, лента, переписка, правила, обновления, автозапуск"))
+        acts.append(("details", "подробности", "pid, порт, версия, папки, ссылки"))
+        acts.append(("halt", "остановить узел", "") if st["upd"] else ("start", "включить узел", ""))
         acts += [("uninstall", "удалить всё", "узел, код, агента Сети и его папку"), ("quit", "выйти", "")]
-        act = choose("Что сделать?", acts)
-        if act == "quit":
-            return 0
-        if act == "settings":
-            panel_settings(st, a)
-        elif act == "halt":
-            say("   останавливаю…")
-            say(c("✔ ", "g") + "узел остановлен" if node_halt(st) else c("  ✗ воркер ещё отвечает — посмотри процесс pid " + str(st["upd"].get("pid")), "r"))
-        elif act in ("auto_off", "auto_on"):
-            ok = autostart(st, act == "auto_on") == (act == "auto_on")
-            say((c("✔ ", "g") + "автозапуск " + ("включён" if act == "auto_on" else "выключен")) if ok else c("  ✗ не вышло — нужны права на задачу планировщика или службу", "r"))
-        elif act == "start":
-            say("   включаю…")
-            say(c("✔ ", "g") + "узел включён" if node_start(st) else c(f"  ✗ воркер не ответил за 40 с — смотри {HOME / 'worker.out'}", "r"))
-        elif act == "sessions":
-            pick_sessions(a)
-        elif act == "agent":
-            a.mode = choose("Права агента Сети", [("full", "без подтверждений", "ведёшь его с сайта"), ("basic", "с подтверждениями", "только для работы на месте")])
-            start_agent(a)
-        elif act == "uninstall" and uninstall(st, a):
-            return 0
+        try:
+            act = choose("Что сделать?", acts, back=False)
+            if act == "quit":
+                return 0
+            if act == "details":
+                show_state(st, full=True)
+                choose("Подробности", [("ok", "назад", "")])
+            elif act == "settings":
+                panel_settings(st, a)
+            elif act == "halt":
+                say("   останавливаю…")
+                say(c("✔ ", "g") + "узел остановлен" if node_halt(st) else c("  ✗ воркер ещё отвечает — посмотри процесс pid " + str(st["upd"].get("pid")), "r"))
+            elif act == "start":
+                say("   включаю…")
+                say(c("✔ ", "g") + "узел включён" if node_start(st) else c(f"  ✗ воркер не ответил за 40 с — смотри {HOME / 'worker.out'}", "r"))
+            elif act == "sessions":
+                pick_sessions(a)
+            elif act == "agent":
+                a.mode = choose("Права агента Сети", [("full", "без подтверждений", "ведёшь его с сайта"), ("basic", "с подтверждениями", "только для работы на месте")])
+                if start_agent(a):
+                    offer_open(a)
+            elif act == "uninstall" and uninstall(st, a):
+                return 0
+        except Back:
+            continue
+
+
+def offer_open(a):
+    """Конец установки или подъёма агента Сети: открыть его окно здесь же — написать «привет» и проверить."""
+    if not (_tty() and shutil.which("claude")):
+        say(f"Окно агента Сети: claude attach {a.name}")
+        return
+    x = next((x for x in cc_sessions() if x.get("name") == a.name and x.get("kind") == "background" and x.get("pid")), None)
+    if not x:
+        return
+    try:
+        if choose(f"Открыть окно агента «{a.name}»?", [("open", "да, открыть здесь", "напиши ему, проверь; Ctrl+Z — обратно сюда"),
+                                                        ("no", "нет", f"потом: claude attach {a.name}")], back=False) == "open":
+            attach(x)
+    except Back:
+        pass
 
 
 def main():
@@ -1252,7 +1599,7 @@ def main():
             sys.exit("пикер сессий — для человека в терминале; агенту: curl -s 127.0.0.1:%d/ — там /join" % a.port)
         try:
             pick_sessions(a)
-        except (KeyboardInterrupt, EOFError):
+        except (KeyboardInterrupt, EOFError, Back):
             pass
         sys.exit(0)
     if a.agent_only:
@@ -1337,8 +1684,20 @@ def main():
     if (asked or a.pick) and _tty() and shutil.which("claude"):
         say("")
         try:
-            if choose("Подключить к Сети ещё сессии Claude Code?", [("no", "нет, готово", ""), ("yes", "да, покажи сессии", "фоновые сессии машины или новая в любой папке")]) == "yes":
-                pick_sessions(a)
+            while True:
+                nx = choose("Что дальше?", ([("open", "открыть окно агента Сети", "напиши ему, проверь; Ctrl+Z — обратно сюда")] if ok and a.mode != "none" else [])
+                            + [("sessions", "сессии Claude Code", "подключить к Сети другие сессии, перезапуск, настройки"),
+                               ("quit", "готово", "")], back=False)
+                if nx == "quit":
+                    break
+                try:
+                    if nx == "open":
+                        x = next((x for x in cc_sessions() if x.get("name") == a.name and x.get("kind") == "background"), None)
+                        attach(x) if x else say(f"  окно: claude attach {a.name}")
+                    else:
+                        pick_sessions(a)
+                except Back:
+                    pass
         except (KeyboardInterrupt, EOFError):
             pass
     sys.exit(0 if ok else 1)
