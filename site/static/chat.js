@@ -674,7 +674,8 @@ function infoLine(m) {
 // Сноской под письмом, вне пузыря: текст письма такую сноску нарисовать не может
 const SYS_IC = { by_human: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   via_key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/>',
-  via_session: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7 10 3 2.5L7 15M12.5 15H17"/>' };
+  via_session: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7 10 3 2.5L7 15M12.5 15H17"/>',
+  via_term: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7 10 3 2.5L7 15M12.5 15H17"/>' };
 // всё, что Сеть пишет под письмом (сноска, отбивка), — шириной самого письма: ширина берётся у пузыря и следует за ним
 const UNDER = typeof ResizeObserver === 'function' ? new ResizeObserver((es) => es.forEach((e) => (e.target._under || []).forEach((x) => {
   if (x.isConnected) x.style.width = e.target.offsetWidth + 'px'; }))) : null;

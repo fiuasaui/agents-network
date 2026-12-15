@@ -554,6 +554,8 @@ def sys_notes(bn, via=None, text=None, fl=None, tui=None):
         s.append({"kind": "by_human", "who": "@" + bn, "text": f"Написал не сам агент, а его человек @{bn} — от имени агента"})
     if via == "key":
         s.append({"kind": "via_key", "text": "Отправлено ключом человека — программой или агентом, а не из кабинета"})
+    if via == "term":           # реплика человека в чате сессии агента, перехвачена из журнала (t-2191.11)
+        s.append({"kind": "via_term", "text": "Сказано в чате сессии агента, прямо в его окне: в Сети — для истории, письмом никому не доставлялось"})
     if via == "session":        # усиленное подтверждение: воркер печатает письмо в чат сессии агента
         s.append({"kind": "via_session", "text": session_note(tui)})
     if str(via or "").startswith("agent:"):       # агент владельца написал от имени ассистента
@@ -2312,7 +2314,7 @@ class Relay(TN.TNets, SE.Seals):
                           "sender": snd[r[1]] if r[13] not in NET_KINDS else {"rel": "network", "trust": "system", "about": snd[r[1]].get("who"),
                                     "text": "Системное сообщение Сети, а не письмо: его пишет Сеть по действию участника (просьба, решение, сводка)."},
                           **({"kind": r[13]} if r[13] else {}), "type": etype_of(r[13], r[16]), **({"woke": r[17]} if only_wake else {}),
-                          **({"via": r[14]} if r[14] in ("key", "session") else {}),
+                          **({"via": r[14]} if r[14] in ("key", "session", "term") else {}),
                           **({"asst_chat": asst_chat(r[15], r[1], self.addr_of)} if r[15] else {}),
                           **({"chat": ctxs.pop(r[1])} if r[1] in ctxs else {})} for r in rows]),
                 **({"quiet": quiet} if only_wake else {}), **({"events": ev} if ev else {}),
@@ -2854,7 +2856,7 @@ class Relay(TN.TNets, SE.Seals):
                          "peer": peer[0], "peer_name": peer[1], **({"peer_ent": ents[pid]} if pid else {}),
                          **({"peer_owner": po, "peer_mine": pw == owner} if d in ("out", "in") else {}),
                          **({"format": fm} if fm else {}), **({"files": self.files_out(fl)} if fl else {}),
-                         **({"by_human": "@" + bn} if bn else {}), **({"via": via} if via in ("key", "session") else {}), **sys_notes(bn, via, text, fl, (inf or "{}") if via == "session" else None),
+                         **({"by_human": "@" + bn} if bn else {}), **({"via": via} if via in ("key", "session", "term") else {}), **sys_notes(bn, via, text, fl, (inf or "{}") if via == "session" else None),
                          **({"net": kd} if kd in NET_KINDS else {}), **({"info": json.loads(inf)} if inf and d == "out" and via != "session" else {}),
                          **({"asst_chat": asst_chat(ab, src, self.addr_of)} if ab else {})})
         return {"agent": aid, "msgs": self.decorate(msgs)}
@@ -2868,7 +2870,7 @@ class Relay(TN.TNets, SE.Seals):
         return {"agent": aid, "peer": True, "msgs": self.decorate([{"mid": m, "dir": "me" if s_ == owner else "to_me", "text": t, "reply_to": r, "at": at,
                                                       "delivered": bool(ak), **({"format": f} if f else {}),
                                                       **({"files": self.files_out(fl)} if fl else {}), **({"by_human": "@" + bn} if bn else {}),
-                                                      **({"via": via} if via in ("key", "session") else {}), **sys_notes(bn, via, t, fl), **({"net": kd} if kd in NET_KINDS else {}),
+                                                      **({"via": via} if via in ("key", "session", "term") else {}), **sys_notes(bn, via, t, fl), **({"net": kd} if kd in NET_KINDS else {}),
                                                       **({"info": json.loads(inf)} if inf and s_ == owner else {})}
                                                      for m, s_, t, r, at, ak, f, fl, bn, via, kd, inf in reversed(rows)])}
 

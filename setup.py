@@ -421,6 +421,16 @@ def sess_cfg(x):
         return {}
 
 
+def card_model(x):
+    """Модель, которую человек выбрал прямо в окне сессии (/model): Claude Code пишет её флагом --model в карточку фоновой
+    сессии, и он сильнее файла настроек, пока его не сменят здесь. → имя без [1m] или ""."""
+    try:
+        fl = json.loads(job_state(x).read_text(encoding="utf-8")).get("respawnFlags") or []
+    except (OSError, ValueError):
+        return ""
+    return _nosfx(fl[fl.index("--model") + 1]) if "--model" in fl and fl.index("--model") + 1 < len(fl) else ""
+
+
 def respawn(x):
     """Перезапуск фоновой сессии: перечитывает настройки и файлы памяти; разговор и номер сохраняются."""
     cl = shutil.which("claude") or "claude"
@@ -547,7 +557,7 @@ def sess_settings(a, x):
     cur = sess_cfg(x)
     env = cur.get("env") or {}
     old = {"url": env.get("ANTHROPIC_BASE_URL", ""), "key": env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY") or "",
-           "model": _nosfx(cur.get("model"))}
+           "model": card_model(x) or _nosfx(cur.get("model"))}       # выбранная в окне сессии (/model) — она и действует
     v = dict(old)
     url_ok = lambda s: None if not s or s == "-" or s.startswith(("http://", "https://")) else "начинается с https://"
     rows = {"url": ("адрес API", "Anthropic", "куда сессия шлёт запросы; пусто — Anthropic или то, что в настройках Claude Code машины"),
@@ -617,8 +627,10 @@ def sess_card(a, x):
         say(f"  {c('Сеть'.ljust(10), 'd')} " + (f"@…/{on[y['sessionId'][:8]]}" if y["sessionId"][:8] in on else "не подключена"))
         sc = sess_cfg(y)
         if sc:
+            cm = card_model(y)
             say(f"  {c('провайдер'.ljust(10), 'd')} " + ((sc.get("env") or {}).get("ANTHROPIC_BASE_URL") or "Anthropic")[:40]
-                + (" · " + _nosfx(sc["model"]) if sc.get("model") else ""))
+                + (" · " + (cm or _nosfx(sc["model"])) if cm or sc.get("model") else "")
+                + (c("  (модель выбрана в окне сессии)", "d") if cm and cm != _nosfx(sc.get("model")) else ""))
         acts = [("open", "открыть окно сессии", "здесь же; Ctrl+Z — обратно сюда")]
         if y["sessionId"][:8] not in on:
             acts.append(("join", "подключить к Сети", "письма из Сети будут приходить этой сессии"))
