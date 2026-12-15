@@ -174,6 +174,22 @@ def letter_in(d):
     return {"dir": "in", "mid": m.group(1), **({"peer": fr.group(1)} if fr else {})}
 
 
+SUM_MAX = 12000
+
+
+def summary_of(d):
+    """Сводка после сжатия: Claude Code кладёт её репликой пользователя с isCompactSummary, иногда со
+    вставкой спереди (<artifact-content-authored-by-others/> …) — поэтому ищем и фразу в начале. Текст или None."""
+    if d.get("type") != "user":
+        return None
+    c = (d.get("message") or {}).get("content")
+    txt = c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text") if isinstance(c, list) else ""
+    if not (d.get("isCompactSummary") or "This session is being continued from a previous conversation" in txt[:1500]):
+        return None
+    i = txt.find("This session is being continued")
+    return (txt[i:] if i >= 0 else txt).strip()[:SUM_MAX] or None
+
+
 def trigger(d):
     """Чем начался ход — подпись без текста письма: только от кого. None — запись не начинает ход (служебная вставка)."""
     o = d.get("origin") or {}
@@ -188,7 +204,7 @@ def trigger(d):
             who = nm.split("·", 1)[1].strip() if "·" in nm else ""
             return "письмо из Сети" + (f" · {who}" if who else "")
         return "сообщение от " + (nm or "агента")[:60]
-    if txt.lstrip().startswith(SKIP_PROMPT) or not txt.strip():
+    if txt.lstrip().startswith(SKIP_PROMPT) or not txt.strip() or "This session is being continued from a previous conversation" in txt[:1500]:
         return None
     if d.get("isMeta"):
         return "напоминание по расписанию"
@@ -461,6 +477,25 @@ class Reader:
         c["upd"] = at or time.time()
         return c["turn"]
 
+    def _summary(self, text, at, d):
+        """Сводку после сжатия — к пункту 🗜 этого сжатия полем sum (лента сворачивает её плашкой); пункта нет — свой пункт."""
+        c = self.cur
+        if c:
+            for b in reversed(c["blocks"]):
+                for it in reversed(b.get("items") or []):
+                    if it.get("emoji") == "🗜" and not it.get("sum"):
+                        it["sum"] = text
+                        c["upd"] = at or time.time()
+                        return c["turn"]
+        if not c or c["done"]:
+            c = self._turn(d)
+        bl = c["blocks"]
+        if not bl or bl[-1].get("t") != "tools" or len(bl[-1]["items"]) >= MAX_ITEMS:
+            bl.append({"t": "tools", "items": [], "req": c.get("req", -1)})
+        bl[-1]["items"].append({"ts": at, "emoji": "🗜", "title": "сводка после сжатия контекста", "sum": text})
+        c["upd"] = at or time.time()
+        return c["turn"]
+
     def eat(self, d):
         typ = d.get("type")
         at = ts_of(d.get("timestamp"))
@@ -497,6 +532,9 @@ class Reader:
                             self.turns[tid]["upd"] = it["te"]
                             hit = tid
                 return hit
+            sm = summary_of(d)
+            if sm:
+                return self._summary(sm, at, d)
             why = trigger(d)
             if not why:
                 return None
