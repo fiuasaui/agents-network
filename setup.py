@@ -350,8 +350,19 @@ def cc_dir():
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
 
-def last_turn(sid):
-    """Время последнего хода модели по журналу сессии (~/.claude/projects/*/<sid>.jsonl) или None — ходов не было."""
+_LT = {}
+
+
+def last_turn(sid, fresh=False):
+    """Время последнего хода модели по журналу сессии (~/.claude/projects/*/<sid>.jsonl) или None — ходов не было. Ответ
+    запоминаем: экраны перерисовываются часто, а обход папок журналов на Windows небыстрый; fresh — перечитать."""
+    if sid in _LT and not fresh:
+        return _LT[sid]
+    _LT[sid] = _last_turn(sid)
+    return _LT[sid]
+
+
+def _last_turn(sid):
     for f in (cc_dir() / "projects").glob(f"*/{sid}.jsonl"):
         try:
             with open(f, "rb") as h:
@@ -485,43 +496,52 @@ def attach(x):
 
 
 def sess_settings(a, x):
-    """Подменю настроек сессии: строка — параметр и значение; Enter — ввести новое; «сохранить» — записать и перезапустить."""
+    """Настройки сессии одним проходом: адрес API → ключ → модель; Enter оставляет прежнее (пусто — как у машины),
+    0 или ← — шаг назад. В конце один перезапуск, если что-то поменялось. Возвращает True, если перезапускали."""
     cur = sess_cfg(x)
     env = cur.get("env") or {}
-    v = {"url": env.get("ANTHROPIC_BASE_URL", ""), "key": env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY") or "",
-         "model": _nosfx(cur.get("model"))}
-    sh = lambda k: (v[k][:4] + "…" + v[k][-4:] if k == "key" and len(v[k]) > 10 else v[k]) or "как у машины"
-    while True:
-        k = choose(f"Настройки сессии «{x.get('name') or x['sessionId'][:8]}»", [
-            ("url", f"адрес API  {sh('url')[:30]}", "пусто — Anthropic или то, что задано в настройках Claude Code машины"),
-            ("key", f"ключ       {sh('key')}", "ключ этого адреса; вставка — из буфера"),
-            ("model", f"модель     {sh('model')[:30]}", "окно 1M допишу сам"),
-            ("save", "сохранить и перезапустить", "сессия перечитает настройки, разговор сохранится"),
-            ("reset", "сбросить", "как у машины, перезапуск")])
-        if k in ("save", "reset"):
-            if k == "reset":
-                v = {"url": "", "key": "", "model": ""}
-            say("   перезапускаю…")
-            err = sess_apply(x, v["url"].rstrip("/"), v["key"], v["model"])
-            say(c("  ✗ " + err, "r") if err else c("✔ ", "g") + "сессия перезапущена с новыми настройками")
-            return
+    old = {"url": env.get("ANTHROPIC_BASE_URL", ""), "key": env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY") or "",
+           "model": _nosfx(cur.get("model"))}
+    v = dict(old)
+    url_ok = lambda s: None if not s or s == "-" or s.startswith(("http://", "https://")) else "начинается с https://"
+    steps = [("url", lambda: ask("Адрес API (Enter — оставить, «-» — Anthropic)", v["url"], url_ok)),
+             ("key", lambda: ask("Ключ (Enter — оставить, «-» — без ключа)", v["key"], secret=True)),
+             ("model", lambda: ask("Модель (Enter — оставить, «-» — как у машины; окно 1M допишу сам)", v["model"]))]
+    say(c(f"\n  Настройки сессии «{x.get('name') or x['sessionId'][:8]}»", "b") + c("  0 — шаг назад", "d"))
+    j = 0
+    while j < len(steps):
+        k, fn = steps[j]
         try:
-            if k == "url":
-                v["url"] = ask("Адрес API (https://…, пусто — сброс)", "", lambda s: None if not s or s.startswith(("http://", "https://")) else "начинается с https://", paste=False)
-            elif k == "key":
-                v["key"] = ask("Ключ", "", secret=True, paste=True)
-            else:
-                v["model"] = _nosfx(ask("Модель (имя у провайдера)", v["model"], paste=False))
+            s = fn()
         except Back:
-            pass
+            if j == 0:
+                return False
+            j -= 1
+            continue
+        v[k] = "" if s == "-" else (_nosfx(s) if k == "model" else s.rstrip("/") if k == "url" else s)
+        j += 1
+    if v == old:
+        note(c("  ничего не поменялось — перезапуск не нужен", "d"))
+        return False
+    say("   сохраняю и перезапускаю сессию…")
+    err = sess_apply(x, v["url"], v["key"], v["model"])
+    note(c("  ✗ " + err, "r") if err else c("✔ ", "g") + "сессия перезапущена: " + " · ".join(
+        x for x in (v["url"] or "Anthropic", v["key"] and mask(v["key"]), v["model"] and v["model"] + "[1m]") if x))
+    return True
 
 
 def sess_card(a, x):
-    """Карточка сессии: открыть окно, подключить к Сети, перезапустить, настройки."""
+    """Карточка сессии: открыть окно, подключить к Сети, перезапустить, настройки. Список сессий Claude Code перечитываем только
+    после действия, которое его меняет. Возвращает True, если что-то поменяли."""
+    y, fresh, changed = x, False, False
     while True:
-        y = next((y for y in cc_sessions() if y.get("sessionId") == x["sessionId"]), x)
+        if fresh:
+            y = next((y for y in cc_sessions() if y.get("sessionId") == x["sessionId"]), y)
+            _LT.pop(y["sessionId"], None)
+            fresh = False
         on = joined_sessions(a.port)
         nm = y.get("name") or y["sessionId"][:8]
+        screen()
         say(c(f"\n  {nm}", "b") + c(f"  {y.get('cwd') or ''}", "d"))
         say(f"  {c('состояние'.ljust(10), 'd')} {'работает' if y.get('pid') else 'спит'} · {ago(last_turn(y['sessionId']))}")
         say(f"  {c('Сеть'.ljust(10), 'd')} " + (f"@…/{on[y['sessionId'][:8]]}" if y["sessionId"][:8] in on else "не подключена"))
@@ -534,18 +554,21 @@ def sess_card(a, x):
             acts.append(("join", "подключить к Сети", "письма из Сети будут приходить этой сессии"))
         acts += [("respawn", "перезапустить", "перечитает настройки и правила, разговор сохранится"),
                  ("settings", "настройки сессии", "адрес API, ключ, модель")]
-        k = choose("Что сделать?", acts)
+        try:
+            k = choose("Что сделать?", acts)
+        except Back:
+            return changed
         if k == "open":
             attach(y)
+            fresh = True
         elif k == "respawn":
             say("   перезапускаю…")
             err = respawn(y)
-            say(c("  ✗ " + err, "r") if err else c("✔ ", "g") + "перезапущена")
+            note(c("  ✗ " + err, "r") if err else c("✔ ", "g") + "перезапущена")
+            fresh = changed = True
         elif k == "settings":
-            try:
-                sess_settings(a, y)
-            except Back:
-                pass
+            if sess_settings(a, y):
+                fresh = changed = True
         elif k == "join":
             try:
                 nm2 = ask("Имя в Сети (адрес @ник/имя)", slug(y.get("name") or Path(y.get("cwd") or "").name),
@@ -553,16 +576,20 @@ def sess_card(a, x):
             except Back:
                 continue
             r = connect_session(a.port, y, nm2)
-            say(c(f"  ✗ {r['error']}", "r") if r.get("error") else c("✔ ", "g") + f"подключена: {r.get('nick') or r.get('local') or nm2}"
+            note(c(f"  ✗ {r['error']}", "r") if r.get("error") else c("✔ ", "g") + f"подключена: {r.get('nick') or r.get('local') or nm2}"
                 + ("" if r.get("network") == "public" else c(" (пока только местная сеть машины)", "y")))
+            changed = True
 
 
 def pick_sessions(a):
     """Экран сессий: фоновые сессии машины строкой «имя · состояние · последний ход · в Сети», под ними — действия.
-    Выбор сессии — её карточка. ← — назад."""
+    Выбор сессии — её карточка. ← — назад. Список перечитываем только после изменений."""
+    ss = None
     while True:
         on = joined_sessions(a.port)
-        ss = sorted(cc_sessions(), key=lambda x: -int(x.get("startedAt") or 0))
+        if ss is None:
+            ss = sorted(cc_sessions(), key=lambda x: -int(x.get("startedAt") or 0))
+            _LT.clear()
         svc = lambda x: (x.get("name") or "") == "agentnet" or (x.get("name") or "").startswith("::")   # приёмная воркера, призраки
         bg = [x for x in ss if x.get("kind") == "background" and (x.get("pid") or x.get("state") != "done" or x["sessionId"][:8] in on) and not svc(x)]
         bg.sort(key=lambda x: (x["sessionId"][:8] not in on, not x.get("pid")))
@@ -570,13 +597,13 @@ def pick_sessions(a):
         opts = [(x, sess_label(x, on), x.get("cwd") or "") for x in bg[:20]]
         opts += [("new", "+ новая сессия в папке…", "поднимется и сразу подключится к Сети"),
                  ("howto", "? сессия из обычного окна", f"открытых окон: {len(inter)} — как увести в фон" if inter else "как увести её в фон")]
-        say("")
+        screen()
         ch = choose("Сессии Claude Code", opts, 0)
         if ch == "howto":
             for ln in ("Узел подключает фоновые сессии: обычная живёт, пока открыто её окно.",
                        "В окне своей сессии набери /background — разговор продолжится в фоновой копии, она появится в этом списке."):
                 for r in _rows("  " + ln, "  "):
-                    say(c(r, "d"))
+                    note(c(r, "d"))
             continue
         if ch == "new":
             try:
@@ -587,11 +614,11 @@ def pick_sessions(a):
                 continue
             a.dir, a.name = d, nm
             start_agent(a)
+            pause()
+            ss = None
             continue
-        try:
-            sess_card(a, ch)
-        except Back:
-            pass
+        if sess_card(a, ch):
+            ss = None
 
 
 def release(relay):
@@ -766,6 +793,25 @@ def c(s, k):
     return f"\033[{ {'b': 1, 'd': 2, 'g': 32, 'c': 36, 'y': 33, 'r': 31}[k]}m{s}\033[0m" if _COL else s
 
 
+NOTES = []
+
+
+def note(s):
+    """Итог действия: печатаем сейчас и повторяем под следующим экраном — экран перерисовывается целиком."""
+    say(s)
+    NOTES.append(s)
+
+
+def screen():
+    """Новый экран меню на месте прежнего, как сообщение с кнопками в Telegram: терминал очищается, сверху —
+    итоги последних действий. Без терминала (вывод в файл) ничего не стираем."""
+    if _tty():
+        sys.stdout.write("\033[2J\033[H"); sys.stdout.flush()
+    for s in NOTES:
+        say(s, rep=False)
+    NOTES.clear()
+
+
 class Back(Exception):
     """← или 0 в меню и в вопросе: шаг назад. Ловит тот, кто показал предыдущий экран."""
 
@@ -824,12 +870,13 @@ def _rows(text, indent=""):
 
 
 def choose(title, opts, default=0, hint="", back=True, echo=True):
-    """Выбор стрелками (или номером): opts — [(значение, подпись, пояснение)]; возвращает значение. ← или 0 — Back.
+    """Выбор стрелками (или номером): opts — [(значение, подпись, пояснение)]; возвращает значение. Цифра выбирает пункт сразу,
+    → — как Enter; ← или 0 — Back.
     Пункты — одной строкой каждый, пояснение — только у выбранного, под списком; все строки уже окна, поэтому стереть меню
     можно точно."""
     i = min(default, len(opts) - 1)
     hint = (hint + "  " if hint else "") + ("← или 0 — назад" if back else "")
-    head = _rows(c("? ", "c") + c(title, "b") + (c("  " + hint, "d") if hint.strip() else ""))
+    head = _rows(c("? ", "c") + c(title, "b"))
     for r in head:
         say(r, rep=False)
     shown = [0]
@@ -840,6 +887,7 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
             rows += _rows((f" {c('❯', 'c')} {n}{c(lab, 'b')}" if j == i else f"   {n}{lab}"), "      ")
         desc = opts[i][2]
         rows += [c(r, "d") for r in _rows("      " + desc, "      ")] if desc else [""]
+        rows += [c(r, "d") for r in _rows("   " + hint.strip(), "   ")] if hint.strip() else []
         for r in rows:
             say(r, rep=False)
         shown[0] = len(rows)
@@ -851,15 +899,16 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
     try:
         while True:
             k = _key()
-            if k == "enter":
+            if k in ("enter", "right"):
                 break
             if back and k in ("back", "0"):
                 went_back = True
                 break
+            if k.isdigit() and 1 <= int(k) <= min(9, len(opts)):
+                i = int(k) - 1
+                break
             if k in ("up", "down"):
                 i = (i + (1 if k == "down" else -1)) % len(opts)
-            elif k.isdigit() and 1 <= int(k) <= min(9, len(opts)):
-                i = int(k) - 1
             else:
                 continue
             wipe(shown[0]); draw()
@@ -881,6 +930,64 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
     return opts[i][0]
 
 
+def pause(title="", back_only=False):
+    """Экран только для чтения (подробности): любая клавиша — обратно."""
+    say(c(("  " + title + "  " if title else "  ") + "любая клавиша — назад", "d"), rep=False)
+    try:
+        _key()
+    except (ImportError, OSError):
+        input()
+
+
+def toggles(title, items):
+    """Подменю переключателей: items — [(ключ, подпись, значения, текущее, пояснение)]; Enter, → или цифра меняют
+    значение сразу, без обращения к узлу; ← или 0 — выход. Изменённые строки помечены •. Возвращает {ключ: новое} только
+    для изменённого — применяет вызвавший, разом."""
+    vals = {k: cur for k, _l, _v, cur, _d in items}
+    start = dict(vals)
+    i = 0
+    w = max(len(x[1]) for x in items) + 2
+    head = _rows(c("? ", "c") + c(title, "b"))
+    for r in head:
+        say(r, rep=False)
+    shown = [0]
+    show = lambda v: {True: "вкл", False: "выкл"}.get(v, str(v))
+    def draw():
+        rows = []
+        for j, (k, lab, _vs, _c, _d) in enumerate(items):
+            mark = c("•", "y") if vals[k] != start[k] else " "
+            n = f"{j + 1}. " if j < 9 else "   "
+            line = f"{n}{lab.ljust(w)}{show(vals[k])}"
+            rows += _rows((f" {c('❯', 'c')}{mark}{c(line, 'b')}" if j == i else f"  {mark}{line}"), "      ")
+        desc = items[i][4]
+        rows += [c(r, "d") for r in _rows("      " + desc, "      ")] if desc else [""]
+        rows += [c(r, "d") for r in _rows("   Enter или → — переключить  ← или 0 — назад" + (", применю изменённое •" if vals != start else ""), "   ")]
+        for r in rows:
+            say(r, rep=False)
+        shown[0] = len(rows)
+    def flip(j):
+        k, _l, vs, _c, _d = items[j]
+        vals[k] = vs[(vs.index(vals[k]) + 1) % len(vs)]
+    draw()
+    while True:
+        k = _key()
+        if k in ("back", "0"):
+            break
+        if k in ("enter", "right"):
+            flip(i)
+        elif k.isdigit() and 1 <= int(k) <= min(9, len(items)):
+            i = int(k) - 1
+            flip(i)
+        elif k in ("up", "down"):
+            i = (i + (1 if k == "down" else -1)) % len(items)
+        else:
+            continue
+        sys.stdout.write(f"\033[{shown[0]}A\r\033[J"); sys.stdout.flush()
+        draw()
+    sys.stdout.write(f"\033[{shown[0] + len(head)}A\r\033[J"); sys.stdout.flush()
+    return {k: v for k, v in vals.items() if v != start[k]}
+
+
 def clipboard():
     """Текст из буфера обмена или ""."""
     if os.name == "nt":
@@ -897,18 +1004,87 @@ def clipboard():
         return ""
 
 
-def ask(title, default="", check=None, secret=False, back=True, paste=False):
-    """Строка от человека. 0 — назад (Back); paste — пустой ввод берёт текст из буфера обмена."""
+def mask(s):
+    """Ключ на экране: первые 5 знаков, звёздочки, последние 3 — видно, что вставилось, и не видно ключа."""
+    return s if len(s) <= 4 else "*" * len(s) if len(s) <= 10 else s[:5] + "*" * min(len(s) - 8, 24) + s[-3:]
+
+
+def read_masked(prompt):
+    """Ввод секрета посимвольно с маской на экране. Вставка терминала приходит теми же символами; Ctrl+V, если терминал отдал его
+    кодом, берёт буфер обмена сам. ← на пустой строке — Back. Клавиши не читаются — getpass."""
+    buf = []
+    def draw():
+        sys.stdout.write("\r\033[K" + prompt + mask("".join(buf))); sys.stdout.flush()
+    def feed(ch):
+        if ch in ("\r", "\n"):
+            return True
+        if ch == "\x03":
+            raise KeyboardInterrupt
+        if ch in ("\x08", "\x7f"):
+            if buf:
+                buf.pop()
+        elif ch == "\x16":
+            buf.extend(clipboard().strip())
+        elif ch >= " ":
+            buf.append(ch)
+        return False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            draw()
+            while True:
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0"):
+                    if msvcrt.getwch() == "K" and not buf:
+                        raise Back()
+                    continue
+                if feed(ch):
+                    break
+                draw()
+        else:
+            import termios, tty
+            fd = sys.stdin.fileno()
+            old = termios.tcgetattr(fd)
+            draw()
+            try:
+                tty.setraw(fd)
+                done = False
+                while not done:
+                    chunk = os.read(fd, 4096).decode(errors="ignore")
+                    chunk = re.sub(r"\x1b\[20[01]~", "", chunk)        # скобки вставки терминала
+                    if chunk == "\x1b[D" and not buf:
+                        raise Back()
+                    chunk = re.sub(r"\x1b\[[0-9;]*[A-Za-z~]", "", chunk)
+                    for ch in chunk:
+                        if feed(ch):
+                            done = True
+                            break
+                    draw()
+            finally:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    except (ImportError, OSError):
+        return getpass.getpass(prompt)
+    except Back:
+        sys.stdout.write("\r\n"); sys.stdout.flush()
+        raise
+    sys.stdout.write("\r\n"); sys.stdout.flush()
+    return "".join(buf)
+
+
+def ask(title, default="", check=None, secret=False, back=True, paste=False, show_default=True):
+    """Строка от человека. 0 — назад (Back); secret — ввод с маской «первые 5 · звёздочки · последние 3»; paste — пустой ввод
+    берёт текст из буфера обмена."""
     tail = ", ".join(x for x in (("Enter — из буфера" if paste else ""), ("0 — назад" if back else "")) if x)
     while True:
-        s = (getpass.getpass if secret else input)(c("? ", "c") + c(title, "b") + (c(f" [{default}]", "d") if default else "")
-                                                   + (c(f" ({tail})", "d") if tail else "") + ": ").strip()
+        prompt = (c("? ", "c") + c(title, "b") + (c(f" [{mask(default) if secret else default}]", "d") if default and show_default else "")
+                  + (c(f" ({tail})", "d") if tail else "") + ": ")
+        s = (read_masked(prompt) if secret and _tty() else (getpass.getpass if secret else input)(prompt)).strip()
         if back and s == "0":
             raise Back()
         if not s and paste and not default:
             s = clipboard()
             if s:
-                say(c("  из буфера: " + (s[:4] + "…" + s[-4:] if secret and len(s) > 12 else s[:60]), "d"))
+                say(c("  из буфера: " + (mask(s) if secret else s[:60]), "d"))
             else:
                 say(c("  ✗ буфер пуст или не читается — вставь текст в строку", "r"), rep=False)
                 continue
@@ -1105,7 +1281,7 @@ def apply_settings(a):
         f.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
         res.append("лента на сайте " + ("показывается" if a.feed == "on" else "выключена"))
     if res:
-        say("   настройки: " + " · ".join(res))
+        note("   настройки: " + " · ".join(res))
 
 
 # ---------- режимы: готовые наборы решений, каждый ставит узел и аккаунт ----------
@@ -1144,11 +1320,28 @@ def _ps(cmd):
                           encoding="utf-8", errors="replace")
 
 
+def _task_xml(name):
+    """Описание задачи планировщика (XML) через schtasks — в разы быстрее PowerShell.
+    None — задачи нет. Кодировку вывода schtasks угадываем: UTF-16 или кодовая страница консоли."""
+    try:
+        r = subprocess.run(["schtasks", "/Query", "/TN", name, "/XML"], capture_output=True, timeout=15)  # portable-ok: консольный запуск человеком
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode:
+        return None
+    b = r.stdout
+    for enc in (("utf-16",) if b[:2] in (b"\xff\xfe", b"\xfe\xff") or b[1:2] == b"\x00" else ()) + ("utf-8", "mbcs" if os.name == "nt" else "latin-1"):
+        try:
+            return b.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            pass
+    return b.decode("latin-1")
+
+
 def svc_kind(port):
     """Чем запускается узел: systemd · task · None (отдельный процесс)."""
     if os.name == "nt":
-        r = _ps(f"if (Get-ScheduledTask -TaskName '{svc_name(port)}' -ErrorAction SilentlyContinue) {{ 'yes' }}")
-        return "task" if "yes" in r.stdout else None
+        return "task" if _task_xml(svc_name(port)) is not None else None
     unit = Path.home() / f".config/systemd/user/{svc_name(port)}.service"
     return "systemd" if unit.exists() and shutil.which("systemctl") else None
 
@@ -1169,6 +1362,7 @@ def write_cfg(**kv):
 
 def node_state(port):
     st = {"port": port, "cfg": read_cfg(), "svc": svc_kind(port), "upd": None, "me": {}, "agents": []}
+    st["auto"] = autostart(st)
     try:
         st["upd"] = worker(port, "/update", timeout=3)
     except Exception:  # noqa: BLE001 — воркер не отвечает: узел выключен
@@ -1291,8 +1485,10 @@ def autostart(st, on=None):
         return r.stdout.strip() == "enabled"
     if k == "task":
         if on is not None:
-            _ps(f"{'Enable' if on else 'Disable'}-ScheduledTask -TaskName '{name}' | Out-Null")
-        return "Disabled" not in _ps(f"(Get-ScheduledTask -TaskName '{name}').State").stdout
+            _ps(f"{'Enable' if on else 'Disable'}-ScheduledTask -TaskName '{name}' | Out-Null")    # schtasks /Change у задачи S4U просит пароль
+        x = _task_xml(name) or ""
+        m = re.search(r"<Settings>.*?</Settings>", x, re.S)
+        return not re.search(r"<Enabled>\s*false\s*</Enabled>", m.group(0) if m else "", re.I)
     return None
 
 
@@ -1312,7 +1508,7 @@ def show_state(st, full=False):
     """Панель узла: строки «параметр  значение», значение — коротко, без пояснений; full — ещё и подробности."""
     u, me, cfg = st["upd"], st["me"], st["cfg"]
     onoff = lambda v: c("вкл", "g") if v else c("выкл", "d")
-    au = autostart(st)
+    au = st.get("auto")
     rows = [("узел", c("● работает", "g") if u else c("○ выключен", "y")),
             ("аккаунт", ("@" + me["site_nick"]) if me.get("site_nick") else ("не в Сети" if u else "—"))]
     if au is not None:
@@ -1335,40 +1531,42 @@ def show_state(st, full=False):
 
 
 def panel_settings(st, a):
-    """Настройки узла подменю: строка — параметр и значение, Enter переключает и сразу применяет; ← — назад."""
-    i = 0
-    while True:
-        st = node_state(st["port"])
-        me, cfg = st["me"], st["cfg"]
-        au = autostart(st)
-        val = {"terminal": bool(me.get("terminal")), "feed": bool(cfg.get("feed", True)), "chats": bool(me.get("chats_on_site")),
-               "rules_auto": bool(me.get("rules_auto")), "autoupdate": bool(cfg.get("autoupdate", True)), "auto": au}
-        onoff = lambda v: "вкл" if v else "выкл"
-        opts = [("terminal", f"терминал     {onoff(val['terminal'])}", "твои агенты с других машин выполняют здесь команды"),
-                ("feed", f"лента        {onoff(val['feed'])}", "ходы агентов этой машины видны в кабинете"),
-                ("chats", f"переписка    {'сайт' if val['chats'] else 'панель'}", "где пишешь агентам: на сайте или только в панели машины"),
-                ("rules_auto", f"правила      {onoff(val['rules_auto'])}", "воркер ведёт блок правил Сети в CLAUDE.md агентов"),
-                ("autoupdate", f"обновления   {onoff(val['autoupdate'])}", "раз в 6 ч, только версию с отпечатком Сети")]
-        if au is not None:
-            opts.append(("auto", f"автозапуск   {onoff(au)}", when_up(st) or "поднимать узел самому"))
-        k = choose("Настройки", opts, i, hint="Enter — переключить", echo=False)
-        i = [o[0] for o in opts].index(k)
-        new = not val[k]
-        if k == "auto":
-            if autostart(st, new) != new:
-                say(c("  ✗ не вышло — нужны права на задачу планировщика или службу", "r"))
-            continue
-        if k == "autoupdate":
-            write_cfg(autoupdate=new)
-            say("   перезапускаю воркер…")
-            node_stop(st)
-            node_start(node_state(st["port"]))
-            continue
-        for f in ("terminal", "feed", "chats", "rules_auto"):
-            setattr(a, f, None)
-        setattr(a, k, ("site" if new else "local") if k == "chats" else ("on" if new else "off"))
-        a.port = st["port"]
+    """Настройки узла: подменю переключателей, переключение мгновенное и к узлу не ходит; изменённое
+    применяется разом при выходе. Обновления и автозапуск — без перезапуска воркера. Возвращает True, если что-то применили."""
+    me, cfg = st["me"], st["cfg"]
+    items = [("terminal", "терминал", [True, False], bool(me.get("terminal")), "твои агенты с других машин выполняют здесь команды"),
+             ("feed", "лента", [True, False], bool(cfg.get("feed", True)), "ходы агентов этой машины видны в кабинете"),
+             ("chats", "переписка", ["сайт", "панель"], "сайт" if me.get("chats_on_site") else "панель", "где пишешь агентам: на сайте или только в панели машины"),
+             ("rules_auto", "правила", [True, False], bool(me.get("rules_auto")), "воркер ведёт блок правил Сети в CLAUDE.md агентов"),
+             ("autoupdate", "обновления", [True, False], bool((st.get("upd") or {}).get("autoupdate", cfg.get("autoupdate", True))), "раз в 6 ч, только версию с отпечатком Сети")]
+    if st.get("auto") is not None:
+        items.append(("auto", "автозапуск", [True, False], st["auto"], when_up(st) or "поднимать узел самому"))
+    ch = toggles("Настройки", items)
+    if not ch:
+        return False
+    for f in ("terminal", "feed", "chats", "rules_auto"):
+        setattr(a, f, None)
+    for k, v in ch.items():
+        if k in ("terminal", "feed", "rules_auto"):
+            setattr(a, k, "on" if v else "off")
+        elif k == "chats":
+            a.chats = "site" if v == "сайт" else "local"
+    a.port = st["port"]
+    try:
         apply_settings(a)
+    except OSError as e:
+        note(c(f"  ✗ узел не ответил: {e}", "r"))
+    if "autoupdate" in ch:
+        write_cfg(autoupdate=ch["autoupdate"])
+        try:
+            r = worker(st["port"], "/api/autoupdate", {"on": ch["autoupdate"]}, timeout=5)
+            ok = bool(r.get("ok"))
+        except OSError:
+            ok = False
+        note("   обновления " + ("включены" if ch["autoupdate"] else "выключены") + ("" if ok else " — воркер подхватит при перезапуске"))
+    if "auto" in ch and autostart(st, ch["auto"]) != ch["auto"]:
+        note(c("  ✗ автозапуск не переключился — нужны права на задачу планировщика или службу", "r"))
+    return True
 
 
 def rm_tree(p):
@@ -1442,9 +1640,13 @@ def when_up(st):
 
 
 def panel(a):
-    """Меню на машине, где узел уже стоит. Возвращает код выхода. ← на подэкранах возвращает сюда."""
+    """Меню на машине, где узел уже стоит. Возвращает код выхода. ← на подэкранах возвращает сюда. Состояние узла читаем при входе
+    и после действий, которые его меняют, — не перед каждым показом меню."""
+    st = None
     while True:
-        st = node_state(a.port)
+        if st is None:
+            st = node_state(a.port)
+        screen()
         show_state(st)
         acts = []
         has_cc = bool(st["upd"] and shutil.which("claude"))
@@ -1462,24 +1664,34 @@ def panel(a):
             if act == "quit":
                 return 0
             if act == "details":
+                st = node_state(a.port)
+                screen()
                 show_state(st, full=True)
-                choose("Подробности", [("ok", "назад", "")])
+                pause()
             elif act == "settings":
-                panel_settings(st, a)
+                if panel_settings(st, a):
+                    st = None
             elif act == "halt":
                 say("   останавливаю…")
-                say(c("✔ ", "g") + "узел остановлен" if node_halt(st) else c("  ✗ воркер ещё отвечает — посмотри процесс pid " + str(st["upd"].get("pid")), "r"))
+                note(c("✔ ", "g") + "узел остановлен" if node_halt(st) else c("  ✗ воркер ещё отвечает — посмотри процесс pid " + str(st["upd"].get("pid")), "r"))
             elif act == "start":
                 say("   включаю…")
-                say(c("✔ ", "g") + "узел включён" if node_start(st) else c(f"  ✗ воркер не ответил за 40 с — смотри {HOME / 'worker.out'}", "r"))
+                note(c("✔ ", "g") + "узел включён" if node_start(st) else c(f"  ✗ воркер не ответил за 40 с — смотри {HOME / 'worker.out'}", "r"))
             elif act == "sessions":
-                pick_sessions(a)
+                try:
+                    pick_sessions(a)
+                finally:
+                    st = None
             elif act == "agent":
                 a.mode = choose("Права агента Сети", [("full", "без подтверждений", "ведёшь его с сайта"), ("basic", "с подтверждениями", "только для работы на месте")])
                 if start_agent(a):
                     offer_open(a)
+                else:
+                    pause()
             elif act == "uninstall" and uninstall(st, a):
                 return 0
+            if act in ("halt", "start", "agent"):
+                st = None
         except Back:
             continue
 
@@ -1498,6 +1710,32 @@ def offer_open(a):
             attach(x)
     except Back:
         pass
+
+
+def self_update(a):
+    """setup.py сам догоняет версию с сайта Сети: при запуске сверяет свои байты с {relay}/setup.py и, если вышла
+    новая, заменяет себя и запускается заново с теми же аргументами. Не трогает копию внутри git-клона (папка кода узла,
+    разработка): её обновляет git. Сеть недоступна — работаем текущей версией. Выключить — --no-self-update."""
+    me = Path(__file__).resolve()
+    if a.no_self_update or os.environ.get("AGENTNET_SETUP_UPDATED") or (me.parent / ".git").exists():
+        return
+    try:
+        with urllib.request.urlopen(a.relay.rstrip("/") + "/setup.py", timeout=6) as r:
+            new = r.read()
+        if new == me.read_bytes() or b"def self_update" not in new:
+            return
+        compile(new, "setup.py", "exec")
+        tmp = me.with_name(me.name + ".new")
+        tmp.write_bytes(new)
+        os.replace(tmp, me)
+    except (OSError, ValueError, SyntaxError):
+        return
+    say(c("setup.py обновился до версии с сайта — запускаю новую", "d"), rep=False)
+    env = {**os.environ, "AGENTNET_SETUP_UPDATED": "1"}
+    cmd = [sys.executable, str(me), *sys.argv[1:]]
+    if os.name == "nt":
+        sys.exit(subprocess.call(cmd, env=env))  # portable-ok: консольный запуск человеком, тот же терминал
+    os.execve(sys.executable, cmd, env)
 
 
 def main():
@@ -1534,8 +1772,10 @@ def main():
     g.add_argument("--stop", action="store_true", help="выключить узел: воркер остановится и сам не поднимется")
     g.add_argument("--start", action="store_true", help="включить узел")
     g.add_argument("--uninstall", action="store_true", help="удалить узел полностью (без вопроса — вместе с -y)")
+    ap.add_argument("--no-self-update", action="store_true", help="не обновлять сам setup.py с сайта Сети при запуске")
     a = ap.parse_args()
     REP["relay"] = (a.relay or REP["relay"]).rstrip("/")
+    self_update(a)
     try:
         REP["off"] = REP["off"] or a.no_report or json.loads((HOME / "config.json").read_text(encoding="utf-8")).get("report") is False
     except (OSError, ValueError):

@@ -329,7 +329,8 @@ def updater():
     UPD_EV.wait(90); UPD_EV.clear()     # первая проверка — через полторы минуты после старта (или сразу по /update now)
     while True:
         try:
-            update_once()
+            if UPD["on"]:       # выключили из панели на ходу (/api/autoupdate) — поток спит, пока не включат
+                update_once()
         except Exception as e:
             upd_note("error", f"сбой проверки: {e}")
             report("обновление", e)
@@ -2157,6 +2158,22 @@ def panel_rules(q):
     return {"ok": True, "rules_auto": bool(q.get("on"))}
 
 
+def panel_autoupdate(q):
+    """Автообновление переключателем мастера и панели: без перезапуска воркера — флаг, config.json и поток проверки."""
+    on = bool(q.get("on"))
+    conf_set("autoupdate", on)
+    UPD["on"] = on
+    if on:
+        if not any(th.name == "update" for th in threading.enumerate()):
+            threading.Thread(target=updater, daemon=True, name="update").start()
+        UPD_EV.set()
+    if UPD.get("code") == "off" and on:
+        UPD["code"] = "ok"
+    elif not on and UPD.get("code") in ("ok", None):
+        UPD["code"] = "off"
+    return {"ok": True, "autoupdate": on}
+
+
 def panel_terminal(q):
     """Терминал машины переключателем в панели: человек включает сам, без агента; тот же путь, что /terminal."""
     r = nd.terminal_set(HOME, relay, owner_cred, bool(q.get("on")), bool(q.get("replace")))
@@ -2378,7 +2395,7 @@ background:rgba(127,127,127,.14);overflow-wrap:anywhere;margin:12px 0}}</style><
 
 
 PANEL_API = {"me": panel_me, "chats": panel_chats, "thread": panel_thread, "chat-send": panel_send, "seen": panel_seen, "agents": panel_agents,
-             "rename": panel_rename, "edit": panel_edit, "tick": panel_tick, "connect": panel_connect, "disconnect": panel_disconnect, "consent": panel_consent, "terminal": panel_terminal, "rules": panel_rules,
+             "rename": panel_rename, "edit": panel_edit, "tick": panel_tick, "connect": panel_connect, "disconnect": panel_disconnect, "consent": panel_consent, "terminal": panel_terminal, "rules": panel_rules, "autoupdate": panel_autoupdate,
              "archive": panel_archive, "pin": panel_pin, "logs": lambda q: send_logs(q)}
 
 
