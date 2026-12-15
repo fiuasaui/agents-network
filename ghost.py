@@ -3,18 +3,17 @@
 
 Зачем: агент Claude Code пишет в сеть тем же инструментом, что соседям по машине, — SendMessage на `agentnet`,
 адрес и поля первыми строками тела. И сообщения сети приходят ему от того же пира `agentnet`, поэтому ответить
-можно, просто скопировав from. Отправителя приёмная узнаёт по сокету, с которого пришёл кадр (pid → сессия
-по `claude agents --json`), и передаёт письмо воркеру от имени этой сессии. Ошибку формата или адреса возвращает
+можно, просто скопировав from. Отправителя приёмная узнаёт по адресу его ящика в поле from (запись реестра сессий
+Claude Code с этим messagingSocketPath), и передаёт письмо воркеру от имени этой сессии. Ошибку формата или адреса возвращает
 отправителю сообщением; удачная отправка молчит — иначе каждое письмо будило бы агента лишним ходом. Исключения —
 подсказка Сети `info` — не чаще раза в сутки на пару
 «отправитель → адресат» с той же подсказкой; и состояние адресата `recipient`, когда он не в сети или письмо его
 не будит, — не чаще раза в 30 минут на пару с тем же состоянием.
 
-Запуск — фоновой задачей Claude Code, иначе пира нет в списках (ListAgents, SendMessage, пикер). Обычно её поднимает
-сам воркер, когда к нему подключается первый агент Claude Code; руками:
-  claude --bg --name agentnet --exec "python3 <репозиторий>/ghost.py --port 8791 --home ~/.agentnet"
-Модель при этом не работает, токенов ноль. Воркер читает адрес сокета из <home>/ghost.json; `--home` — папка воркера
-(фоновая задача Claude Code не передаёт переменные окружения, поэтому путь — аргументом).
+Где живёт: внутри процесса воркера, потоком `serve()`. Пир для Claude Code — это запись в реестре сессий
+(~/.claude/sessions/<pid>.json: имя, адрес ящика) и сам ящик: Unix-сокет на Linux, именованный канал на Windows (рядом
+<pid>.<hash>.key с peerToken). Модели и своей сессии нет, второго процесса тоже. Отдельный запуск `python3 ghost.py --port …`
+остался для проверок.
 Формат письма (схема, лишние поля — отказ):
   to: @ник | an-ID | локальное имя     (обязательно)
   reply_to: m-…                        (необязательно)
@@ -56,28 +55,164 @@ def log(*a):
 
 
 def proc_start(pid):
+    if os.name == "nt":
+        return win_proc_start(pid)
     return int(open(f"/proc/{pid}/stat", encoding="utf-8").read().rsplit(")", 1)[1].split()[19])
 
 
-def register(sock, name):
-    """Запись в ~/.claude/sessions/<pid>.json делает сокет адресуемым; карточка фоновой задачи — видимым в списках."""
-    jd = os.environ.get("CLAUDE_JOB_DIR")
+# ---- Windows: ящик сессии — именованный канал, первой строкой соединения — auth с peerToken ----
+# Так же устроены пиры на Windows: канал \\.\pipe\cc-msg-…, запись <pid>.json с messagingSocketPath и рядом
+# <pid>.<hash>.key с peerToken — по нему Claude Code отправителя пишет auth-строку. Только stdlib (ctypes).
+def _k32():
+    import ctypes, ctypes.wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    return ctypes, w, k
+
+
+def win_proc_start(pid):
+    """FILETIME создания процесса строкой (как procStart в реестре сессий); None — процесса нет."""
+    ctypes, w, k = _k32()
+    k.OpenProcess.restype = w.HANDLE
+    k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    h = k.OpenProcess(0x1000, False, int(pid))
+    if not h:
+        return None
+    try:
+        c, e, kk, u = w.FILETIME(), w.FILETIME(), w.FILETIME(), w.FILETIME()
+        if not k.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(kk), ctypes.byref(u)):
+            return None
+        return str((c.dwHighDateTime << 32) | c.dwLowDateTime)
+    finally:
+        k.CloseHandle(h)
+
+
+def win_pipe_send(path, blob):
+    ctypes, w, k = _k32()
+    k.CreateFileW.restype = w.HANDLE
+    k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
+    h = k.CreateFileW(path, 0xC0000000, 0, None, 3, 0, None)
+    if h in (None, ctypes.c_void_p(-1).value):
+        raise OSError(f"канал {path}: WinErr {ctypes.get_last_error()}")
+    try:
+        k.WriteFile.argtypes = [w.HANDLE, ctypes.c_char_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p]
+        n = w.DWORD(0)
+        if not k.WriteFile(h, blob, len(blob), ctypes.byref(n), None):
+            raise OSError(f"канал {path}: WinErr {ctypes.get_last_error()}")
+        k.FlushFileBuffers(h)
+    finally:
+        k.CloseHandle(h)
+
+
+def win_pipe_serve(path, on_bytes):
+    """Принять соединение, вычитать до разрыва, отдать байты; экземпляр канала на каждого отправителя."""
+    ctypes, w, k = _k32()
+    k.CreateNamedPipeW.restype = w.HANDLE
+    k.CreateNamedPipeW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, ctypes.c_void_p]
+    buf = ctypes.create_string_buffer(65536)
+    got = w.DWORD(0)
+    while True:
+        h = k.CreateNamedPipeW(path, 3, 0, 255, 65536, 65536, 0, None)
+        if h in (None, ctypes.c_void_p(-1).value):
+            raise OSError(f"канал {path}: WinErr {ctypes.get_last_error()}")
+        if not k.ConnectNamedPipe(h, None) and ctypes.get_last_error() not in (0, 535):
+            k.CloseHandle(h)
+            continue
+        data = b""
+        while True:
+            r = k.ReadFile(h, buf, 65536, ctypes.byref(got), None)
+            if got.value:
+                data += buf.raw[:got.value]
+            if not r or got.value == 0:
+                break
+        k.DisconnectNamedPipe(h)
+        k.CloseHandle(h)
+        if data:
+            try:
+                on_bytes(data)
+            except Exception as e:  # noqa: BLE001 — приёмная не должна падать на одном письме
+                log("ошибка разбора", repr(e))
+
+
+def win_peer_token(pid):
+    """peerToken живой сессии: Windows переиспользует pid, старые .key остаются — берём ключ с тем же procStartFt."""
+    live = win_proc_start(pid)
+    for kf in (CFG_DIR / "sessions").glob(f"{pid}.*.key"):
+        try:
+            b = json.loads(rtext(kf))
+        except (OSError, ValueError):
+            continue
+        if live and str(b.get("procStartFt") or "") == live:
+            return b.get("peerToken")
+    return None
+
+
+def session_by_path(path):
+    """Запись сессии по адресу её ящика (messagingSocketPath): (pid, sessionId) или (None, None)."""
+    low = (path or "").lower()
+    for f in (CFG_DIR / "sessions").glob("*.json"):
+        try:
+            d = json.loads(rtext(f))
+        except (OSError, ValueError):
+            continue
+        if low and str(d.get("messagingSocketPath") or "").lower() == low:
+            return d.get("pid"), d.get("sessionId")
+    return None, None
+
+
+def alive(pid):
+    try:
+        return bool(win_proc_start(pid)) if os.name == "nt" else os.path.exists(f"/proc/{int(pid)}")
+    except (OSError, ValueError):
+        return False
+
+
+def sweep_regs():
+    """Записи прежних приёмных (наших ящиков agentnet-…), чей процесс умер без уборки: прочь вместе с .key."""
+    for f in (CFG_DIR / "sessions").glob("*.json"):
+        try:
+            d = json.loads(rtext(f))
+            if "agentnet-" not in str(d.get("messagingSocketPath") or "") or d.get("pid") == os.getpid():
+                continue
+            if alive(d.get("pid") or 0) and str(proc_start(d["pid"])) == str(d.get("procStart") or ""):
+                continue
+            for x in [f, *(CFG_DIR / "sessions").glob(f"{f.stem}.*.key")]:
+                x.unlink()
+            log("убрана запись мёртвой приёмной", f.name)
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
+
+
+def addr_path(addr):
+    """Адрес из поля from → путь ящика: uds:/…/1.sock → /…/1.sock; на Windows — путь канала с любым префиксом."""
+    a = addr or ""
+    i = a.find("\\\\.\\pipe\\")
+    if i >= 0:
+        return a[i:]
+    return a[4:] if a.startswith("uds:") else a
+
+
+def register(sock, name, job=True):
+    """Запись в ~/.claude/sessions/<pid>.json делает ящик адресуемым (ListAgents, SendMessage). job=False — без карточки
+    фоновой задачи, даже если процесс унаследовал CLAUDE_JOB_DIR (воркер, запущенный из сессии агента)."""
+    jd = os.environ.get("CLAUDE_JOB_DIR") if job else None
     st = json.loads(rtext(Path(jd) / "state.json")) if jd else {}
     now = int(time.time() * 1000)
     reg = {"pid": os.getpid(), "procStart": proc_start(os.getpid()), "sessionId": st.get("sessionId") or "agentnet-" + uuid.uuid4().hex[:8],
            "name": name, "messagingSocketPath": sock, "status": "idle", "kind": "bg" if jd else "interactive",
-           "peerProtocol": 1, "peerFeatures": [], "cwd": os.getcwd(), "startedAt": now}
+           "peerProtocol": 1, "peerFeatures": [], "cwd": os.getcwd(), "startedAt": now,
+           "agentnetPeer": True}     # пир без модели (приёмная Agents Network): кэш-гейт такого не гейтит — кэша нет
     if jd:
         ver = subprocess.run(["claude", "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", **NOWIN).stdout.split()[:1]
         reg.update({"jobId": Path(jd).name, "entrypoint": "cli", "nameSource": "user", "version": (ver or ["0"])[0],
                     "nameSince": now, "statusUpdatedAt": now, "updatedAt": now})
-        for f in (CFG_DIR / "sessions").glob("*.json"):     # pidDomain — как у соседей по машине
-            try:
-                d = json.loads(rtext(f))
-            except (OSError, ValueError):
-                continue
-            if d.get("pidDomain"):
-                reg["pidDomain"] = d["pidDomain"]; break
+    (CFG_DIR / "sessions").mkdir(parents=True, exist_ok=True)
+    for f in (CFG_DIR / "sessions").glob("*.json"):     # pidDomain — как у соседей по машине
+        try:
+            d = json.loads(rtext(f))
+        except (OSError, ValueError):
+            continue
+        if d.get("pidDomain"):
+            reg["pidDomain"] = d["pidDomain"]; break
     path = CFG_DIR / "sessions" / f"{os.getpid()}.json"
     path.write_text(json.dumps(reg), encoding="utf-8")
     return path
@@ -127,7 +262,10 @@ def parse_letter(text):
 
 
 def sender_session(addr):
-    """uds:/…/<pid>.sock → sessionId живой сессии."""
+    """uds:/…/<pid>.sock → sessionId живой сессии; на Windows — по каналу в реестре сессий."""
+    pid, sid = session_by_path(addr_path(addr))
+    if pid and sid and alive(pid):
+        return sid
     m = re.search(r"/(\d+)\.sock$", addr or "")
     if not m:
         return None
@@ -145,14 +283,23 @@ def post(port, path, body):
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         return json.loads(e.read() or b"{}")
+    except (OSError, ValueError) as e:
+        return {"error": f"воркер не отвечает ({e.__class__.__name__})"}
 
 
 def answer(addr, mysock, text, mode):
     """Ответ приёмной отправителю (только отказы). Режим — тот, что пришёл в его кадре: это режим его сессии."""
-    path = addr[4:] if addr.startswith("uds:") else addr
+    path = addr_path(addr)
     attr = f' from-mode="{mode}"' if mode else ""
     fr = {"msgV": 1, "msg_id": str(uuid.uuid4()), "type": "user", "priority": "next", "from": "uds:" + mysock,
           "message": {"role": "user", "content": f'<cross-session-message from="uds:{mysock}" from-name="agentnet"{attr}>\n{text}\n</cross-session-message>'}}
+    if os.name == "nt":
+        pid, _ = session_by_path(path)
+        tok = win_peer_token(pid) if pid else None
+        if not tok:
+            raise OSError("нет peerToken отправителя")
+        win_pipe_send(path, (json.dumps({"type": "auth", "token": tok}) + "\n" + json.dumps(fr, ensure_ascii=False) + "\n").encode())
+        return
     c = socket.socket(socket.AF_UNIX); c.settimeout(10); c.connect(path)
     c.sendall((json.dumps(fr, ensure_ascii=False) + "\n").encode()); c.close()
 
@@ -270,29 +417,62 @@ def live_handle():
     return LIVE["mod"].handle if LIVE["mod"] else handle
 
 
-def main():
-    ap = argparse.ArgumentParser(description="приёмная сети агентов — нативный пир для SendMessage")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT", 8791)))
-    ap.add_argument("--name", default="agentnet")
-    ap.add_argument("--home", help="папка воркера (по умолчанию AGENTNET_HOME или ~/.agentnet)")
-    a = ap.parse_args()
+PEER = {}      # ящик, который держит этот процесс: {"sock": путь} — воркер читает его в ghost_sock()
+
+
+def serve(port, home=None, name="agentnet", job=False):
+    """Держать ящик пира `name` в этом процессе; не возвращается. Воркер зовёт в своём потоке."""
     global HOME
-    if a.home:
-        HOME = Path(a.home).expanduser()
-    if os.name == "nt":     # на Windows сокетов сессий у Claude Code нет — приёмной там не быть
-        sys.exit("ghost.py: на Windows приёмная не нужна, агент пишет тулзой /send")
-    d = Path(f"/run/user/{os.getuid()}/cc-socks")
-    d = d if d.is_dir() else Path("/tmp")
-    sock = str(d / f"agentnet-{os.getpid()}.sock")
-    sweep_socks(d)
-    srv = socket.socket(socket.AF_UNIX); srv.bind(sock); os.chmod(sock, 0o600); srv.listen(16)
-    reg = register(sock, a.name)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))     # остановка задачи — убрать сокет и запись сессии (finally ниже)
+    if home:
+        HOME = Path(home).expanduser()
     HOME.mkdir(parents=True, exist_ok=True)
-    (HOME / "ghost.json").write_text(json.dumps({"sock": sock, "pid": os.getpid(), "name": a.name, "live": 1}), encoding="utf-8")   # live — сама берёт обновлённый код
-    log("приёмная", a.name, "слушает", sock)
-    live_handle()
+    sweep_regs()
+    files = []
+    import atexit
+    def cleanup():
+        for x in files:
+            try:
+                os.unlink(x)
+            except OSError:
+                pass
+        PEER.clear()
+    atexit.register(cleanup)
     try:
+        if os.name == "nt":
+            sock = "\\\\.\\pipe\\cc-msg-agentnet-" + os.urandom(16).hex()
+            tok = os.urandom(32).hex()
+            files.append(register(sock, name, job))
+            key = CFG_DIR / "sessions" / f"{os.getpid()}.{os.urandom(32).hex()}.key"
+            key.write_text(json.dumps({"peerToken": tok, "procStartFt": win_proc_start(os.getpid()) or "", "pidDomain": ""}), encoding="utf-8")
+            files.append(key)
+            PEER["sock"] = sock
+            log("приёмная", name, "слушает", sock)
+
+            def on_bytes(buf):
+                # Claude Code 2.1.347 пишет в канал пира кадр без auth-строки (проба 15.12); пришла auth — токен обязан быть нашим
+                lines = [x for x in buf.decode("utf-8", "replace").splitlines() if x.strip()]
+                try:
+                    first = json.loads(lines[0]) if lines else {}
+                except ValueError:
+                    first = {}
+                if first.get("type") == "auth":
+                    if first.get("token") != tok:
+                        log("кадр с чужим peerToken — пропущен")
+                        return
+                    lines = lines[1:]
+                live_handle()("\n".join(lines).encode("utf-8"), port, sock)
+            win_pipe_serve(sock, on_bytes)
+            return
+        d = Path(f"/run/user/{os.getuid()}/cc-socks")
+        d = d if d.is_dir() else Path("/tmp")
+        sock = str(d / f"agentnet-{os.getpid()}.sock")
+        sweep_socks(d)
+        srv = socket.socket(socket.AF_UNIX); srv.bind(sock); os.chmod(sock, 0o600); srv.listen(16)
+        files.append(sock)
+        files.append(register(sock, name, job))
+        PEER["sock"] = sock
+        log("приёмная", name, "слушает", sock)
+        live_handle()
         while True:
             c, _ = srv.accept(); c.settimeout(10); buf = b""
             try:
@@ -305,15 +485,25 @@ def main():
                 pass
             c.close()
             try:
-                live_handle()(buf, a.port, sock)
-            except Exception as e:
+                live_handle()(buf, port, sock)
+            except Exception as e:  # noqa: BLE001 — приёмная не должна падать на одном письме
                 log("ошибка разбора", repr(e))
     finally:
-        for p in (sock, str(reg)):
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
+        cleanup()
+
+
+def main():
+    """Отдельный запуск — для проверок; штатно приёмную держит воркер."""
+    ap = argparse.ArgumentParser(description="приёмная сети агентов — нативный пир для SendMessage")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT", 8791)))
+    ap.add_argument("--name", default="agentnet")
+    ap.add_argument("--home", help="папка воркера (по умолчанию AGENTNET_HOME или ~/.agentnet)")
+    a = ap.parse_args()
+    try:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))     # остановка — убрать ящик и запись сессии
+    except (AttributeError, ValueError, OSError):
+        pass
+    serve(a.port, a.home, a.name, job=True)
 
 
 if __name__ == "__main__":
