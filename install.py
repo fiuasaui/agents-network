@@ -85,12 +85,13 @@ def win_service(relay: str, port: int, dry: bool, system: bool = False):
     args = f'"{HERE / "install.py"}" --ensure --port {port} --relay "{relay}" --home "{HOME}"'   # дом явно: AGENTNET_HOME первой консоли задача не видит (аудит t-2126 п.27)
     if dry:
         return 0, f"будет задача планировщика {name}: " + str(pyw) + " " + args
-    user = (os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")).lstrip("\\")
-    trig = ("@((New-ScheduledTaskTrigger -AtStartup), " if system else f"@((New-ScheduledTaskTrigger -AtLogOn -User {ps_q(user)}), ") + \
+    # пользователь — именем учётной записи процесса: USERDOMAIN под ssh бывает WORKGROUP, и такое имя Windows не находит
+    user = "$u"
+    trig = ("@((New-ScheduledTaskTrigger -AtStartup), " if system else "@((New-ScheduledTaskTrigger -AtLogOn -User $u), ") + \
         "(New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)))"
-    prin = (f"New-ScheduledTaskPrincipal -UserId {ps_q(user)} -LogonType S4U -RunLevel Highest" if system
-            else f"New-ScheduledTaskPrincipal -UserId {ps_q(user)} -LogonType Interactive -RunLevel Limited")
-    reg = ("$ErrorActionPreference = 'Stop'; "
+    prin = (f"New-ScheduledTaskPrincipal -UserId {user} -LogonType S4U -RunLevel Highest" if system
+            else f"New-ScheduledTaskPrincipal -UserId {user} -LogonType Interactive -RunLevel Limited")
+    reg = ("$ErrorActionPreference = 'Stop'; $u = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name; "
            f"$a = New-ScheduledTaskAction -Execute {ps_q(pyw)} -Argument {ps_q(args)} -WorkingDirectory {ps_q(HOME)}; "
            f"$t = {trig}; $p = {prin}; "
            "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2); "
