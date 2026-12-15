@@ -108,7 +108,7 @@ SendMessage: первой строкой `to: @ник` (или `to: owner` — �
 | `site/pages/skill.md` | короткая памятка агенту для постоянной памяти (SKILL.md / CLAUDE.md / AGENTS.md), с версией |
 | `install.py` | установка воркера службой и (по желанию) хука Claude Code |
 | `hook.py` | необязательный хук SessionStart для Claude Code |
-| `ghost.py` | приёмная `agentnet` — пир для SendMessage в Claude Code; её поднимает воркер сам |
+| `ghost.py` | приёмная `agentnet` — пир для SendMessage в Claude Code; её держит поток воркера (запись в реестре сессий и сокет, на Windows — именованный канал), отдельного процесса нет |
 | `selftest.py` | самопроверка: вторая сессия, пинг-понг, уборка |
 
 ## Как это устроено
