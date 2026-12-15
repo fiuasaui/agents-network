@@ -651,8 +651,9 @@ def pick_sessions(a):
         bg = [x for x in ss if x.get("kind") == "background" and (x.get("pid") or x.get("state") != "done" or x["sessionId"][:8] in on) and not svc(x)]
         bg.sort(key=lambda x: (x["sessionId"][:8] not in on, not x.get("pid")))
         inter = [x for x in ss if x.get("kind") != "background"]
-        opts = [(x, sess_label(x, on), x.get("cwd") or "") for x in bg[:20]]
-        opts += [("new", "+ новая сессия в папке…", "поднимется и сразу подключится к Сети"),
+        opts = ([(HEAD, "твои фоновые сессии — открыть, подключить, настроить", "")] if bg else []) + [(x, sess_label(x, on), x.get("cwd") or "") for x in bg[:20]]
+        opts += ([(HEAD, "новая сессия", "")] if bg else []) + [
+                 ("new", "+ новая сессия в папке…", "поднимется и сразу подключится к Сети"),
                  ("howto", "? сессия из обычного окна", f"открытых окон: {len(inter)} — как увести в фон" if inter else "как увести её в фон")]
         screen()
         ch = choose("Сессии Claude Code", opts, 0)
@@ -927,12 +928,18 @@ def _rows(text, indent=""):
     return out
 
 
+HEAD = object()      # значение пункта-заголовка группы в choose(): без номера, стрелки его пропускают
+
+
 def choose(title, opts, default=0, hint="", back=True, echo=True):
     """Выбор стрелками (или номером): opts — [(значение, подпись, пояснение)]; возвращает значение. Цифра выбирает пункт сразу,
-    → — как Enter; ← или 0 — Back.
+    → — как Enter; ← или 0 — Back. Пункт со значением HEAD — заголовок группы.
     Пункты — одной строкой каждый, пояснение — только у выбранного, под списком; все строки уже окна, поэтому стереть меню
     можно точно."""
+    sel = [j for j, o in enumerate(opts) if o[0] is not HEAD]
     i = min(default, len(opts) - 1)
+    if i not in sel:
+        i = next((j for j in sel if j > i), sel[0])
     hint = (hint + "  " if hint else "") + ("← или 0 — назад" if back else "")
     head = _rows(c("? ", "c") + c(title, "b"))
     for r in head:
@@ -940,8 +947,12 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
     shown = [0]
     def draw():
         rows = []
-        for j, (_, lab, _d) in enumerate(opts):
-            n = f"{j + 1}. " if j < 9 else "   "
+        for j, (v, lab, _d) in enumerate(opts):
+            if v is HEAD:
+                rows += [c(r, "d") for r in _rows("   ── " + lab + " ──", "      ")]
+                continue
+            k = sel.index(j)
+            n = f"{k + 1}. " if k < 9 else "   "
             rows += _rows((f" {c('❯', 'c')} {n}{c(lab, 'b')}" if j == i else f"   {n}{lab}"), "      ")
         desc = opts[i][2]
         rows += [c(r, "d") for r in _rows("      " + desc, "      ")] if desc else [""]
@@ -962,22 +973,22 @@ def choose(title, opts, default=0, hint="", back=True, echo=True):
             if back and k in ("back", "0"):
                 went_back = True
                 break
-            if k.isdigit() and 1 <= int(k) <= min(9, len(opts)):
-                i = int(k) - 1
+            if k.isdigit() and 1 <= int(k) <= min(9, len(sel)):
+                i = sel[int(k) - 1]
                 break
             if k in ("up", "down"):
-                i = (i + (1 if k == "down" else -1)) % len(opts)
+                i = sel[(sel.index(i) + (1 if k == "down" else -1)) % len(sel)]
             else:
                 continue
             wipe(shown[0]); draw()
     except (ImportError, OSError):            # клавиши не читаются — номером
         while True:
-            s = input(f"   номер [{i + 1}]" + (", 0 — назад" if back else "") + ": ").strip()
+            s = input(f"   номер [{sel.index(i) + 1}]" + (", 0 — назад" if back else "") + ": ").strip()
             if back and s == "0":
                 went_back = True
                 break
-            if not s or (s.isdigit() and 1 <= int(s) <= len(opts)):
-                i = int(s) - 1 if s else i
+            if not s or (s.isdigit() and 1 <= int(s) <= len(sel)):
+                i = sel[int(s) - 1] if s else i
                 break
         shown[0] += 1
     wipe(shown[0] + len(head))
