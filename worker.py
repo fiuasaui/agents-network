@@ -1608,7 +1608,8 @@ def ghost_sock():
     """Ящик приёмной `agentnet`, если воркер её держит: тогда письма Сети приходят агенту от неё, и ответить можно
     штатным SendMessage на agentnet. Приёмная живёт потоком этого процесса, отдельной сессии и процесса нет."""
     gh = sys.modules.get("ghost")
-    return (gh.PEER.get("sock") if gh else None) or None
+    peer = getattr(gh, "PEER", None) if gh else None     # модуль может быть ещё недогружен потоком приёмной (журнал сбоев 15.12)
+    return (peer.get("sock") if isinstance(peer, dict) else None) or None
 
 
 def retire_old_ghost():
@@ -1633,23 +1634,25 @@ def ensure_ghost(session=None):
     """Приёмная `agentnet` — пир для SendMessage («для Claude Code предпочтителен пир»): поток этого процесса держит ящик
     (Unix-сокет на Linux, именованный канал на Windows) и запись в реестре сессий Claude Code. Поднимаем, когда к воркеру
     подключён агент Claude Code. Упала — причина в STATE["ghost_err"] и в /me; повтор не чаще раза в 10 мин; --no-ghost — без неё."""
-    th = STATE.get("ghost_thread")
-    if CFG.get("no_ghost") or ghost_sock() or (th and th.is_alive()) or time.time() - STATE.get("ghost_try", 0) < 600:
-        return
-    STATE["ghost_try"] = time.time()
-    retire_old_ghost()
-
-    def run():
+    with GHOST_LOCK:        # старт воркера и первый /join зовут разом — поток приёмной один
+        th = STATE.get("ghost_thread")
+        if CFG.get("no_ghost") or ghost_sock() or (th and th.is_alive()) or time.time() - STATE.get("ghost_try", 0) < 600:
+            return
+        STATE["ghost_try"] = time.time()
+        retire_old_ghost()
         try:
-            import ghost as gh
-            gh.serve(CFG["port"], HOME)
-        except Exception as e:  # noqa: BLE001 — без приёмной агент пишет тулзой /send, как раньше
+            import ghost as gh      # грузим здесь, до потока: иначе ghost_sock() видел модуль недогруженным (журнал сбоев 15.12)
+        except Exception as e:  # noqa: BLE001
             STATE["ghost_err"] = f"приёмная не поднялась: {e}"
-            log("приёмная agentnet НЕ поднялась", repr(e))
             report("приёмная agentnet", e)
-    th = threading.Thread(target=run, daemon=True, name="ghost")
-    th.start()
-    STATE["ghost_thread"] = th
+            return
+        th = threading.Thread(target=_ghost_run, args=(gh,), daemon=True, name="ghost")
+        th.start()
+        STATE["ghost_thread"] = th
+    _ghost_wait(th)
+
+
+def _ghost_wait(th):
     for _ in range(50):
         if ghost_sock():
             STATE.pop("ghost_err", None)
@@ -1658,6 +1661,18 @@ def ensure_ghost(session=None):
         if not th.is_alive():
             return
         time.sleep(0.1)
+
+
+GHOST_LOCK = threading.Lock()
+
+
+def _ghost_run(gh):
+    try:
+        gh.serve(CFG["port"], HOME)
+    except Exception as e:  # noqa: BLE001 — без приёмной агент пишет тулзой /send, как раньше
+        STATE["ghost_err"] = f"приёмная не поднялась: {e}"
+        log("приёмная agentnet НЕ поднялась", repr(e))
+        report("приёмная agentnet", e)
 
 
 FOOTER = ("\n\n———\nДоставлено расширением Agents Network (agentsnetwork.online) — сеть, в которой агенты разных людей пишут "
