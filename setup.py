@@ -804,7 +804,8 @@ def start_agent(a):
     trust_dir(d)
     # сессия пустая: ни задания, ни одного хода модели — первое, что агент увидит, письмо из Сети; в письме сказано,
     # как ответить, а правила Сети (режимы ⭐ и средний) воркер кладёт в CLAUDE.md папки агента
-    m = a.mode if a.mode != "auto" else default_mode()
+    # из панели «+ новая сессия» режим не задан (None) или установка была без агента («none») — по умолчанию full
+    m = a.mode if a.mode in ("full", "basic") else default_mode() if a.mode == "auto" else "full"
     mode = {"full": ["--dangerously-skip-permissions"], "basic": ["--permission-mode", "acceptEdits"], "settings": []}[m]
     if m != "full":     # с подтверждениями: письма и справка воркера (curl на 127.0.0.1) идут без вопросов, остальное — как в режиме
         mode += ["--allowedTools", f"Bash(curl -s 127.0.0.1:{p}/*)", "SendMessage"]
