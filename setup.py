@@ -363,19 +363,34 @@ def last_turn(sid, fresh=False):
 
 
 def _last_turn(sid):
+    """Время последнего ответа модели — по полю timestamp последней записи "type":"assistant" в журнале сессии. Ищем с конца, кусками до 8 МБ.
+    0 — ответов нет (или журнала ещё нет); None — сказать нельзя (ответ глубже 8 МБ, журнал не читается)."""
+    import calendar
     for f in (cc_dir() / "projects").glob(f"*/{sid}.jsonl"):
         try:
+            size = f.stat().st_size
             with open(f, "rb") as h:
-                h.seek(max(0, f.stat().st_size - 300_000))
-                tail = h.read()
-            if b'"type":"assistant"' in tail or f.stat().st_size > 300_000:
-                return f.stat().st_mtime
-        except OSError:
-            pass
-    return None
+                step, end = 256_000, size
+                while end > 0 and size - end < 8_000_000:
+                    beg = max(0, end - step)
+                    h.seek(beg)
+                    chunk = h.read(end - beg + 4096)
+                    for ln in reversed(chunk.split(b"\n")):
+                        if b'"type":"assistant"' in ln:
+                            m = re.search(rb'"timestamp":"([^"]+)"', ln)
+                            if m:       # всегда UTC с «Z»: 2026-12-15T13:01:31.105Z
+                                return calendar.timegm(time.strptime(m.group(1).decode()[:19], "%Y-%m-%dT%H:%M:%S"))
+                    end = beg
+                    step *= 2
+            return 0 if size < 8_000_000 else None
+        except (OSError, ValueError):
+            return None
+    return 0        # журнала нет — сессия ещё ни разу не отвечала
 
 
 def ago(t):
+    if t is None:
+        return "ход ?"
     if not t:
         return "без ходов"
     s = max(0, time.time() - t)
@@ -496,32 +511,37 @@ def attach(x):
 
 
 def sess_settings(a, x):
-    """Настройки сессии одним проходом: адрес API → ключ → модель; Enter оставляет прежнее (пусто — как у машины),
-    0 или ← — шаг назад. В конце один перезапуск, если что-то поменялось. Возвращает True, если перезапускали."""
+    """Настройки сессии — пикер из трёх строк с текущими значениями: адрес API, ключ, модель. Enter на строке —
+    ввести новое (пустой Enter или 0 — без изменения, «-» — как у машины); изменённые строки помечены •. Выход ← или 0:
+    если что-то поменялось — запись и один перезапуск. Возвращает True, если перезапускали."""
     cur = sess_cfg(x)
     env = cur.get("env") or {}
     old = {"url": env.get("ANTHROPIC_BASE_URL", ""), "key": env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY") or "",
            "model": _nosfx(cur.get("model"))}
     v = dict(old)
     url_ok = lambda s: None if not s or s == "-" or s.startswith(("http://", "https://")) else "начинается с https://"
-    steps = [("url", lambda: ask("Адрес API (Enter — оставить, «-» — Anthropic)", v["url"], url_ok)),
-             ("key", lambda: ask("Ключ (Enter — оставить, «-» — без ключа)", v["key"], secret=True)),
-             ("model", lambda: ask("Модель (Enter — оставить, «-» — как у машины; окно 1M допишу сам)", v["model"]))]
-    say(c(f"\n  Настройки сессии «{x.get('name') or x['sessionId'][:8]}»", "b") + c("  0 — шаг назад", "d"))
-    j = 0
-    while j < len(steps):
-        k, fn = steps[j]
+    rows = {"url": ("адрес API", "Anthropic", "куда сессия шлёт запросы; пусто — Anthropic или то, что в настройках Claude Code машины"),
+            "key": ("ключ", "как у машины", "ключ этого адреса"),
+            "model": ("модель", "как у машины", "имя модели у провайдера; окно 1M допишу сам")}
+    nm = x.get("name") or x["sessionId"][:8]
+    i = 0
+    while True:
+        show = lambda k: (mask(v[k]) if k == "key" else v[k][:34] + ("[1m]" if k == "model" else "")) if v[k] else rows[k][1]
+        opts = [(k, ("•" if v[k] != old[k] else " ") + rows[k][0].ljust(10) + show(k), rows[k][2]) for k in rows]
         try:
-            s = fn()
+            k = choose(f"Настройки сессии «{nm}»", opts, i, hint="Enter — изменить" + ("  при выходе сохраню и перезапущу" if v != old else ""), echo=False)
         except Back:
-            if j == 0:
-                return False
-            j -= 1
-            continue
-        v[k] = "" if s == "-" else (_nosfx(s) if k == "model" else s.rstrip("/") if k == "url" else s)
-        j += 1
+            break
+        i = list(rows).index(k)
+        try:
+            s = ask(f"{rows[k][0].capitalize()} (Enter — не менять, «-» — {rows[k][1]})", "", url_ok if k == "url" else None, secret=(k == "key"))
+        except Back:
+            s = ""
+        if _tty():      # строку ввода убираем — пикер встаёт на прежнее место
+            sys.stdout.write("\033[1A\r\033[J"); sys.stdout.flush()
+        if s:
+            v[k] = "" if s == "-" else (_nosfx(s) if k == "model" else s.rstrip("/") if k == "url" else s)
     if v == old:
-        note(c("  ничего не поменялось — перезапуск не нужен", "d"))
         return False
     say("   сохраняю и перезапускаю сессию…")
     err = sess_apply(x, v["url"], v["key"], v["model"])
