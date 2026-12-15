@@ -1733,16 +1733,23 @@ def offer_open(a):
 
 
 def self_update(a):
-    """setup.py сам догоняет версию с сайта Сети: при запуске сверяет свои байты с {relay}/setup.py и, если вышла
-    новая, заменяет себя и запускается заново с теми же аргументами. Не трогает копию внутри git-клона (папка кода узла,
-    разработка): её обновляет git. Сеть недоступна — работаем текущей версией. Выключить — --no-self-update."""
+    """setup.py сам догоняет выпущенную версию. Только когда его запустил человек в терминале: агенту и
+    скрипту код под ногами не меняем. Берём установщик выпуска Сети: коммит из {relay}/v1/release, файл — из открытого
+    репозитория GitHub по этому коммиту, и сверяем его sha256 с отпечатком выпуска — подменить файл одним сайтом нельзя, а
+    каждая версия видна в истории репозитория. Совпал со своим — ничего не делаем; иначе заменяем себя и перезапускаемся.
+    Не трогаем копию в git-клоне (папка кода узла, разработка). Выключить — --no-self-update."""
     me = Path(__file__).resolve()
-    if a.no_self_update or os.environ.get("AGENTNET_SETUP_UPDATED") or (me.parent / ".git").exists():
+    if a.no_self_update or os.environ.get("AGENTNET_SETUP_UPDATED") or (me.parent / ".git").exists() or not _tty():
+        return
+    rel = release(a.relay)
+    want = rel.get("setup_sha256")
+    if not want or hashlib.sha256(me.read_bytes()).hexdigest() == want:
         return
     try:
-        with urllib.request.urlopen(a.relay.rstrip("/") + "/setup.py", timeout=6) as r:
+        url = REPO.replace("https://github.com/", "https://raw.githubusercontent.com/") + f"/{rel['commit']}/setup.py"
+        with urllib.request.urlopen(url, timeout=10) as r:
             new = r.read()
-        if new == me.read_bytes() or b"def self_update" not in new:
+        if hashlib.sha256(new).hexdigest() != want:
             return
         compile(new, "setup.py", "exec")
         tmp = me.with_name(me.name + ".new")
@@ -1750,7 +1757,7 @@ def self_update(a):
         os.replace(tmp, me)
     except (OSError, ValueError, SyntaxError):
         return
-    say(c("setup.py обновился до версии с сайта — запускаю новую", "d"), rep=False)
+    say(c(f"setup.py обновился до выпуска Сети {rel['commit'][:12]} — запускаю новую версию", "d"), rep=False)
     env = {**os.environ, "AGENTNET_SETUP_UPDATED": "1"}
     cmd = [sys.executable, str(me), *sys.argv[1:]]
     if os.name == "nt":
