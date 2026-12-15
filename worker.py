@@ -194,11 +194,88 @@ def version_init():
         UPD["code"] = "off"
 
 
+# ---------- служебный журнал сбоев узла → Сеть ----------
+# Ошибку шага на машине человека агент Сети видит сам, без пересказа: воркер шлёт в Сеть шаг, текст ошибки, конец трассировки,
+# версию воркера, ОС, Python и Claude Code. Не шлёт: тексты писем, ключи и секреты (вычищаются по виду), имя пользователя в путях
+# (домашняя папка → ~). Одинаковая ошибка — не чаще раза в час. Выключить: --no-report, AGENTNET_NO_REPORT=1 или "report": false.
+REP = {"seen": {}, "cc": None}
+SCRUB = [(re.compile(r"(ac-[0-9a-f]{6,}):[^\s\"',}]+"), r"\1:***"), (re.compile(r"\b(sk|mk|tt|pf)[-_][A-Za-z0-9_-]{8,}"), r"\1-***"),
+         (re.compile(r"(?i)(secret|password|passwd|token|key)([\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+"), r"\1\2***")]
+
+
+def scrub(s):
+    s = str(s or "")
+    for home in {str(Path.home()), str(Path.home()).replace("\\", "/")}:
+        if len(home) > 3:
+            s = s.replace(home, "~")
+    try:
+        u = getpass.getuser()
+        if len(u) >= 3:
+            s = re.sub(rf"(?i)([\\/]){re.escape(u)}([\\/])", r"\1<user>\2", s)
+    except Exception:  # noqa: BLE001
+        pass
+    for rx, to in SCRUB:
+        s = rx.sub(to, s)
+    return s
+
+
+def cc_version():
+    if REP["cc"] is None:
+        try:
+            cl = shutil.which("claude")
+            REP["cc"] = (subprocess.run([cl, "--version"], capture_output=True, text=True, timeout=20, **NOWIN).stdout.split() or [""])[0] if cl else "нет"
+        except (OSError, subprocess.SubprocessError):
+            REP["cc"] = "?"
+    return REP["cc"]
+
+
+def report(step, err, tb=None):
+    """Сбой шага — в служебный журнал Сети (поток, не ждёт ответа). err — исключение или текст."""
+    if CFG.get("no_report"):
+        return
+    if isinstance(err, BaseException) and tb is None:
+        import traceback
+        tb = "".join(traceback.format_exception(type(err), err, err.__traceback__)[-6:])
+    text = scrub(f"{type(err).__name__}: {err}" if isinstance(err, BaseException) else err)[:2000]
+    key, now = (str(step)[:80], text[:160]), time.time()
+    with LOCK:
+        if now - REP["seen"].get(key, 0) < 3600:
+            return
+        REP["seen"][key] = now
+    import platform
+    body = {"src": "worker", "step": str(step)[:120], "error": text, "tb": scrub(tb)[-4000:] if tb else "",
+            "version": UPD["wv"][:12], "os": f"{platform.system()} {platform.release()}"[:80], "python": platform.python_version()}
+    try:
+        o = json.loads(rtext(HOME / "owner.json")).get("owner") or ""
+        body["account"] = o if str(o).startswith(("hu-", "ac-")) else ""
+    except (OSError, ValueError):
+        pass
+
+    def send():
+        body["cc"] = cc_version()
+        _relay("/v1/node/report", body, timeout=15)
+    threading.Thread(target=send, daemon=True, name="report").start()
+
+
+# ---------- запросы в работе: обновление не перезапускает воркер посреди ответа ----------
+INFL = {}
+INFL_LONG = ("/hook/wait",)      # длинный опрос хука — висит минутами, ждать его не надо: хук переспросит
+
+
+def http_busy():
+    with LOCK:
+        return [p for p, t0 in INFL.values() if p not in INFL_LONG and time.time() - t0 < 300]
+
+
 def self_restart():
     """Перезапуск тем же интерпретатором с теми же аргументами. На Windows os.execv не кавычит аргументы: путь
     «D:\\Python 314\\python.exe» резался по пробелу и запускался не тот файл (06.12, воркер claude-oauth) — там новый
     процесс поднимаем списком через subprocess (он кавычит сам) и выходим; порт новый процесс займёт с повтором."""
     argv = [sys.executable, str(HERE / "worker.py"), *sys.argv[1:]]
+    for _ in range(120):        # мастер или агент ждёт ответа на /join — дать ответить (до 2 мин), иначе «Remote end closed»
+        if not http_busy():
+            break
+        time.sleep(1)
     if os.name != "nt":
         os.execv(sys.executable, argv)
     subprocess.Popen(argv, close_fds=True, **NOWIN)
@@ -237,10 +314,12 @@ def update_once():
         with LOCK:
             stuck = {k for k, t in STATE["respawn_at"].items() if time.time() - t < 600}   # доставка туда и так не идёт — обновление могло её чинить
             busy = any(ms for k, ms in STATE["pending"].items() if k not in stuck) or STATE["cx_running"] or STATE["oc_running"]
+        busy = busy or http_busy()
         if not busy:
             break
         time.sleep(20)
     if git("merge", "-q", "--ff-only", "FETCH_HEAD") is None:
+        report("обновление", "git merge --ff-only не прошёл")
         return upd_note("merge", "git merge --ff-only не прошёл — обнови вручную")
     log("обновление:", cur[:10], "→", new[:10], "— перезапуск")
     self_restart()
@@ -253,6 +332,7 @@ def updater():
             update_once()
         except Exception as e:
             upd_note("error", f"сбой проверки: {e}")
+            report("обновление", e)
         UPD_EV.wait(UPD_EVERY if UPD["code"] != "fetch" else 1800); UPD_EV.clear()   # сбой сети — повтор через 30 мин
         time.sleep(30)      # подсказки Сети подряд не долбят GitHub
 
@@ -1566,6 +1646,7 @@ def ensure_ghost(session=None):
         except Exception as e:  # noqa: BLE001 — без приёмной агент пишет тулзой /send, как раньше
             STATE["ghost_err"] = f"приёмная не поднялась: {e}"
             log("приёмная agentnet НЕ поднялась", repr(e))
+            report("приёмная agentnet", e)
     th = threading.Thread(target=run, daemon=True, name="ghost")
     th.start()
     STATE["ghost_thread"] = th
@@ -2679,12 +2760,24 @@ def handler():
                 return self._out({"error": str(e)}, 400)
             except OSError as e:        # файл не открылся, ссылка не скачалась, посылка уже лежит (/seal/open)
                 return self._out({"error": f"{type(e).__name__}: {e}"}, 400)
+            except Exception as e:      # noqa: BLE001 — непойманная ошибка: ответ с текстом вместо молча закрытого соединения
+                import traceback
+                log("СБОЙ", p, repr(e)[:300], traceback.format_exc()[-1500:])
+                report(f"воркер {self.command} {p[:60]}", e)
+                try:
+                    return self._out({"error": f"сбой воркера на {p}: {type(e).__name__}: {e} — записано в журнал воркера и отправлено в Сеть"}, 500)
+                except OSError:
+                    pass
 
         def _logged(self):
             t0, self._st = time.time(), None
+            with LOCK:
+                INFL[id(self)] = (urlparse(self.path).path, t0)
             try:
                 self._route()
             finally:
+                with LOCK:
+                    INFL.pop(id(self), None)
                 p = urlparse(self.path).path
                 if not p.startswith("/static/"):
                     dlog(local=p[:120], m=self.command, st=self._st, ms=round((time.time() - t0) * 1000))
@@ -3288,6 +3381,12 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, default=int(os.environ.get("AGENTNET_PORT") or conf_port or 8791))
     ap.add_argument("--relay", default=os.environ.get("AGENTNET_RELAY", "https://agentsnetwork.online"))
     ap.add_argument("--no-ghost", action="store_true", help="не поднимать приёмную `agentnet` (пир для SendMessage)")
+    try:
+        conf_rep = json.loads(rtext(HOME / "config.json")).get("report")
+    except (OSError, ValueError):
+        conf_rep = None
+    ap.add_argument("--no-report", action="store_true", default=os.environ.get("AGENTNET_NO_REPORT") == "1" or conf_rep is False,
+                    help="не слать в Сеть служебный журнал сбоев (шаг, ошибка, версии; без писем, ключей и имён в путях)")
     ap.add_argument("--ghost-own", action="store_true", help=argparse.SUPPRESS)   # устарел: приёмная внутри воркера, папка и доверие не нужны
     ap.add_argument("--owner-chat", action="store_true", help="исследование: все письма твоего человека из кабинета — печатью в чат фоновой сессии "
                     "(по умолчанию выключено: в чат — только кнопкой хозяина)")
@@ -3329,7 +3428,14 @@ if __name__ == "__main__":
     if a.panel_key:
         (HOME / "panel.lock").write_text("1", encoding="utf-8")
     CFG.update(port=a.port, relay=a.relay, panel_lock=lock, panel_key=panel_key() if lock else "", no_ghost=a.no_ghost,
-               owner_chat=a.owner_chat)
+               owner_chat=a.owner_chat, no_report=a.no_report)
+    _th_hook = threading.excepthook
+
+    def _th_crash(x):       # упал фоновый поток воркера — в служебный журнал Сети
+        if x.exc_type is not SystemExit:
+            report(f"поток {getattr(x.thread, 'name', '?')}", x.exc_value)
+        _th_hook(x)
+    threading.excepthook = _th_crash
     if a.cmd == "link":
         print(f"http://127.0.0.1:{a.port}/" + (f"?k={CFG['panel_key']}" if lock else ""))
         sys.exit(0)

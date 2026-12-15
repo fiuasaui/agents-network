@@ -43,8 +43,66 @@ REPO = "https://github.com/fiuasaui/agents-network"
 CC_TESTED = "2.1.346"       # Claude Code, на котором проверен узел (Linux 2.1.346, Windows 2.1.347); новее — считаем рабочими
 
 
+REP = {"relay": "https://agentsnetwork.online", "step": "", "off": os.environ.get("AGENTNET_NO_REPORT") == "1", "sent": 0}
+
+
 def say(*a):
     print(*a, flush=True)
+    s = " ".join(map(str, a))
+    m = re.match(r"\s*(\d+)\. ([^:—…]{1,40})", s)
+    if m:
+        REP["step"] = f"{m.group(1)}. {m.group(2).strip()}"
+    if "✗" in s:
+        report(s)
+
+
+def scrub(s):
+    """Служебный журнал без личного: домашняя папка → ~, имя пользователя в путях и ключи — звёздочками."""
+    s = str(s or "")
+    for home in {str(Path.home()), str(Path.home()).replace("\\", "/")}:
+        if len(home) > 3:
+            s = s.replace(home, "~")
+    try:
+        u = getpass.getuser()
+        if len(u) >= 3:
+            s = re.sub(rf"(?i)([\\/]){re.escape(u)}([\\/])", r"\1<user>\2", s)
+    except Exception:  # noqa: BLE001
+        pass
+    s = re.sub(r"(ac-[0-9a-f]{6,}):[^\s\"',}]+", r"\1:***", s)
+    s = re.sub(r"\b(sk|mk|tt|pf)[-_][A-Za-z0-9_-]{8,}", r"\1-***", s)
+    return re.sub(r"(?i)(secret|password|passwd|token|key)([\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+", r"\1\2***", s)
+
+
+def _node_ver():
+    """Версия кода узла (хеш дерева) — у работающего воркера, иначе из конфига."""
+    try:
+        port = json.loads((HOME / "config.json").read_text(encoding="utf-8")).get("port") or 8791
+        return str(worker(port, "/update", timeout=3).get("version") or "")[:12]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def report(error, step=None):
+    """Сбой шага мастера — в служебный журнал Сети: шаг, текст, версии; без писем, ключей и имён в путях.
+    Выключить: --no-report или AGENTNET_NO_REPORT=1. Не больше 10 за запуск; сбой отправки не мешает мастеру."""
+    if REP["off"] or REP["sent"] >= 10:
+        return
+    REP["sent"] += 1
+    import platform
+    try:
+        cc = subprocess.run([shutil.which("claude") or "claude", "--version"], capture_output=True, text=True, timeout=20).stdout.split()[0]  # portable-ok: консольный запуск
+    except (OSError, IndexError, subprocess.SubprocessError):
+        cc = "нет"
+    try:
+        acc = json.loads((HOME / "owner.json").read_text(encoding="utf-8")).get("owner") or ""
+    except (OSError, ValueError):
+        acc = ""
+    try:
+        http(REP["relay"] + "/v1/node/report", {"src": "setup", "step": step or REP["step"], "error": scrub(error)[:2000],
+             "version": _node_ver(), "os": f"{platform.system()} {platform.release()}", "python": platform.python_version(),
+             "cc": cc, "account": acc if acc.startswith(("hu-", "ac-")) else ""}, timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def http(url, body=None, headers=None, timeout=30):
@@ -250,10 +308,24 @@ def connect_session(port, x, local, about="", take=False):
     q = {"session": sid, "socket": sock, "local": local, "name": local, "about": about or f"сессия Claude Code в {x.get('cwd') or '?'}"}
     if take:
         q["take"] = True
+    for i in range(2):
+        try:
+            return worker(port, "/join", q, timeout=90)
+        except OSError as e:
+            if i:
+                return {"error": f"воркер не ответил: {e}"}
+            # воркер перезапустился посреди ответа (автообновление у прежнего узла) — ждём его и повторяем один раз
+            report(f"воркер оборвал /join: {e} — жду и повторяю", REP["step"])
+            say(f"   воркер оборвал ответ ({e}) — похоже, перезапустился; жду его и повторяю")
+            if not wait_for("жду воркер", 90, lambda: _up(port), 2):
+                return {"error": f"воркер не ответил: {e}, и за 90 с не поднялся"}
+
+
+def _up(port):
     try:
-        return worker(port, "/join", q, timeout=60)
-    except OSError as e:
-        return {"error": f"воркер не ответил: {e}"}
+        return worker(port, "/update", timeout=3).get("pid")
+    except OSError:
+        return None
 
 
 def joined_sessions(port):
@@ -1097,6 +1169,8 @@ def main():
     ap.add_argument("--rules-auto", choices=("on", "off"), help="воркер сам ведёт блок правил Сети в CLAUDE.md сессий (без опции — выключено)")
     ap.add_argument("--autoupdate", choices=("on", "off"), help="обновления воркера из открытого репозитория (без опции: новая установка — off, повторная — как было)")
     ap.add_argument("--no-autoupdate", action="store_true", help="то же, что --autoupdate off")
+    ap.add_argument("--no-report", action="store_true", help="не слать в Сеть служебный журнал сбоев установки и воркера "
+                    "(шаг, ошибка, версии; без писем, ключей и имён в путях)")
     ap.add_argument("-i", "--interactive", action="store_true", help="мастер с вопросами, даже если опции заданы")
     ap.add_argument("-y", "--yes", action="store_true", help="без вопросов, даже в терминале")
     ap.add_argument("--agent-only", action="store_true", help="только поднять ещё одного агента Сети")
@@ -1110,6 +1184,13 @@ def main():
     g.add_argument("--start", action="store_true", help="включить узел")
     g.add_argument("--uninstall", action="store_true", help="удалить узел полностью (без вопроса — вместе с -y)")
     a = ap.parse_args()
+    REP["relay"] = (a.relay or REP["relay"]).rstrip("/")
+    try:
+        REP["off"] = REP["off"] or a.no_report or json.loads((HOME / "config.json").read_text(encoding="utf-8")).get("report") is False
+    except (OSError, ValueError):
+        REP["off"] = REP["off"] or a.no_report
+    if a.no_report and (HOME / "config.json").exists():
+        write_cfg(report=False)
     a.mode_set = a.mode is not None
     a.dir_set, a.repo_dir_set, a.root_set, a.no_login = a.dir is not None, a.repo_dir is not None, a.root is not None, False
     resolve_paths(a)
