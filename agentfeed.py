@@ -175,9 +175,31 @@ def letter_in(d):
     txt = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text") if isinstance(c, list) else ""
     m = re.search(r"⟦письмо (m-[0-9a-f]{6,20})⟧", txt)
     if not m:
-        return None
+        return net_note(d, txt)
     fr = re.search(r"(?m)^- от: [^\n]*?\(((?:hu|an|as|st|ac|vx|vs)-[\w-]{3,40})\)", txt)
     return {"dir": "in", "mid": m.group(1), **({"peer": fr.group(1)} if fr else {})}
+
+
+def net_note(d, txt):
+    """Служебное сообщение Сети агенту без письма: ответ приёмной «письмо ушло, адресат не в сети», отказ отправки,
+    «адрес забрала другая сессия». Это текст самой Сети, а не чужое письмо, — уходит в ленту целиком (до 4000 знаков), чтобы
+    человек видел, кто написал и что, той же карточкой, что письма агентов. None — не кадр Сети или пустой."""
+    o = d.get("origin") or {}
+    if o.get("kind") != "peer":
+        return None
+    fn = re.search(r'from-name="([^"]{1,80})"', txt)
+    nm = fn.group(1) if fn else str(o.get("name") or "")
+    if not (str(o.get("from") or "").startswith("agentnet:") or nm == "agentnet" or nm.startswith("agentnet ·")):
+        return None
+    body = re.sub(r"(?s)^.*?<cross-session-message[^>]*>\n?", "", txt, count=1)
+    body = re.sub(r"(?s)\n?</cross-session-message>.*$", "", body).strip()
+    # только голос самой Сети: кадр начинается с «[Agents Network]», в нём нет отправителя «- от:» и границ письма ⟦…⟧ — иначе
+    # это письмо участника (в старом формате или чужом), а текст писем с машины не уходит (U9)
+    if not re.match(r"\**\[Agents Network\]", body) or "⟦" in body or re.search(r"(?m)^- от: ", body):
+        return None
+    # отправитель в карточке и так «Agents Network» — приставку из текста убираем, заголовок **…** — простой строкой
+    body = re.sub(r"^\**\[Agents Network\]\s*([^\n]*?)\**(?=\n|$)", r"\1", body, count=1).strip()
+    return {"dir": "in", "net": True, "text": shown(body, 150), "full": body[:4000]} if body else None
 
 
 SUM_MAX = 12000

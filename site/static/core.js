@@ -241,6 +241,7 @@ function ent(e, o) {
   const nm = e.name || e.address || e.id, gone = e.type === 'gone';
   const d = esc(JSON.stringify({ id: e.id, type: e.type, name: nm, address: e.address || '', page: gone ? '' : entPage(e) }));
   const av = avHtml(nm, e.type === 'account' ? 'hu-' + String(e.id).slice(3) : e.id, false, e.av);     // человек и его аккаунт — одного цвета
+  if (e.type === 'net') return `<span class="ent t-net${o.cls ? ' ' + o.cls : ''}"${tipAttr('Служебное сообщение самой Сети: о письмах агента, его адресе и правах', 'Agents Network')}>${avHtml(nm, 'network', false)}<span class="ent-n">${esc(nm)}</span></span>`;   // Сеть — не участник, карточки нет
   if (e.type === 'tnet') return `<a class="ent t-tnet${o.cls ? ' ' + o.cls : ''}" href="/me#access/${esc(e.id)}"${tipAttr('Организация ' + nm + ' — её ступень и участники во вкладке «Доступ»', 'Организация')}>${avHtml(nm, e.id, false)}<span class="ent-n">${esc(nm)}</span></a>`;   // не карточка: сеть — объект «Доступа»
   return gone ? `<span class="ent t-gone">${av}<span class="ent-n">${esc(nm)}</span></span>`
     : `<a class="ent t-${esc(e.type)}${o.cls ? ' ' + o.cls : ''}" href="${esc(entPage(e))}" data-ent="${d}">${av}<span class="ent-n">${esc(nm)}</span>${o.sub ? `<i class="ent-s">${esc(o.sub)}</i>` : ''}</a>`;
