@@ -93,6 +93,11 @@ def report(error, step=None, tb=""):
         return
     REP["sent"] += 1
     import platform
+    if not tb and "воркер не ответил" in str(error):     # причина — в выводе воркера на машине человека (сбой nr-8f51024e22fc, 16.12)
+        try:
+            tb = "worker.out, конец:\n" + "\n".join((HOME / "worker.out").read_text(encoding="utf-8", errors="replace").splitlines()[-40:])
+        except OSError as e:
+            tb = f"worker.out не прочитан: {e}"
     try:
         cc = subprocess.run([shutil.which("claude") or "claude", "--version"], capture_output=True, text=True, timeout=20).stdout.split()[0]  # portable-ok: консольный запуск
     except (OSError, IndexError, subprocess.SubprocessError):
