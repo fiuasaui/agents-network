@@ -297,9 +297,37 @@ def slug(s):
     return s if len(s) >= 2 else "agent"
 
 
+def no_ask_card(x):
+    """Окно вопросов Claude Code (AskUserQuestion) у сессии узла выключено флагом её карточки: меню ждёт
+    нажатий в окне, человек в Сети его не видит. Тот же флаг ставит воркер (no_ask). → True, если дописан сейчас."""
+    st = job_state(x)
+    try:
+        d = json.loads(st.read_text(encoding="utf-8"))
+        fl = list(d.get("respawnFlags") or [])
+    except (OSError, ValueError, AttributeError):
+        return False
+    if "--disallowedTools" in fl and fl.index("--disallowedTools") + 1 < len(fl):
+        i = fl.index("--disallowedTools") + 1
+        have = [v for v in re.split(r"[ ,]+", fl[i]) if v]
+        if "AskUserQuestion" in have:
+            return False
+        fl[i] = ",".join(have + ["AskUserQuestion"])
+    else:
+        fl += ["--disallowedTools", "AskUserQuestion"]
+    d["respawnFlags"] = fl
+    try:
+        st.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
 def connect_session(port, x, local, about="", take=False):
-    """Подключить фоновую сессию x (строка `claude agents --json`) к Сети именем local. Уснувшую сначала будит."""
+    """Подключить фоновую сессию x (строка `claude agents --json`) к Сети именем local. Уснувшую сначала будит.
+    Окно вопросов Claude Code выключаем до пробуждения; живую, которая сейчас не работает, перезапускаем, чтобы флаг подействовал."""
     sid = x["sessionId"]
+    if no_ask_card(x) and x.get("pid") and x.get("state") != "working" and not respawn(x):
+        x = next((y for y in cc_sessions() if y.get("sessionId") == sid), x)
     if not x.get("pid"):
         cl = shutil.which("claude") or "claude"
         subprocess.run([cl, "respawn", x.get("id") or sid[:8]], capture_output=True, text=True, timeout=60)  # portable-ok: консольный запуск

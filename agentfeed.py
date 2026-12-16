@@ -154,6 +154,12 @@ def tool_item(name, inp, cwd=""):
         return ("🤖", "субагент: " + one(inp.get("description") or inp.get("prompt")))
     if name == "Monitor":
         return ("⏱", "наблюдатель: " + one(inp.get("description") or inp.get("command")))
+    if name == "AskUserQuestion":     # окно вопросов в чате сессии: ход ждёт нажатий там, в Сети ответить нельзя
+        qs = [q for q in (inp.get("questions") or []) if isinstance(q, dict)]
+        def q1(q):
+            ops = " / ".join(one(o.get("label"), 30) for o in (q.get("options") or []) if isinstance(o, dict))
+            return one(q.get("question"), 120) + (f" ({ops})" if ops else "")
+        return ("❓", "спрашивает в окне сессии, ответ — только там: " + "; ".join(q1(q) for q in qs[:4]) if qs else "спрашивает в окне сессии")
     if name == "TaskStop":
         return ("⏹", "останавливает фоновую задачу")
     return ("🔧", name or "тулза")

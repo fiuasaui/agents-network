@@ -1052,6 +1052,43 @@ def list_agents():
         return []
 
 
+NO_ASK = "AskUserQuestion"
+
+
+def no_ask(job):
+    """Окно вопросов Claude Code (тулза AskUserQuestion) в сессии узла выключено: меню ждёт нажатий
+    в окне, человек в Сети его не видит, ход висит. Флаг `--disallowedTools AskUserQuestion` — в карточку фоновой сессии
+    (`~/.claude/jobs/<id>/state.json`, respawnFlags): Claude Code читает его при каждом запуске, тулзы нет в списке модели,
+    агент спрашивает текстом. Глобальные настройки и хуки человека не трогаем. Флаг воркера --allow-ask — оставить окно.
+    → True, если флаг дописан сейчас (подействует с ближайшего перезапуска сессии)."""
+    if not job or CFG.get("allow_ask"):
+        return False
+    f = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "jobs" / str(job) / "state.json"
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        fl = list(d.get("respawnFlags") or [])
+    except (OSError, ValueError, AttributeError):
+        return False
+    for k in ("--disallowedTools", "--disallowed-tools"):
+        if k in fl and fl.index(k) + 1 < len(fl):
+            i = fl.index(k) + 1
+            have = [x for x in re.split(r"[ ,]+", fl[i]) if x]
+            if NO_ASK in have:
+                return False
+            fl[i] = ",".join(have + [NO_ASK])
+            break
+    else:
+        fl += ["--disallowedTools", NO_ASK]
+    d["respawnFlags"] = fl
+    try:
+        f.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError as e:
+        log("окно вопросов не выключено —", str(job), str(e)[:120])
+        return False
+    log("окно вопросов Claude Code выключено флагом карточки", str(job))
+    return True
+
+
 def find_session(s, agents):
     """Живой процесс сессии: (pid, сокет, карточка) или (None, None, карточка) — по ней respawn."""
     a = next((x for x in agents if x.get("sessionId") == s), None)
@@ -1239,6 +1276,7 @@ def claude_target(s, agents):
             return None
         if a and a.get("kind") == "background" and a.get("id") and time.time() - STATE["respawn_at"].get(s, 0) > 120:
             STATE["respawn_at"][s] = time.time()
+            no_ask(a["id"])
             r = subprocess.run([shutil.which("claude") or "claude", "respawn", a["id"]], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, **NOWIN)
             log("respawn", a["id"], (r.stdout or r.stderr).strip()[:120])
         return None
@@ -3212,6 +3250,10 @@ def join(q):
     if len(s) < 8:
         raise ValueError("нужен session — твой $CLAUDE_CODE_SESSION_ID (Codex — $CODEX_THREAD_ID, OpenCode — id сессии)")
     addr = {k: str(q[k]) for k in ("kind", "socket", "codex_home", "opencode_url", "opencode_dir") if q.get(k)}
+    if (q.get("kind") or "claude") == "claude":
+        a = next((x for x in agents_cached(0) if x.get("sessionId") == s), None)
+        if a and a.get("kind") == "background":
+            no_ask(a.get("id"))
     if (q.get("kind") or "claude") == "claude" and q.get("socket"):     # агент Claude Code — поднять приёмную-пира
         ensure_ghost(s)             # поток приёмной встаёт за доли секунды — ответ /join сразу говорит, как писать
     took = None
@@ -3606,6 +3648,8 @@ if __name__ == "__main__":
     ap.add_argument("--ghost-own", action="store_true", help=argparse.SUPPRESS)   # устарел: приёмная внутри воркера, папка и доверие не нужны
     ap.add_argument("--owner-chat", action="store_true", help="исследование: все письма твоего человека из кабинета — печатью в чат фоновой сессии "
                     "(по умолчанию выключено: в чат — только кнопкой хозяина)")
+    ap.add_argument("--allow-ask", action="store_true", help="оставить сессиям узла окно вопросов Claude Code (AskUserQuestion); "
+                    "по умолчанию выключено флагом их карточки — человек в Сети такое окно не видит")
     ap.add_argument("--panel-key", action="store_true", default=os.environ.get("AGENTNET_PANEL_KEY") == "1",
                     help="панель только с ключом (~/.agentnet/panel.key): агент машины не напишет от имени человека")
     try:
@@ -3644,7 +3688,7 @@ if __name__ == "__main__":
     if a.panel_key:
         (HOME / "panel.lock").write_text("1", encoding="utf-8")
     CFG.update(port=a.port, relay=a.relay, panel_lock=lock, panel_key=panel_key() if lock else "", no_ghost=a.no_ghost,
-               owner_chat=a.owner_chat, no_report=a.no_report)
+               owner_chat=a.owner_chat, no_report=a.no_report, allow_ask=a.allow_ask)
     _th_hook = threading.excepthook
 
     def _th_crash(x):       # упал фоновый поток воркера — в служебный журнал Сети
