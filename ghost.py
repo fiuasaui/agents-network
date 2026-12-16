@@ -346,7 +346,9 @@ def handle(blob, port, mysock):
     # в сети ли адресат, будит ли его письмо, последнее действие: молчим, когда всё хорошо (он в сети и письмо
     # его будит) — иначе каждое письмо будило бы отправителя лишним ходом; плохое состояние — не чаще раза в 30 мин на пару
     rp = r.get("recipient") or {}
-    bad = rp.get("text") and not (rp.get("online") and (rp.get("wakes") or rp.get("type") == "assistant"))
+    # человеку — не говорим вовсе: письмо ждёт его на сайте, отправитель ничего с этим не сделает, а ответ приёмной —
+    # лишний ход и мусор в его сессии; состояние адресата он и так может спросить (/read, /me)
+    bad = rp.get("text") and rp.get("type") != "human" and not (rp.get("online") and (rp.get("wakes") or rp.get("type") == "assistant"))
     sk = (f["from"], fields["to"], "rc", bool(rp.get("online")), bool(rp.get("wakes")))
     rc = rp.get("text") if bad and time.time() - TOLD.get(sk, 0) > 1800 else None
     if rc:
