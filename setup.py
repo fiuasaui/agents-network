@@ -234,9 +234,8 @@ def claude_login():
         return None
 
 
-LOGIN_HOW = ("Claude Code на этой машине не вошёл в аккаунт — агент Сети без этого не ответит ни на одно письмо.\n"
-             "   Войди: набери claude, в нём /login (подписка Claude или ключ API; свой шлюз — переменные ANTHROPIC_BASE_URL и\n"
-             "   ANTHROPIC_AUTH_TOKEN в окружении). Потом снова python setup.py — панель → «поднять агента Сети».")
+LOGIN_HOW = ("Claude Code говорит, что не вошёл в аккаунт (claude auth status). Если он у тебя работает через ключ или шлюз — это не\n"
+             "   важно, ставлю дальше. Если нет — набери claude, в нём /login: без входа агент Сети не ответит ни на одно письмо.")
 
 
 def trust_dir(d):
@@ -835,10 +834,8 @@ def preflight(a):
     v = cc_version()
     if v and _ver(v) < _ver(CC_TESTED):
         say(c(f"   Claude Code {v} старше проверенного {CC_TESTED}: сессии могут не подключиться. Обнови: claude update", "y"))
-    if a.mode != "none" and claude_login() is False:
-        say(c("   ✗ " + LOGIN_HOW, "y"))
-        say("   узел и аккаунт ставлю, агента Сети — после входа")
-        a.mode = "none"
+    if a.mode != "none" and claude_login() is False:     # предупреждение, не запрет: ключ и шлюз auth status видит не всегда
+        say(c("   ⚠ " + LOGIN_HOW, "y"))
         a.no_login = True
 
 
@@ -877,8 +874,7 @@ def start_agent(a):
         say(f"4. агент: сессия «{a.name}» в {d} уже есть — подключаю её")
         return _join_agent(a, old)
     if claude_login() is False:
-        say(c("4. агент: ✗ " + LOGIN_HOW, "y"))
-        return False
+        say(c("4. агент: ⚠ " + LOGIN_HOW, "y"))
     trust_dir(d)
     # сессия пустая: ни задания, ни одного хода модели — первое, что агент увидит, письмо из Сети; в письме сказано,
     # как ответить, а правила Сети (режимы ⭐ и средний) воркер кладёт в CLAUDE.md папки агента
