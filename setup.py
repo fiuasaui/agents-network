@@ -467,19 +467,35 @@ def card_model(x):
     return _nosfx(fl[fl.index("--model") + 1]) if "--model" in fl and fl.index("--model") + 1 < len(fl) else ""
 
 
-def respawn(x):
-    """Перезапуск фоновой сессии: перечитывает настройки и файлы памяти; разговор и номер сохраняются."""
+def gw_env():
+    """Шлюз LLM, заданный только переменными этого окна (ANTHROPIC_BASE_URL + токен или ключ): фоновый сервис Claude Code
+    их не видит — сессию на шлюзе он не запустит и не перезапустит. → (адрес, ключ) или None."""
+    url = os.environ.get("ANTHROPIC_BASE_URL", "").strip()
+    key = (os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    return (url, key) if url and key else None
+
+
+def respawn(x, again=True):
+    """Перезапуск фоновой сессии: перечитывает настройки и файлы памяти; разговор и номер сохраняются. Отказ «сессия идёт через
+    шлюз LLM, а сервис его не видит» — переменные шлюза из окна в файл настроек этой сессии (sess_apply) и ещё раз (проверено
+    на hel 16.12: с шлюзом во флаге --settings карточки `claude respawn` проходит)."""
     cl = shutil.which("claude") or "claude"
     t0 = time.time()
     r = subprocess.run([cl, "respawn", x.get("id") or x["sessionId"][:8]], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)  # portable-ok: консольный запуск человеком
     if r.returncode:
-        return f"не перезапустилась: {(r.stdout + r.stderr).strip()[:200]}"
+        out = (r.stdout + r.stderr).strip()
+        g = gw_env()
+        if again and "LLM gateway" in out and g and not (sess_cfg(x).get("env") or {}).get("ANTHROPIC_BASE_URL"):
+            say(f"   сессия идёт через шлюз {g[0]}, а фоновый сервис Claude Code не видит переменных этого окна — записываю адрес и ключ "
+                f"в настройки только этой сессии ({sess_file(x)}) и перезапускаю ещё раз")
+            return sess_apply(x, g[0], g[1], _nosfx(sess_cfg(x).get("model") or ""), again=False)
+        return f"не перезапустилась: {out[:200]}"
     y = wait_for("жду сессию", 40, lambda: next((y for y in cc_sessions() if y.get("sessionId") == x["sessionId"] and y.get("pid")
                                                   and int(y.get("startedAt") or 0) / 1000 >= t0 - 2), None), 2)
     return None if y else "перезапуск запрошен, но сессия за 40 с не поднялась — посмотри окно: claude attach " + (x.get("id") or "")
 
 
-def sess_apply(x, url, key, model):
+def sess_apply(x, url, key, model, again=True):
     """Настройки сессии: адрес API, ключ и модель — в файл этой сессии ~/.agentnet/sessions/<номер>.json (600),
     путь — флагом --settings в карточке фоновой сессии (respawnFlags); Claude Code читает его при каждом запуске, другие
     сессии машины не задеты. К модели дописываем суффикс [1m] — окно 1M (Claude Code шлёт имя без него)."""
@@ -526,7 +542,7 @@ def sess_apply(x, url, key, model):
     if m or env:      # снимок провайдера при рождении сессии (имена моделей) иначе подставится туда, чего нет в файле
         job["providerEnv"] = {k: v for k, v in (job.get("providerEnv") or {}).items() if not k.startswith("ANTHROPIC_")}
     st.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
-    return respawn(x)
+    return respawn(x, again)
 
 
 def approve_key(key):
@@ -872,6 +888,17 @@ def start_agent(a):
     if m != "full":     # с подтверждениями: письма и справка воркера (curl на 127.0.0.1) идут без вопросов, остальное — как в режиме
         mode += ["--allowedTools", f"Bash(curl -s 127.0.0.1:{p}/*)", "SendMessage"]
     say(f"4. агент: запускаю пустую фоновую сессию Claude Code «{a.name}» в {d}…")
+    g, gwf = gw_env(), None
+    if g:       # шлюз только в переменных окна — фоновый сервис их не видит: адрес и ключ — файлом настроек этой сессии
+        gwf = HOME / "sessions" / f"new-{re.sub(r'[^A-Za-z0-9_-]', '_', a.name)}.json"
+        gwf.parent.mkdir(parents=True, exist_ok=True)
+        gwf.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": g[0], "ANTHROPIC_AUTH_TOKEN": g[1]}}, ensure_ascii=False, indent=1), encoding="utf-8")
+        try:
+            os.chmod(gwf, 0o600)
+        except OSError:
+            pass
+        mode += ["--settings", str(gwf)]
+        say(f"   Claude Code идёт через шлюз {g[0]} из переменных окна — адрес и ключ кладу в настройки этой сессии")
     t0 = time.time()
     r = subprocess.run([cl, "--bg", "-n", a.name, *mode], cwd=str(d), capture_output=True, text=True, timeout=120)  # portable-ok: консольный запуск человеком или агентом
     out = (r.stdout + r.stderr).strip()
@@ -889,6 +916,15 @@ def start_agent(a):
     if not x:
         say(f"   ✗ сессии «{a.name}» нет в claude agents за 60 с — посмотри её окно: claude attach {a.name}")
         return False
+    if gwf:     # файл шлюза — под номер сессии, где его ищет панель настроек сессии (sess_file)
+        try:
+            os.replace(gwf, sess_file(x))
+            st = job_state(x)
+            job = json.loads(st.read_text(encoding="utf-8"))
+            job["respawnFlags"] = [str(sess_file(x)) if f == str(gwf) else f for f in job.get("respawnFlags") or []]
+            st.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+        except (OSError, ValueError) as e:
+            say(f"   настройки шлюза остались в {gwf} ({e}) — сессии это не мешает")
     return _join_agent(a, x)
 
 
