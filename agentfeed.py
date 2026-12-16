@@ -251,6 +251,7 @@ KNOWN = EVENT_KINDS | {
     "tools-used", "summary", "system:turn_duration", "system:stop_hook_summary", "system:away_summary",
     "api-request-route", "data-flow-records", "data-flow-incomplete", "derived-from",      # служебные записи Claude Code 2.1.337
     "pr-link",                                                  # 2.1.337: метка «сессия ↔ PR», последняя побеждает — служебная (07.12)
+    "call-started",             # 2.1.349: примера с содержимым нет (чужая машина), в таблице строк рядом с ai-title, last-prompt — служебная (16.12)
     *("attachment:" + x for x in (
         "agent_listing_delta", "auto_mode", "command_permissions", "credential_org", "critical_system_reminder", "date",
         "deferred_tools_delta", "deferred_tools_record", "edited_text_file", "environment", "file", "hook_success",
