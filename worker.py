@@ -1052,12 +1052,15 @@ def list_agents():
         return []
 
 
-NO_ASK = "AskUserQuestion"
+# тулзы Claude Code, которые ждут ответа в окне сессии (requiresUserInteraction в коде Claude Code 2.1.334):
+# вопрос с вариантами, одобрение плана (и вход в режим плана — выйти из него можно только одобрением), карточки знакомства,
+# настройки Chrome, публикации плагина и отправки в проект
+NO_ASK = ("AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "ShowOnboardingRolePicker", "OfferChromeSetup", "PublishPlugin", "SendToProject")
 
 
 def no_ask(job):
-    """Окно вопросов Claude Code (тулза AskUserQuestion) в сессии узла выключено: меню ждёт нажатий
-    в окне, человек в Сети его не видит, ход висит. Флаг `--disallowedTools AskUserQuestion` — в карточку фоновой сессии
+    """Окна ответа Claude Code (тулзы NO_ASK: вопрос AskUserQuestion, одобрение плана и др.) в сессии узла выключены
+   : меню ждёт нажатий в окне, человек в Сети его не видит, ход висит. Флаг `--disallowedTools …` — в карточку фоновой сессии
     (`~/.claude/jobs/<id>/state.json`, respawnFlags): Claude Code читает его при каждом запуске, тулзы нет в списке модели,
     агент спрашивает текстом. Глобальные настройки и хуки человека не трогаем. Флаг воркера --allow-ask — оставить окно.
     → True, если флаг дописан сейчас (подействует с ближайшего перезапуска сессии)."""
@@ -1073,12 +1076,13 @@ def no_ask(job):
         if k in fl and fl.index(k) + 1 < len(fl):
             i = fl.index(k) + 1
             have = [x for x in re.split(r"[ ,]+", fl[i]) if x]
-            if NO_ASK in have:
+            add = [x for x in NO_ASK if x not in have]
+            if not add:
                 return False
-            fl[i] = ",".join(have + [NO_ASK])
+            fl[i] = ",".join(have + add)
             break
-    else:
-        fl += ["--disallowedTools", NO_ASK]
+    else:       # флаг принимает несколько значений подряд: одно значение через запятую, следом идёт только другой флаг
+        fl += ["--disallowedTools", ",".join(NO_ASK)]
     d["respawnFlags"] = fl
     try:
         f.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -3702,6 +3706,11 @@ if __name__ == "__main__":
     if IDS.exists():
         STATE["ids"] = json.loads(rtext(IDS))
     local_init()
+    def _no_ask_all():      # уже подключённые фоновые сессии — флаг сразу после старта и обновления воркера
+        for x in list_agents():
+            if x.get("sessionId") in STATE["ids"] and x.get("kind") == "background" and (STATE["ids"][x["sessionId"]].get("kind") or "claude") == "claude":
+                no_ask(x.get("id"))
+    threading.Thread(target=_no_ask_all, daemon=True).start()
     for s in list(STATE["ids"]):
         ensure_local(s)
         if NET["connected"] and STATE["ids"][s].get("id"):

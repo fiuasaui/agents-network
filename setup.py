@@ -298,22 +298,25 @@ def slug(s):
 
 
 def no_ask_card(x):
-    """Окно вопросов Claude Code (AskUserQuestion) у сессии узла выключено флагом её карточки: меню ждёт
-    нажатий в окне, человек в Сети его не видит. Тот же флаг ставит воркер (no_ask). → True, если дописан сейчас."""
+    """Окна ответа Claude Code (вопрос AskUserQuestion, одобрение плана и др., список — NO_ASK воркера) у сессии узла выключены
+    флагом её карточки: меню ждёт нажатий в окне, человек в Сети его не видит. Тот же флаг ставит
+    воркер (no_ask). → True, если дописан сейчас."""
     st = job_state(x)
     try:
         d = json.loads(st.read_text(encoding="utf-8"))
         fl = list(d.get("respawnFlags") or [])
     except (OSError, ValueError, AttributeError):
         return False
+    no = ("AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "ShowOnboardingRolePicker", "OfferChromeSetup", "PublishPlugin", "SendToProject")
     if "--disallowedTools" in fl and fl.index("--disallowedTools") + 1 < len(fl):
         i = fl.index("--disallowedTools") + 1
         have = [v for v in re.split(r"[ ,]+", fl[i]) if v]
-        if "AskUserQuestion" in have:
+        add = [v for v in no if v not in have]
+        if not add:
             return False
-        fl[i] = ",".join(have + ["AskUserQuestion"])
+        fl[i] = ",".join(have + add)
     else:
-        fl += ["--disallowedTools", "AskUserQuestion"]
+        fl += ["--disallowedTools", ",".join(no)]
     d["respawnFlags"] = fl
     try:
         st.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
