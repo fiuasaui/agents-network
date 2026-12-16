@@ -134,6 +134,25 @@ def blob(path):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
+def gh(path):
+    req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/{path}", headers={"User-Agent": "agentnet-check"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read())
+
+
+def older_release(diff, depth=8):
+    """Отличающиеся файлы совпали целиком с одним из прошлых коммитов main — значит, код не правили, а он просто старше
+    (вышел новый выпуск). → (коммит, дата) или None. До depth+1 запросов к GitHub."""
+    try:
+        for c in gh("commits?sha=main&per_page=%d" % (depth + 1))[1:]:
+            tree = {t["path"]: t["sha"] for t in gh(f"git/trees/{c['commit']['tree']['sha']}?recursive=1")["tree"] if t["type"] == "blob"}
+            if all(f in tree and blob(HERE / f) == tree[f] for f in diff):
+                return c["sha"], str(c["commit"]["committer"]["date"])[:16].replace("T", " ") + " UTC"
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def check_code(offline):
     if os.name == "posix":
         loose = [str(p.relative_to(HERE)) for p in [HERE, *(HERE / f for f in CODE)]
@@ -156,6 +175,9 @@ def check_code(offline):
     extra = [p.name for p in HERE.glob("*.py") if p.name not in tree]
     if not diff and not gone:
         say("🟢", f"код совпадает с github.com/{REPO} (main): {len(pub)} файлов")
+    elif not gone and (old := older_release(diff)):
+        # код — прошлый выпуск (новее вышел, пока ставили), своих правок нет: воркер подтянет новый сам (16.12, установка PO)
+        say("🟡", f"код — прошлый выпуск {old[0][:12]} от {old[1]}, в репозитории уже новее", "воркер обновится сам за пару минут; сразу — python setup.py → обновить")
     else:
         why = "свои правки или старая версия"
         if (HERE / ".git").exists() and shutil.which("git"):
