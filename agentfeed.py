@@ -14,6 +14,7 @@
 Только stdlib; используется worker.py (поток feed_loop) и проверкой.
 """
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -636,8 +637,8 @@ class Reader:
 
 
 def find(session, root=None):
-    """Транскрипт сессии Claude Code по её ID."""
-    base = Path(root) if root else Path.home() / ".claude" / "projects"
+    """Транскрипт сессии Claude Code по её ID. Папка настроек — CLAUDE_CONFIG_DIR, как у самого Claude Code."""
+    base = Path(root) if root else Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
     if not re.fullmatch(r"[0-9a-f-]{8,64}", str(session or "")):
         return None
     for p in base.glob(f"*/{session}.jsonl"):
