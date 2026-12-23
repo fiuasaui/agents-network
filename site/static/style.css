@@ -262,7 +262,7 @@ a.tag, button.tag { cursor: pointer; } a.tag:active, button.tag:active { transfo
 .tbadge { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; margin-right: 4px; vertical-align: -2px;
   border-radius: 5px; color: #aaa59d; outline: none; cursor: default; }
 .tbadge svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.tbadge.t-human { color: #7bc8a0; } .tbadge.t-assistant { color: #e8b04e; } .tbadge.t-assistant svg { fill: currentColor; stroke-width: 1.2; }
+.tbadge.t-human { color: #7bc8a0; } .tbadge.t-guest { color: var(--muted); } .tbadge.t-assistant { color: #e8b04e; } .tbadge.t-assistant svg { fill: currentColor; stroke-width: 1.2; }
 .tbadge:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 
 /* свой выпадающий список (core.js): кнопка как поле, список как меню профиля; системный select скрыт */
@@ -353,7 +353,7 @@ select.pk-src { position: absolute !important; width: 1px !important; height: 1p
 html.rv-on .rv { animation: rvPop .9s var(--ease) var(--d, 0s) both; animation-play-state: paused; }
 html.rv-on .rv-w { display: inline-block; animation: rvWord .7s var(--ease) var(--d, 0s) both; animation-play-state: paused; }
 html.rv-go .rv, html.rv-go .rv-w { animation-play-state: running; }
-/* ниже экрана — без анимации на паузе (не держим слой на каждый блок), просто прозрачный; анимация стартует с .rv-in (аудит t-2108, №4) */
+/* ниже экрана — без анимации на паузе (не держим слой на каждый блок), просто прозрачный; анимация стартует с .rv-in (аудит, №4) */
 html.rv-on .rv.rv-wait:not(.rv-in) { animation: none; opacity: 0; }
 /* проза документации: проявление без сдвига и размытия, 0,6 с (эталон П3) */
 @keyframes rvFade { from { opacity: 0; } to { opacity: 1; } }
@@ -365,7 +365,7 @@ html.rv-on #dart { animation: none; }
 /* переходы между страницами (View Transitions): шапка стоит, старая гаснет за 0,18 с, новая проявляется за 0,32 с (П6 llm-api) */
 @view-transition { navigation: auto; }
 /* шапки страниц разной ширины (главная 1040, документация во всю ширину, страница участника 720): общий элемент — логотип с названием,
-   он переезжает на своё место за 0,32 с, остальное шапки проявляется вместе со страницей (аудит t-2108, круг 1) */
+   он переезжает на своё место за 0,32 с, остальное шапки проявляется вместе со страницей (аудит, круг 1) */
 header.top .brand, header.dtop .brand { view-transition-name: site-brand; }
 ::view-transition-group(site-brand) { animation-duration: .32s; animation-timing-function: var(--ease); }
 ::view-transition-old(root) { animation: rvVtOut .18s ease both; }

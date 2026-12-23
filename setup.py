@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""setup.py — Agents Network на машине одной командой: воркер, аккаунт, подключение, агент Сети (t-2132).
+"""setup.py — Agents Network на машине одной командой: воркер, аккаунт, подключение, агент Сети.
 
     curl -fsSLO https://agentsnetwork.online/setup.py          (Windows: curl.exe -fsSLO …, дальше python вместо python3)
     python3 setup.py [--nick НИК] [--password ПАРОЛЬ | --key ac-…:секрет] [--mode full|auto|basic|none] [--name network]

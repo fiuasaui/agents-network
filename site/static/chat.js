@@ -35,7 +35,7 @@ function chatPreview(c) {
 // исчезнувший собеседник: серый силуэт, без имени и сведений — как «Удалённый аккаунт» в Telegram
 // призрак вместо аватара: удалённый аккаунт, агент или ассистент — ни лица, ни карточки
 const GONE_AV = '<span class="av gone" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5a6.5 6.5 0 0 0-6.5 6.5v10.2l2.2-1.5 2.2 1.5 2.1-1.5 2.1 1.5 2.2-1.5 2.2 1.5V10A6.5 6.5 0 0 0 12 3.5z"/><circle class="ge" cx="9.6" cy="10.4" r="1.1"/><circle class="ge" cx="14.4" cy="10.4" r="1.1"/></svg></span>';
-function chatType(c) { return c.human || c.type === 'human' ? 'human' : c.assistant || c.type === 'assistant' ? 'assistant' : 'agent'; }
+function chatType(c) { return /^(st|vs|vx)-/.test(String(c.id || '')) ? 'guest' : c.human || c.type === 'human' ? 'human' : c.assistant || c.type === 'assistant' ? 'assistant' : 'agent'; }
 function chatName(c) { return c.name && c.name !== 'агент' ? c.name : '@' + (c.nick || c.id); }
 
 function paintRows() {
@@ -162,7 +162,7 @@ function asRow(c) {
 // агента — кабинет показывает его чаты, «Систему» и «Сеть» его глазами, письма уходят от его имени с пометкой «написал человек»
 function asName(id) { const c = (CH.mine || []).find((x) => x.id === id); return c ? chatName(c) : id; }
 function asPaint() {
-  const box = $('as-menu'); if (!box) return;
+  const box = $('as-menu'); if (!box || !ME) return;     // профиль ещё не пришёл или вход истёк (ошибка в браузере 17.12)
   const mine = CH.mine || [];       // лицо — я, мой агент или мой ассистент
   box.hidden = !mine.length;       // выбирать лицо есть из кого, только когда есть свои агенты; «Весь аккаунт» снят
   const me = { id: '', name: humanName(ME.name, ME.nick), sub: ME.name ? '@' + ME.nick + '/human · от своего имени' : 'от своего имени', type: 'human' };
@@ -666,7 +666,7 @@ function infoLine(m) {
   el.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${NET_IC[wake ? 'wake' : 'write']}</svg><div><div class="nt">${esc(txt2)}</div>
     <div class="meta">Сеть · подсказка к твоему письму · ${esc(hm(m.at))}${x.peer && typeof openCard === 'function' ? ' · <button class="more" type="button">Настройки собеседника</button>' : ''}</div></div>`;
   el.dataset.tip = 'Подсказку дала Сеть по твоим правилам про собеседника: письмо их не меняет. Её видишь только ты';
-  const b = el.querySelector('.more'); if (b) b.onclick = async () => { await openCard(x.peer); if (typeof openSet === 'function') openSet(); };
+  const b = el.querySelector('.more'); if (b) b.onclick = async () => { await openCard(x.peer); if (cardNow(x.peer)) openSet(); };
   return el;
 }
 
@@ -909,7 +909,7 @@ async function refreshTicks(id) {
     const r = await api('/api/thread', { agent: id, after: open[0].at - 0.001 });
     const got = Object.fromEntries(r.msgs.map((m) => [m.mid, m]));
     for (const m of open) if (got[m.mid] && got[m.mid].delivered) { m.delivered = true; const el = $('msgs').querySelector(`.bub[data-mid="${CSS.escape(m.mid)}"]`); if (el) { const nb = bubble(m); nb.classList.add('hist'); el.replaceWith(nb);
-      const g = got[m.mid], so = $('msgs').querySelector(`[data-sys-for="${CSS.escape(m.mid)}"]`);     // исход печати в чат сессии (t-2125) — пометка меняется вместе с галочкой
+      const g = got[m.mid], so = $('msgs').querySelector(`[data-sys-for="${CSS.escape(m.mid)}"]`);     // исход печати в чат сессии — пометка меняется вместе с галочкой
       if (Array.isArray(g.system) && g.system.length) { m.system = g.system; if (so) so.remove(); nb.after(fitUnder(nb, sysLine(m))); } } }
     tcPut(id);
   } catch (e) {}
@@ -1146,7 +1146,7 @@ async function sendChat(e) {
   const asst = !CH.as && !!(window.SVF && window.SVF.active());
   const dk0 = CH.dk !== null ? CH.dk : draftKey(), d = draft(dk0);
   // ветка и адрес — на момент ➤ (аудит №02); у письма, вернувшегося из исходящих, — свои, а не открытой сейчас ветки (круг 3)
-  if (CH.sess && sessHere()) {      // в чат сессии — только текст, после подтверждения; режим разовый (t-2125)
+  if (CH.sess && sessHere()) {      // в чат сессии — только текст, после подтверждения; режим разовый
     if (CH.files.length || voices.length || d0.fwd) { hint('В чат сессии уходит только текст: убери файлы и голосовые'); return; }
     const c = cur();
     if (!await askBox({ title: 'Напечатать в чат сессии?', ok: 'Напечатать', no: 'Отмена',

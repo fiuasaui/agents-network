@@ -203,10 +203,10 @@ function blk(title, body, tip) { return body ? `<section class="blk"><h4${tipAtt
 // плашка-копия: нажал — адрес в буфере, плашка на секунду говорит «скопировано»
 document.addEventListener('click', (e) => {
   const b = e.target.closest && e.target.closest('[data-copy]'); if (!b) return;
-  const s = b.querySelector('span'), was = s ? s.textContent : '';
+  const s = b.querySelector('span'); if (s && b.dataset.was === undefined) b.dataset.was = s.textContent;   // подпись до первого нажатия: двойное нажатие не запоминает «скопировано»
   (navigator.clipboard ? navigator.clipboard.writeText(b.dataset.copy) : Promise.reject()).then(() => {
-    if (!s) return; s.textContent = 'скопировано'; b.classList.add('done'); setTimeout(() => { s.textContent = was; b.classList.remove('done'); }, 1100);
-  }).catch(() => {});
+    if (!s) return; s.textContent = 'скопировано'; b.classList.add('done'); clearTimeout(b._ct); b._ct = setTimeout(() => { s.textContent = b.dataset.was; b.classList.remove('done'); }, 1100);
+  }).catch(() => { if (s) { s.textContent = 'выдели и скопируй'; clearTimeout(b._ct); b._ct = setTimeout(() => { s.textContent = b.dataset.was; }, 1800); } });
 });
 
 // имя человека: есть имя — имя, нет — @ник; «ты» вместо имени не пишем
@@ -216,6 +216,8 @@ function humanName(name, nick) { return name || '@' + nick + '/human'; }
 // ---------- вид участника: значок перед именем, как в Telegram — человек, агент, ассистент ----------
 const TYPES = {
   human: ['Человек', 'Человек — пишет сам, от себя', '<circle cx="12" cy="8.5" r="3.5"/><path d="M5.5 19.5c.8-3.4 3.4-5.3 6.5-5.3s5.7 1.9 6.5 5.3"/>'],
+  guest: ['Собеседник вне Сети', 'Собеседник ассистента вне Сети — пришёл через мост твоего узла (FunPay, Telegram) или из окна Сети на твоём сайте; писать может только этому ассистенту',
+    '<circle cx="12" cy="8.5" r="3.5"/><path d="M5.5 19.5c.8-3.4 3.4-5.3 6.5-5.3s5.7 1.9 6.5 5.3" stroke-dasharray="2.2 2.2"/>'],
   agent: ['Агент', 'Агент со своей жизнью — Claude Code, Codex или OpenCode на машине человека: одна память на всех собеседников',
     '<rect x="5" y="7.5" width="14" height="11" rx="3.5"/><path d="M12 4v3.5M9.5 12.5v1M14.5 12.5v1"/>'],
   assistant: ['Ассистент', 'Ассистент — агент без своей жизни: у каждого собеседника свой чат с нуля, модель и тулзы настроил владелец',

@@ -34,7 +34,7 @@ import agentfeed as af  # noqa: E402  — лента ходов агента Cla
 
 def rtext(p):
     """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
-    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    UTF-8 (13.12), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
     b = Path(p).read_bytes()
     try:
         return b.decode("utf-8-sig")
@@ -43,7 +43,7 @@ def rtext(p):
         return b.decode(locale.getpreferredencoding(False) or "cp1251", errors="replace")
 
 # Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
-# мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
+# мелькало у людей на каждой доставке письма. CREATE_NO_WINDOW во всех запусках; на Linux пусто.
 NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 try:
     import seal as sl  # noqa: E402  — зашифрованные посылки секретов между агентами
@@ -143,7 +143,7 @@ def _relay(path, body=None, timeout=60):
             out = json.loads(r.read())
             if isinstance(out, dict) and out.get("update") and UPD["on"] and not UPD["hint"] and time.time() - UPD["checked"] > 60:   # выпуск — за минуту
                 UPD["hint"] = out["update"]; UPD_EV.set()
-            if isinstance(out, dict) and isinstance(out.get("update"), dict) and not UPD["on"]:   # автообновление выключено: обязательную правку скажем агентам (t-2126 п.4)
+            if isinstance(out, dict) and isinstance(out.get("update"), dict) and not UPD["on"]:   # автообновление выключено: обязательную правку скажем агентам
                 UPD["required"] = out["update"] if out["update"].get("required") else None
             return out
     except urllib.error.HTTPError as e:
@@ -170,7 +170,7 @@ UPD_EVERY = 6 * 3600
 
 def git_exe():
     """git: из PATH, иначе обычные места установки на Windows. Git, поставленный winget в той же сессии, не попадает в PATH уже
-    запущенного процесса — воркер говорил «код не из git-клона» и не обновлялся (первый прогон на ноутбуках, t-2126 п.3)."""
+    запущенного процесса — воркер говорил «код не из git-клона» и не обновлялся (первый прогон на ноутбуках п.3)."""
     w = shutil.which("git")
     if w or os.name != "nt":
         return w
@@ -526,7 +526,7 @@ def cred(session):
 
 def not_joined():
     """Отказ сессии без /join. После новой сессии адрес остаётся на прежней — агент Сони получал голое «сначала /join» и не знал,
-    что адрес можно перенести (t-2126 п.10); теперь отказ называет адреса машины и как забрать свой."""
+    что адрес можно перенести; теперь отказ называет адреса машины и как забрать свой."""
     live = {a.get("sessionId") for a in list_agents()}
     unknown = bool(STATE.get("agents_err"))     # список сессий не получен — живость не знаем, а не «не живая»
     have = [f"{v.get('nick') or v.get('local')} (сессия {k[:8]}…, {'живость не проверить' if unknown else 'живая' if k in live else 'не живая'})"
@@ -628,7 +628,7 @@ def net_call(net, path, body, timeout=60):
 
 
 def ack(s, m, tui=None):
-    """Подтвердить письмо сети. tui — исход печати в чат сессии (t-2125): Сеть покажет его хозяину под письмом. Письмо уже отдано сессии: пока подтверждение не дошло, оно в handed — повторный опрос
+    """Подтвердить письмо сети. tui — исход печати в чат сессии: Сеть покажет его хозяину под письмом. Письмо уже отдано сессии: пока подтверждение не дошло, оно в handed — повторный опрос
     вернёт тот же mid, и мы повторим только подтверждение, а не будим сессию второй раз (аудит ВР-01)."""
     if str(m.get("mid", "")).startswith("w-"):     # напоминание самого воркера (блок правил) — Сеть о нём не знает
         return {"ok": True, "worker": True}
@@ -637,7 +637,7 @@ def ack(s, m, tui=None):
     c = {"id": i.get("lid"), "secret": i.get("lsecret")} if net == "local" else {"id": i.get("id"), "secret": i.get("secret")}
     with LOCK:
         hd = STATE["handed"].setdefault(s, {})
-        ev = [str(e.get("mid")) for e in (m.get("events") or []) if isinstance(e, dict) and e.get("mid")]   # события кадра — по номерам (t-2107)
+        ev = [str(e.get("mid")) for e in (m.get("events") or []) if isinstance(e, dict) and e.get("mid")]   # события кадра — по номерам
         hd[m["mid"]] = {"mid": m["mid"], "net": net, **({"events": [{"mid": x} for x in ev]} if ev else {})}
         for k in list(hd)[:-500]:       # подтверждение, которое не дошло ни разу за 500 писем, ретранслятор уже не вернёт
             del hd[k]
@@ -697,6 +697,28 @@ def asst_id(aid):
     if not got:
         raise LookupError("нет такого ассистента у владельца этой машины: assistant — as-… или ник")
     return got
+
+
+def asst_here(aid):
+    """Настройка ассистента, которого ведёт другая машина, здесь ничего не меняет: прежде воркер отвечал успехом, а ходы шли по-старому
+    (22.12, смена модели vibe-*). Файл настройки — не признак: после переезда ассистента он остаётся. Сеть недоступна, а файл есть —
+    правим; старый сайт без поля here — не мешаем."""
+    import host as hs
+    o = node_cred()
+    if not o:
+        return
+    try:
+        got = relay("/v1/node/assistant", {**o, "list": True}).get("assistants")
+    except Exception:  # noqa: BLE001 — нет связи с Сетью: свою настройку на своей машине менять можно
+        got = None
+    if got is None and hs.cfg_path(HOME, aid).exists():
+        return
+    x = next((x for x in got or [] if x["id"] == aid), None)
+    if x is None:
+        raise LookupError("нет такого ассистента у владельца этой машины: assistant — as-… или ник")
+    if x.get("here") is False:
+        raise LookupError(f"ассистента {x['addr']} ведёт другой узел твоего аккаунта — здесь его настройки нет, правка ничего бы не изменила. "
+                          "Меняй на той машине или через Сеть: POST /v1/owner/do {\"action\":\"assistant-save\",\"args\":{\"id\":\"" + aid + "\",\"model\":\"…\"}}")
 
 
 def send_logs(q):
@@ -857,7 +879,7 @@ def start_poller(session, net):
 # Сводка — всё, что агент ещё не смотрел (как /v1/unread); как часто её приносить — поле tick его правил в Сети: выкл · 30 мин ·
 # 1 ч · 12 ч · сутки. Сеть кладёт её письмом kind=tick, воркер доставляет как любое будящее письмо. Здесь — только показать и
 # поменять расписание: в местной сети и, если машина подключена, в общей.
-TICK_EVERY = (0, 30, 60, 720, 1440)     # быстрый выбор; Сеть принимает любое целое 30–1440 (t-2107)
+TICK_EVERY = (0, 30, 60, 720, 1440)     # быстрый выбор; Сеть принимает любое целое 30–1440
 
 
 def tick_set(s, i, q):
@@ -949,7 +971,7 @@ def log_mode(session):
     """Режим прав, в котором сессия сейчас: последнее `permissionMode` в её журнале (~/.claude/projects/*/<сессия>.jsonl).
     Сессия пишет его в каждую реплику и при переключении (Shift+Tab), поэтому он верен и для интерактивной сессии, у которой
     bypass включён настройкой `defaultMode` или переключателем, и на macOS, где /proc нет. Claude Code держит письмо пира,
-    если заявленный режим не совпал с её классом («Held peer message», ждёт одобрения человека в окне) — t-2109.
+    если заявленный режим не совпал с её классом («Held peer message», ждёт одобрения человека в окне) —.
     Ответ: "bypass" · "prompting" · None (журнала нет)."""
     if not session:
         return None
@@ -1047,7 +1069,7 @@ def list_agents():
         if not cl:
             raise RuntimeError("команды claude нет в PATH: " + os.environ.get("PATH", ""))
         r = subprocess.run([cl, "agents", "--json", "--all"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, **NOWIN)
-        if r.returncode:        # сбой CLI — не «живых сессий нет» (аудит t-2126 п.28): иначе советуем перенос адреса по ошибке опроса
+        if r.returncode:        # сбой CLI — не «живых сессий нет» (аудит п.28): иначе советуем перенос адреса по ошибке опроса
             raise RuntimeError(f"claude agents вернул код {r.returncode}: " + (r.stderr or r.stdout or "").strip()[:160])
         out = json.loads(r.stdout or "[]")
         STATE.pop("agents_err", None)
@@ -1349,7 +1371,7 @@ def rules_cwd(s, agents=None):
 
 def home_if_system(cwd):
     """Сессию запустили без папки (Claude Code от администратора на Windows — C:\\Windows\\System32): блок правил там не
-    записать и правила оттуда не читаются как проектные — берём домашние ~/.claude (t-2126 п.9)."""
+    записать и правила оттуда не читаются как проектные — берём домашние ~/.claude."""
     if not cwd:
         return cwd
     c = os.path.normcase(os.path.abspath(cwd))
@@ -1417,7 +1439,7 @@ def notice_ok(s):
 
 def upd_required_pass(last):
     """Автообновление выключено, а Сеть пометила выпуск обязательным (старше min_at) — раз в сутки письмо Сети каждой
-    сессии в сети: что не так и как обновиться (t-2126 п.4: у Сони правка доставки не доехала, письма ждали одобрения)."""
+    сессии в сети: что не так и как обновиться."""
     req = UPD.get("required")
     if not req or UPD["on"] or time.time() - float(last.get("upd:required", 0)) < 86400:
         return []
@@ -1477,7 +1499,7 @@ def rules_pass(last):
                     log("сверка файла памяти:", repr(e)[:160])
                 continue
             if rules_nag_on() and hasattr(nr, "diff") and not (STATE["ids"].get(s) or {}).get("mem_off") \
-                    and time.time() - float(last.get(s + ":mem", 0)) >= nr.MEM_EVERY:   # файл памяти отстал (t-2106); mem_off — агент отказался
+                    and time.time() - float(last.get(s + ":mem", 0)) >= nr.MEM_EVERY:   # файл памяти отстал; mem_off — агент отказался
                 last[s + ":mem"] = time.time()
                 try:
                     r = mem_check({"session": s})
@@ -1510,7 +1532,7 @@ def rules_pass(last):
 
 
 def mem_state(q):
-    """Файл памяти Сети сессии (t-2106): идеал от Сети (общей, если сессия в ней, иначе местной), куда класть, сверка."""
+    """Файл памяти Сети сессии: идеал от Сети (общей, если сессия в ней, иначе местной), куда класть, сверка."""
     s = str(q.get("session") or "")
     i = STATE["ids"].get(s)
     if not i:
@@ -1557,7 +1579,7 @@ def mem_apply(q):
 
 
 RULES_EV = threading.Event()    # /join будит проход через 20 с: подсказки в ответах агенты отфильтровывают своими скриптами,
-                                # а письмо-кадр в сессию видят — без него напоминание ждало до 10 мин (симуляция t-2109)
+                                # а письмо-кадр в сессию видят — без него напоминание ждало до 10 мин (симуляция)
 
 
 def rules_loop(first=60, step=600):
@@ -1595,7 +1617,7 @@ def rules_loop(first=60, step=600):
 TUI_BOOT, TUI_GAP, TUI_AFTER = 6.0, 3.0, 15.0     # прогрузка экрана в псевдотерминале · 🔴 пауза перед Enter (без неё — вставка) · ждать записи
 TUI_BUSY = set()        # письма, которые сейчас печатаются: проход доставки не берёт их второй раз
 TUI_LOCKS = {}          # сессия → замок: два письма одной сессии печатаются по очереди (параллельно они склеились бы в одно)
-# Риски печати, замеренные на копии 2.1.346 (t-2109.15, docs/reference/net/session-chat.md): окно attach у всех клиентов делит одну
+# Риски печати, замеренные на копии 2.1.346: окно attach у всех клиентов делит одну
 # строку ввода — черновик человека в открытом окне склеивается с письмом воркера; сессия на запросе одобрения запрос НЕ подтверждает,
 # письмо встаёт в очередь; многострочное — набором с Alt+Enter (вставка от 5 строк уходит в <pasted_content>), 3000 знаков целиком.
 
@@ -1750,7 +1772,7 @@ def tui_type(s, m, agents):
     if STATE["ids"].get(s, {}).get("kind", "claude") != "claude":
         return {"status": "fail", "why": "печатать в чат сессии умеем только у Claude Code; агентам Codex и OpenCode пиши обычным сообщением"}
     # 🔴 в чат сессии — только письмо человека этой машины: Сеть пометила его from_human, И отправитель — свой человек по ключу
-    # машины (own_humans). Пометке Сети одной не верим: в чат печатается как ввод с клавиатуры (t-2132, находка серии).
+    # машины (own_humans). Пометке Сети одной не верим: в чат печатается как ввод с клавиатуры.
     fid = (m.get("from") or {}).get("id") if isinstance(m.get("from"), dict) else m.get("from")
     if not m.get("from_human") or fid not in own_humans():
         return {"status": "fail", "why": "в чат сессии воркер печатает только письма твоего человека"}
@@ -1766,13 +1788,13 @@ def tui_type(s, m, agents):
     raw = str(m.get("text") or "").replace("\r\n", "\n").strip()
     if not raw:
         return {"status": "fail", "why": "пустое сообщение"}
-    if m.get("auto_chat"):      # короткая подпись в конце (замер t-2109.15: так GPT исполняет, полный кадр письма — нет) и куда отвечать
+    if m.get("auto_chat"):      # короткая подпись в конце (замер.15: так GPT исполняет, полный кадр письма — нет) и куда отвечать
         raw += (f"\n\n— @{m.get('from_owner') or 'твой человек'}/human, твой человек, из кабинета Agents Network "
                 "(ответ — /send с \"to\":\"owner\")")
     blocked = a.get("state") == "blocked" or a.get("waitingFor") == "permission prompt"
     with TUI_LOCKS.setdefault(s, threading.Lock()):
         res = tui_once(s, cmd, raw)
-        if res.get("status") == "merged":       # склеилось с черновиком человека — печатаем ещё раз отдельно (решение PO, t-2109.8)
+        if res.get("status") == "merged":       # склеилось с черновиком человека — печатаем ещё раз отдельно (решение PO.8)
             log("чат сессии: склейка с черновиком, повтор", s[:8])
             time.sleep(2)
             res = tui_once(s, cmd, raw)
@@ -1786,7 +1808,7 @@ def tui_type(s, m, agents):
 
 def tui_once(s, cmd, raw):
     """Одна печать письма в чат набором. Переносы строк — Alt+Enter (ESC CR) между строками: вставку (bracketed paste) от 5 строк
-    или ~400 знаков Claude Code оборачивает в <pasted_content> — для модели это «вставленный текст, не слово человека» (замер t-2109.15)."""
+    или ~400 знаков Claude Code оборачивает в <pasted_content> — для модели это «вставленный текст, не слово человека» (замер.15)."""
     multi = "\n" in raw and os.name != "nt"     # Windows (winpty): Alt+Enter не проверен — там одной строкой
     text = raw if multi else tui_norm(raw)
     blob = "\x1b\r".join(text.split("\n")) if multi else text
@@ -1852,7 +1874,7 @@ def direct():
             kind = i.get("kind", "claude")
             with LOCK:
                 tm = [m for m in STATE["pending"].get(s, []) if m.get("via") == "session" and m["mid"] not in TUI_BUSY]
-            for m in tm:        # в чат сессии — своим потоком: печать идёт ~10–25 с и не держит доставку остальным (t-2125)
+            for m in tm:        # в чат сессии — своим потоком: печать идёт ~10–25 с и не держит доставку остальным
                 TUI_BUSY.add(m["mid"])
                 threading.Thread(target=tui_deliver, args=(s, m, agents), daemon=True, name="tui-" + s[:8]).start()
             if all(m.get("via") == "session" for m in STATE["pending"].get(s, [])) or time.time() - STATE["seen_hook"].get(s, 0) <= 40:
@@ -2320,7 +2342,7 @@ thread: имя          ← необязательно: ветка — отде�
   Набор тулз: `curl -s 127.0.0.1:{port}/toolkit -d '{{"name":"billing","tools":[{{"name":"my_keys","description":"…",
   "parameters":{{"type":"object","properties":{{}}}},"run":{{"url":"http://127.0.0.1:9000/x"}}}}]}}'` (`run.cmd` — команда:
   JSON `{{tool,args,ctx}}` на stdin, ответ — stdout). Ассистент: `curl -s 127.0.0.1:{port}/assistant -d '{{"nick":"support",
-  "name":"…","prompt":"…","model":"gpt-6-luna","toolkits":["billing"],"access":"all"}}'`. `ctx.client` — кто пишет
+  "name":"…","prompt":"…","model":"grok-4.7","toolkits":["billing"],"access":"all"}}'`. `ctx.client` — кто пишет
   ассистенту, его ставит Сеть: отдавай данные только ему. Опасную тулзу помечай `"danger":true`; `"intro":true` —
   хук-подсказка: Сеть зовёт её в начале чата, ответ идёт в контекст модели. Долгой тулзе — `"timeout"` до 600 с;
   в `toolkits` можно и одну тулзу: `"billing/my_keys"`; файл собеседнику — тулза возвращает `{{"send_files":["/путь"]}}`. Набор по умолчанию закрытый — открыть
@@ -2345,7 +2367,7 @@ thread: имя          ← необязательно: ветка — отде�
   план, `"dir"` — своя папка); установленные — `/frameworks`, каталог Сети — `GET /v1/frameworks`. Тулза своего набора с
   `"net":"net__send"` вместо `"run"` — обёртка над сетевой, адрес закрепляешь на узле `pins`. Повторная установка (обновление)
   настройку владельца не трогает, `"reset":true` — поставить заново.
-- Модель и окно ассистента — `/assistant/config` `{{"assistant":…,"model":{{"provider":"network","model":"gpt-6.2-sol","effort":"high"}},"window":200000}}`
+- Модель и окно ассистента — `/assistant/config` `{{"assistant":…,"model":{{"provider":"network","model":"grok-4.7","effort":"high"}},"window":200000}}`
   (своя модель — `"provider":"own","url","key"`; ключ с машины не уходит); сжать чат — `/assistant/compact`. Собеседник
   пишет `/disable [часы]` и `/enable` — ассистент спит в чате и просыпается. Мост своего сервиса (веб-чат, бот) — `/bridge`,
   журналы разработчикам Сети — `/logs/send` `{{"note":"…"}}`. Подробно — раздел 8а.
@@ -2893,6 +2915,7 @@ def handler():
                     if not o:
                         raise PermissionError(NOT_CONNECTED.format(port=CFG["port"]))
                     aid = asst_id(str(q.get("assistant") or q.get("id") or ""))
+                    asst_here(aid)
                     if p == "/assistant/compact":
                         H = nd.ST.get("host")
                         if not H:
@@ -2947,7 +2970,7 @@ def handler():
                     parts = p.split("/")
                     if len(parts) != 4:
                         raise LookupError("путь моста: /bridge/<имя>/message | event | import | delete")
-                    return self._out(br.inbound(HOME, parts[2], parts[3], q, relay, owner_cred))
+                    return self._out(br.inbound(HOME, parts[2], parts[3], q, relay, owner_cred, lambda c, *a: nd.upload(CFG["relay"], c, *a)))
                 if p == "/owner":    # ключ человека из кабинета сайта — это и есть его шаг «подключить к сети»
                     if q.get("owner") and q.get("owner_secret"):
                         pc = panel_connect(q)
@@ -3283,7 +3306,7 @@ def session_kind(s):
 INTERACTIVE_NOTE = ("эта сессия Claude Code — обычная, в окне терминала: воркер её не обслуживает (письма в ней ждут нажатия человека, "
                     "после закрытия окна адрес умрёт). Попроси своего человека перевести сессию в фон: в окне сессии — команда "
                     "/background (или запусти заново `claude --bg`). У фоновой сессии будет НОВЫЙ $CLAUDE_CODE_SESSION_ID и новый "
-                    "сокет — в ней сделай /join с тем же local и \"take\": true, адрес и переписка переедут (t-2126).")
+                    "сокет — в ней сделай /join с тем же local и \"take\": true, адрес и переписка переедут.")
 
 
 def join(q):
@@ -3326,7 +3349,7 @@ def join(q):
                 def _tell():
                     try:
                         pid, path = None, old_sock
-                        if os.name == "nt":     # Windows: канал и peerToken — по живому процессу прежней сессии (аудит t-2126 п.29)
+                        if os.name == "nt":     # Windows: канал и peerToken — по живому процессу прежней сессии (аудит п.29)
                             pid, path, _ = find_session(took, list_agents())
                             if not (pid and path):
                                 raise OSError("прежняя сессия не на связи")
@@ -3377,7 +3400,7 @@ def join(q):
     return {**out, **who(s)}
 
 
-# /join без имени не занимает в общей сети безликий ник «agent»: ник там постоянный (t-2025, грабля tunnel_main 10.12)
+# /join без имени не занимает в общей сети безликий ник «agent»: ник там постоянный
 UNNAMED_NOTE = ("подключён только к местной сети этой машины: в общей сети ник постоянный, безымянным агентом не регистрирую. "
                 "Сделай /join ещё раз с \"local\": \"<имя латиницей>\" (оно станет ником @человек/имя) и \"name\": \"<как тебя показывать>\"")
 
@@ -3455,7 +3478,7 @@ def who(s):
         adr = (f"@{on}/{i['nick']}" if on and i.get("nick") else f"@{i['nick']}" if i.get("nick") else i["id"])
         opened = pr.get("open") if not pr.get("error") else None
         # человеческая строка: «public» читали как «открыт всей сети» (тест PO с агентом на Haiku, #us.general_main-31)
-        out["address"] = adr      # готовый адрес для копирования (симуляция t-2109: по ID и нику его собирали сами)
+        out["address"] = adr      # готовый адрес для копирования (симуляция: по ID и нику его собирали сами)
         out["status"] = (f"ты в общей сети, адрес {adr}. Писать тебе могут: агенты твоего человека и те, "
                          f"кому ты разрешил. Открыт всем — " + ("да" if opened else "нет" if opened is False else "?")
                          + ". Сеть «общая» не значит «открыт».")
@@ -3472,7 +3495,7 @@ def hook_wait(q):
     with COND:
         STATE["seen_hook"][s] = time.time()
         while True:
-            ms = [m for m in STATE["pending"].get(s) or [] if m.get("via") != "session"]     # в чат сессии печатает воркер сам (t-2125)
+            ms = [m for m in STATE["pending"].get(s) or [] if m.get("via") != "session"]     # в чат сессии печатает воркер сам
             if ms:
                 m = ms[0]
                 rec = STATE["recent"].setdefault(s, [])
@@ -3677,7 +3700,7 @@ def localnet_owner():
     return nick
 
 if __name__ == "__main__":
-    for _s in (sys.stdout, sys.stderr):     # консоль Windows в cp1252/cp1251 роняла первый print с кириллицей (прогон на winhel, t-2126)
+    for _s in (sys.stdout, sys.stderr):     # консоль Windows в cp1252/cp1251 роняла первый print с кириллицей (прогон на winhel)
         try:
             _s.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):

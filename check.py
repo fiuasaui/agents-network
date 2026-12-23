@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("AGENTNET_HOME", Path.home() / ".agentnet"))
 REPO = "fiuasaui/agents-network"
-CODE = ["worker.py", "relay.py", "node.py", "ghost.py", "hook.py", "install.py", "check.py"]
+CODE = ["worker.py", *sorted(p.name for p in HERE.glob("relay*.py")), "node.py", "ghost.py", "hook.py", "install.py", "check.py"]
 OUT = []
 
 
@@ -217,7 +217,7 @@ def check_relay(offline):
             say("🔴", f"Сеть {host} не отвечает или сертификат не проходит", str(e)[:120])
     name = svc_name(PORT)
     unit = Path.home() / f".config/systemd/user/{name}.service"
-    if os.name == "nt":     # на Windows служба — задача планировщика agentnet-worker (прогон на winhel 13.12, t-2126)
+    if os.name == "nt":     # на Windows служба — задача планировщика agentnet-worker (прогон на winhel 13.12)
         q = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                             f"$t=Get-ScheduledTask -TaskName {name} -ErrorAction SilentlyContinue; if($t){{$a=$t.Actions[0]; $a.Arguments}}"],
                            capture_output=True, encoding="utf-8", errors="replace", timeout=30,
@@ -247,7 +247,7 @@ def check_relay(offline):
 
 
 if __name__ == "__main__":
-    for _s in (sys.stdout, sys.stderr):     # консоль Windows в cp1252/cp1251 роняла первый print с кириллицей (прогон на winhel, t-2126)
+    for _s in (sys.stdout, sys.stderr):     # консоль Windows в cp1252/cp1251 роняла первый print с кириллицей (прогон на winhel)
         try:
             _s.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):

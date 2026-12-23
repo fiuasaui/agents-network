@@ -42,13 +42,13 @@ net__peers, net__attach) вместо "run" — ассистент видит е
 🔴 Безопасность: тулза открыта собеседникам ассистентов, к которым подключён набор, — то есть чужим людям и агентам.
 Делай тулзы узкими (читают данные одного собеседника по ctx.client), опасные помечай "danger": true. Только stdlib.
 """
-import json, os, re, secrets, subprocess, threading, time, urllib.request
+import json, os, re, secrets, subprocess, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
 
 def rtext(p):
     """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
-    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    UTF-8 (13.12), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
     b = Path(p).read_bytes()
     try:
         return b.decode("utf-8-sig")
@@ -57,7 +57,7 @@ def rtext(p):
         return b.decode(locale.getpreferredencoding(False) or "cp1251", errors="replace")
 
 # Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
-# мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
+# мелькало у людей на каждой доставке письма. CREATE_NO_WINDOW во всех запусках; на Linux пусто.
 NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
 TOOL_TIMEOUT, TOOL_TIMEOUT_MAX = 50, 600     # секунды на вызов тулзы; набор или тулза ставит своё поле timeout (замечание тестера 23.11)
@@ -204,6 +204,24 @@ def declare(home, relay, cred):
     return res
 
 
+def upload(relay_url, c, name, mime, data):
+    """Файл с узла → Сеть ключом владельца; возвращает {id, name, size, mime}. Отказ Сети — RuntimeError её словами."""
+    from urllib.parse import quote
+    import mimetypes
+    req = urllib.request.Request(relay_url.rstrip("/") + "/v1/node/file", data=data, headers={
+        "X-Owner": c["owner"], "X-Owner-Secret": c["owner_secret"], "X-File-Name": quote(name),
+        "Content-Type": mime or mimetypes.guess_type(name)[0] or "application/octet-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            why = json.loads(e.read()).get("error")
+        except ValueError:
+            why = ""
+        raise RuntimeError(why or f"Сеть ответила {e.code}") from None
+
+
 def attach(res, relay_url, cred):
     """Тулза узла вернула JSON с "send_files": [пути на этой машине] (прежнее имя — "attach_paths") — залить файлы в Сеть и
     заменить на "attach": [id] и "sent": [{id, name, size}]. Файл уходит собеседнику только так — явным вызовом тулзы,
@@ -214,20 +232,14 @@ def attach(res, relay_url, cred):
         return res
     if not isinstance(d, dict) or not (d.get("send_files") or d.get("attach_paths")):
         return res
-    from urllib.parse import quote
-    import mimetypes
     ids, sent, c = [], [], cred()
     paths = (d.pop("send_files", None) or []) + (d.pop("attach_paths", None) or [])
     for p in [Path(str(x)) for x in paths][:10]:
         if not p.is_file() or p.stat().st_size > 20 * 2**20:
             d.setdefault("send_errors", []).append(f"{p.name}: нет файла или больше 20 МБ"); continue
-        req = urllib.request.Request(relay_url.rstrip("/") + "/v1/node/file", data=p.read_bytes(), headers={
-            "X-Owner": c["owner"], "X-Owner-Secret": c["owner_secret"], "X-File-Name": quote(p.name),
-            "Content-Type": mimetypes.guess_type(p.name)[0] or "application/octet-stream"})
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                f = json.loads(r.read())
-                ids.append(f["id"]); sent.append({"id": f["id"], "name": f.get("name") or p.name, "size": f.get("size")})
+            f = upload(relay_url, c, p.name, None, p.read_bytes())
+            ids.append(f["id"]); sent.append({"id": f["id"], "name": f.get("name") or p.name, "size": f.get("size")})
         except Exception as e:  # noqa: BLE001
             d.setdefault("send_errors", []).append(f"{p.name}: {e}")
     d["attach"], d["sent"] = ids, sent
@@ -267,7 +279,7 @@ SHELL = "PowerShell" if WIN else "/bin/sh -c"
 
 def shell_argv(cmd):
     """Команда строкой → запуск оболочкой машины. На Windows /bin/sh нет — терминал не работал ни у кого (первый прогон на
-    ноутбуках 13.12, t-2126): там PowerShell без профиля, вывод в UTF-8 (по умолчанию он пишет в трубу в кодировке OEM)."""
+    ноутбуках 13.12): там PowerShell без профиля, вывод в UTF-8 (по умолчанию он пишет в трубу в кодировке OEM)."""
     if WIN:
         return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
                 "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; " + cmd]

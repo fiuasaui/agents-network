@@ -6,7 +6,7 @@
 Сеть хранит только ленту чата; промпт, модель и история — у владельца.
 
 Настройка ассистента на узле — ~/.agentnet/assistants/<as-id>.json:
-  {"prompt": "…", "model": {"provider": "network", "model": "gpt-6-luna"}   — модель шлюза Сети, узел зовёт её через Сеть
+  {"prompt": "…", "model": {"provider": "network", "model": "grok-4.7"}   — модель шлюза Сети, узел зовёт её через Сеть
               или {"provider": "own", "url": "…/v1/chat/completions", "key": "…", "model": "…"} — своя, ключ с машины не уходит
    "window": 200000, "autocompact": true}
 История только дописывается: вызов тулзы и её результат остаются как были. Когда окно хода (prompt_tokens из usage)
@@ -34,7 +34,7 @@ import node_proto as NP     # язык узла: разбор хода, объе
 
 def rtext(p):
     """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
-    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    UTF-8 (13.12), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
     b = Path(p).read_bytes()
     try:
         return b.decode("utf-8-sig")
@@ -43,7 +43,7 @@ def rtext(p):
         return b.decode(locale.getpreferredencoding(False) or "cp1251", errors="replace")
 
 # Windows: дочерний консольный процесс у воркера без консоли (pythonw, задача планировщика) открывает своё окно — оно
-# мелькало у людей на каждой доставке письма (t-2126.8). CREATE_NO_WINDOW во всех запусках; на Linux пусто.
+# мелькало у людей на каждой доставке письма. CREATE_NO_WINDOW во всех запусках; на Linux пусто.
 NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
 DEF_WINDOW, MIN_WINDOW = 200_000, 40_000
@@ -93,7 +93,7 @@ TIME_HEAD = "[время письма: "                   # время пись
 TRANSFER_NOTE = ("[Сеть: история выше перенесена из прежнего сервиса. Тулзы в ней могли называться и работать иначе — опирайся только "
                  "на тулзы, которые есть у тебя сейчас, и не повторяй вызовы из этой истории вслепую.]")
 _URLC = {}
-DEF_MODEL = {"provider": "network", "model": "gpt-6-luna"}
+DEF_MODEL = {"provider": "network", "model": "grok-4.7"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")    # усилие мышления → reasoning_effort в запросе модели; нет поля — решает шлюз
 BASIC = "basic"
 _WAIT = (" Письмо уходит из этого чата; ответ придёт сюда же «сообщением от …» — собеседник его не видит. Скажи собеседнику, что "

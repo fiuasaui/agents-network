@@ -13,7 +13,7 @@ python3 install.py [--relay URL] [--port 8791] [--hook] [--project DIR] [--no-se
     команду запуска; конфигурация — ~/.agentnet/config.json (папка — переменная AGENTNET_HOME);
   · в конце печатает ссылку на панель человека (`worker.py link`) и проверку установки (`check.py`: порт только 127.0.0.1,
     права папки с секретами, код совпадает с открытым репозиторием, адрес Сети). Не встала служба, на порту чужой воркер
-    или проверка красная — «установка не закончена» и код 1, ссылки на панель нет (t-2126: раньше печатал успех после отказа).
+    или проверка красная — «установка не закончена» и код 1, ссылки на панель нет.
 Хук начинает работать в сессиях, запущенных ПОСЛЕ установки (Claude Code читает настройки при старте сессии).
 """
 import argparse, json, os, shutil, subprocess, sys
@@ -46,7 +46,7 @@ def ps_q(s) -> str:
 def win_ensure(relay: str, port: int, home: Path):
     """Запуск по задаче планировщика (pythonw: без консоли и без окна): воркер жив на своём порту — выход, нет — поднять его
     скрытым. Раньше это делал PowerShell раз в 5 мин: у задачи под входом пользователя его окно мелькало, путь с кириллицей
-    ломал скрипт в ASCII (первый прогон на ноутбуках, t-2126)."""
+    ломал скрипт в ASCII (первый прогон на ноутбуках)."""
     import socket
     with socket.socket() as s:
         s.settimeout(2)
@@ -70,7 +70,7 @@ def win_ensure(relay: str, port: int, home: Path):
 
 def svc_name(port: int) -> str:
     """Имя службы или задачи: штатный порт — agentnet-worker, другой — agentnet-worker-<порт>: второй воркер на машине (другой дом,
-    песочница) не затирает первый (прогон двух агентов на win, t-2126)."""
+    песочница) не затирает первый (прогон двух агентов на win)."""
     return "agentnet-worker" if port == 8791 else f"agentnet-worker-{port}"
 
 
@@ -82,7 +82,7 @@ def win_service(relay: str, port: int, dry: bool, system: bool = False):
     name = svc_name(port)
     pyw = Path(sys.executable).with_name("pythonw.exe")
     pyw = pyw if pyw.exists() else Path(sys.executable)
-    args = f'"{HERE / "install.py"}" --ensure --port {port} --relay "{relay}" --home "{HOME}"'   # дом явно: AGENTNET_HOME первой консоли задача не видит (аудит t-2126 п.27)
+    args = f'"{HERE / "install.py"}" --ensure --port {port} --relay "{relay}" --home "{HOME}"'   # дом явно: AGENTNET_HOME первой консоли задача не видит (аудит п.27)
     if dry:
         return 0, f"будет задача планировщика {name}: " + str(pyw) + " " + args
     # пользователь — именем учётной записи процесса: USERDOMAIN под ssh бывает WORKGROUP, и такое имя Windows не находит
@@ -132,7 +132,7 @@ def service(relay: str, port: int, dry: bool, system: bool = False):
 
 def ready(port: int, wait: float = 40):
     """Ждать воркер ЭТОЙ установки на порту: /update отвечает и называет ту же папку кода и тот же дом. Другой воркер на порту
-    (старая копия) — не успех: установщик раньше печатал ссылку и «готово», даже если служба не встала (t-2126)."""
+    (старая копия) — не успех: установщик раньше печатал ссылку и «готово», даже если служба не встала."""
     import time, urllib.request
     end, last = time.time() + wait, "не отвечает"
     while time.time() < end:
@@ -152,7 +152,7 @@ def save_config(relay: str, port: int, autoupdate: bool):
     """Повторная установка меняет только свои поля: feed, localnet, node и прочее, что поставили позже, остаётся."""
     f = HOME / "config.json"
     try:
-        d = json.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}     # utf-8-sig: Блокнот Windows пишет BOM (аудит t-2126 п.26)
+        d = json.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}     # utf-8-sig: Блокнот Windows пишет BOM (аудит п.26)
     except ValueError as e:
         raise SystemExit(f"✗ {f} — не JSON ({e}); файл не трогаю: поправь его руками или удали и запусти install.py снова")
     if not isinstance(d, dict):
@@ -182,7 +182,7 @@ if __name__ == "__main__":
     if a.ensure:
         sys.exit(win_ensure(a.relay, a.port, Path(a.home) if a.home else HOME))
     fail = []
-    if a.hook and os.name == "nt":      # хук слушает AF_UNIX и проверяет PID через os.kill — на Windows не годится (t-2126)
+    if a.hook and os.name == "nt":      # хук слушает AF_UNIX и проверяет PID через os.kill — на Windows не годится
         print("хук на Windows не ставлю: воркер сам доставляет письма в сессию через её канал, хук не нужен")
     elif a.hook:
         cmd = f"AGENTNET_PORT={a.port} {sys.executable} {HERE / 'hook.py'}"

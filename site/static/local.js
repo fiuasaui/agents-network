@@ -145,7 +145,7 @@ $('cons').onchange = async () => {
 $('term').onchange = async () => {     // терминал машины — переключателем человека
   const cb = $('term'); cb.disabled = true; $('terr').textContent = '';
   try { await api('/api/terminal', { on: cb.checked }); await load(); } catch (e) {
-    if (cb.checked && /свой набор terminal/.test(e.message) && confirm('На машине уже есть свой набор terminal. Заменить его штатным? Прежний файл сохранится рядом.')) {
+    if (cb.checked && /свой набор terminal/.test(e.message) && await askBox({ title: 'Заменить свой набор?', ok: 'Заменить', text: 'На машине уже есть свой набор terminal. Заменить его штатным? Прежний файл сохранится рядом.' })) {
       try { await api('/api/terminal', { on: true, replace: true }); await load(); } catch (e2) { cb.checked = false; $('terr').textContent = e2.message; }
     } else { cb.checked = !cb.checked; $('terr').textContent = e.message; }
   }

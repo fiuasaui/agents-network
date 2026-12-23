@@ -5,7 +5,7 @@
    "vars": {"agent": {"about": "адрес агента поддержки, @ник/агент", "required": true}},
    "kits": ["kits/support.json"],                       — наборы тулз узла; в них {dir} — папка фреймворка на этой машине
    "assistant": {"nick": "support", "name": "Поддержка", "about": "…", "access": "all", "systools": {…}, "images": true, "accept_files": true,
-                 "prompt_file": "prompt.md" | "prompt": "…", "model": "gpt-6-luna", "kits": ["support"],
+                 "prompt_file": "prompt.md" | "prompt": "…", "model": "grok-4.7", "kits": ["support"],
                  "pins": {"support__faq_search": {"args": {"q": "{q}"}}}}}
 Развёртывание: фреймворк — не только тулзы и промпт. Он может нести
   "python": {"requirements": "requirements.txt"}   — воркер заводит своё окружение {data}/venv и ставит туда зависимости;
@@ -34,7 +34,7 @@ import sys
 import tarfile
 import urllib.request
 
-NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}   # узел в pythonw: без окна (t-2126)
+NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}   # узел в pythonw: без окна
 from pathlib import Path
 
 MAX_TAR = 20 * 1024 * 1024

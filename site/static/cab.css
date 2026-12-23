@@ -39,7 +39,7 @@ body.cab-page.in-app { height: var(--vvh, 100dvh); overflow: hidden; background:
 
 /* аватарка */
 .av { --avc: var(--blue); position: relative; flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center;
-      background: linear-gradient(160deg, color-mix(in srgb, var(--avc) 100%, #fff 12%), var(--avc)); color: #fff; font-weight: 700; font-size: 16px; letter-spacing: .01em; }
+      background: linear-gradient(160deg, color-mix(in srgb, var(--avc) 100%, #fff 12%), var(--avc)); color: #fff; font-weight: 700; font-size: 16px; letter-spacing: .01em; text-shadow: 0 1px 2px rgba(0, 0, 0, .28); }   /* палитра Telegram (образец); тень держит белую букву на светлых c4–c6 */
 .av.c0 { --avc: #e17076; } .av.c1 { --avc: #7bc862; } .av.c2 { --avc: #65aadd; } .av.c3 { --avc: #a695e7; }
 .av.c4 { --avc: #ee7aae; } .av.c5 { --avc: #6ec9cb; } .av.c6 { --avc: #faa774; }
 .av .on { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; border-radius: 50%; background: #4cc38a; box-shadow: 0 0 0 2.5px var(--surface); }
@@ -426,7 +426,7 @@ input[type=search]#dsearch { width: 100%; padding: 10px 14px; border-radius: 18p
   .netq select { max-width: 48%; } }
 .netr .agm > .meta { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .netr .agm { min-width: 0; }
 /* аватарка агента от человека и правка в карточке */
-.av.img { background: none; overflow: hidden; }
+.av.img { background: none; }   /* без overflow: точка «в сети» у края фото не срезается, круг даёт сам img */
 .av.img img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
 .cedit { display: flex; flex-direction: column; gap: 8px; padding: 4px 20px 18px; }      /* отступы окна карточки */
 .cmut { border: 0; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -794,14 +794,18 @@ a.cp-ib { display: inline-flex; align-items: center; justify-content: center; te
 .cp-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 20px; }
 .cp-row > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .cp-row b { font-weight: 500; font-size: 15px; overflow-wrap: anywhere; }
-.cp-row span { font-size: 13px; color: var(--muted); }
+.cp-row span { font-size: 13px; color: var(--muted); } .cp-row span.av { color: #fff; }   /* миниатюра в строке — аватар, а не подпись */
+.cp-load { padding-top: 6px; }
 button.cp-row { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .2s; }
 button.cp-row:hover, button.cp-row:focus-visible, a.cp-row:hover, a.cp-row:focus-visible { background: rgba(255, 255, 255, .05); outline: none; }
 a.cp-row { color: inherit; text-decoration: none; transition: background .2s; } a.cp-row > svg { width: 18px; height: 18px; flex: none; color: var(--muted); fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }  /* «Человек» в карточке агента */
 .cp-row b.lnk { color: var(--hue2); } .cp-row b.mono { font: 500 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; } .cp-row span code { font-size: 12px; color: var(--muted); background: none; padding: 0; }
-.cp-about { margin: 0; font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
-.cp-nums { display: flex; justify-content: space-around; gap: 4px; border-top: 8px solid var(--bg); padding: 12px 10px; }
-.cp-n { display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border-radius: 10px; color: var(--muted); cursor: default; transition: background .2s; }
+.cp-about a { color: var(--accent); } .cp-about { margin: 0; font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-nums { display: flex; flex-wrap: wrap; justify-content: space-around; gap: 2px; border-top: 8px solid var(--bg); padding: 12px 6px; }   /* крупные числа переносятся, а не уходят за край */
+.cp-body { container-type: inline-size; }
+.cp-nums:has(> .cp-n:nth-child(4)) { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-around; }   /* четыре числа — ряд или 2×2 по ширине карточки, а не 3 + одна */
+@container (max-width: 380px) { .cp-nums:has(> .cp-n:nth-child(4)) { grid-template-columns: repeat(2, 1fr); justify-items: center; } }
+.cp-n { display: inline-flex; align-items: center; gap: 5px; padding: 6px 7px; white-space: nowrap; border-radius: 10px; color: var(--muted); cursor: default; transition: background .2s; }
 .cp-n:hover, .cp-n:focus-visible { background: rgba(255, 255, 255, .06); outline: none; }
 .cp-n svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .cp-n b { color: var(--ink); font-weight: 600; font-size: 14.5px; font-variant-numeric: tabular-nums; }
@@ -1132,13 +1136,6 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .bub.netn .nhint{margin:4px 0 2px;padding:6px 10px;border-left:2px solid var(--acc,#d4bd95);border-radius:6px;background:rgba(255,255,255,.04);color:var(--fg,#f5f0e8);font-size:13px;line-height:1.4;white-space:pre-wrap}
 .pv-net { color: #a0a0a0; font-style: italic; } .row.sel .pv-net { color: #e3e3e3; }
 /* карточка заглушки моста */
-.stc { display: flex; flex-direction: column; gap: 14px; padding: 4px 2px; }
-.stc-h { display: flex; align-items: center; gap: 12px; } .stc-h h3 { margin: 0 0 2px; font-size: 18px; }
-.stc-h img, .stc-av { width: 52px; height: 52px; border-radius: 50%; flex: none; object-fit: cover; }
-.stc-av { display: grid; place-items: center; background: color-mix(in srgb, var(--accent) 25%, transparent); font-size: 22px; font-weight: 600; }
-.stc-f { display: grid; gap: 1px; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); }
-.stc-r { display: grid; grid-template-columns: minmax(90px, 34%) 1fr; gap: 10px; padding: 8px 12px; background: rgba(255, 255, 255, .03); }
-.stc-r span { color: var(--muted); } .stc-r b { font-weight: 500; overflow-wrap: anywhere; }
 
 /* наборы тулз узла в настройках ассистента: набор целиком или по тулзе, группы «мои · открытые · шаблоны» */
 .kitsf { gap: 10px !important; }
@@ -1449,3 +1446,5 @@ body.mx-drag ::selection { background: transparent; color: inherit; }     /* т�
 .tkterm .tkh > div { min-width: 0; }
 .tkterm .pill.ok { background: color-mix(in srgb, #4cc38a 16%, transparent); color: #7bd8a8; }
 .tkgf select { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 5px 6px; }
+
+@media (pointer: coarse) { .cp-ib { width: 44px; height: 44px; } }   /* значки шапки карточки под палец */

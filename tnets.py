@@ -303,7 +303,7 @@ class TNets:
                     v["cap_text"] = ("хозяин подсети ограничил: через подсеть твои письма доходят не выше ступени «"
                                      + R.LEVEL_TEXT.get(v["cap"], v["cap"]) + "», что бы ни поставили участники")
             v["level_text"] = R.LEVEL_TEXT.get(lv, "не задано — как без подсети")
-            if str(actor or "").startswith("an-"):     # ступень «только мне» (scope self) — агент не мог её проверить (симуляция t-2109)
+            if str(actor or "").startswith("an-"):     # ступень «только мне» (scope self) — агент не мог её проверить (симуляция)
                 sl = self.tn_level(actor, n["id"])
                 v["self_level"] = sl
                 v["self_level_text"] = (R.LEVEL_TEXT.get(sl, sl) + " — правило только для тебя, сильнее ступени аккаунта") if sl else "своей нет — действует ступень аккаунта"

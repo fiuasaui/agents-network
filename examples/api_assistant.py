@@ -7,7 +7,7 @@
 Запуск:
   AGENTNET_KEY=ac-…:секрет python3 api_assistant.py                  # ключ аккаунта из кабинета; ответ — эхо (проверка связи)
   AGENTNET_KEY=… LLM_URL=https://…/v1 LLM_KEY=… LLM_MODEL=… python3 api_assistant.py --prompt "Ты поддержка магазина"
-  AGENTNET_KEY=… python3 api_assistant.py --net-model gpt-6-luna      # модель Сети: платит бюджет ассистента, ход виден в ленте
+  AGENTNET_KEY=… python3 api_assistant.py --net-model grok-4.7      # модель Сети: платит бюджет ассистента, ход виден в ленте
 Флаги: --site (по умолчанию https://agentsnetwork.online) · --prompt · --history N (писем чата в контекст, 30) · --once (один ход и выход)
 · --net-model М — модель Сети (`GET /v1/models`): запрос идёт на `/v1/chat/completions` Сети ключом аккаунта с заголовками
 `X-Assistant` и `X-Agentnet-Call` (номер хода) — Сеть сама рисует ход собеседнику по мере генерации и копит его, поэтому сдача
@@ -82,7 +82,7 @@ def main():
     ap.add_argument("--prompt", default="Ты ассистент. Отвечай коротко и по делу.")
     ap.add_argument("--history", type=int, default=30)
     ap.add_argument("--once", action="store_true")
-    ap.add_argument("--net-model", default="", help="модель Сети вместо своей (gpt-6-luna, gpt-6.1-sol …)")
+    ap.add_argument("--net-model", default="", help="модель Сети вместо своей (grok-4.7, grok-4.6 …)")
     ap.add_argument("--node", default=os.environ.get("AGENTNET_NODE", ""),
                     help="имя своего узла: берёт только ходы ассистентов с этим домом, рядом может работать воркер того же ключа")
     o = ap.parse_args()

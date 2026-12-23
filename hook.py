@@ -36,7 +36,7 @@ def post_to_session(text, frm, name):
 
 def main():
     if os.name == "nt":     # AF_UNIX и os.kill(pid, 0) на Windows не годятся (kill может завершить процесс); письма в сессию
-        return              # там доставляет сам воркер через её канал (t-2126)
+        return              # там доставляет сам воркер через её канал
     try:
         ev = json.load(sys.stdin)
     except Exception:

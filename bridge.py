@@ -7,7 +7,8 @@
   {"name": "webchat", "assistant": "as-…" | "@ник/ассистент", "source": "Веб-чат", "webhook": "http://127.0.0.1:9000/an",
    "token": "секрет для заголовка Authorization: Bearer"}
 Сервис → воркер (только с этого компьютера):
-  POST /bridge/<имя>/message {user: {id, nick, avatar?, fields?}, text, thread?}  — сообщение пользователя: будит ассистента
+  POST /bridge/<имя>/message {user: {id, nick, avatar?, fields?}, text, thread?, files?}  — сообщение пользователя: будит ассистента;
+                             files: [{name, mime?, data: base64}] — до 5 вложений: ассистент с приёмом картинок видит фото клиента
   POST /bridge/<имя>/event   {user, event: {type, text, data?, id?}, wake?, thread?} — событие сервиса: в контекст, хода не
                              запускает; wake: true — запускает; event.id — повтор того же события второй раз не пишется
   POST /bridge/<имя>/import  {user, msgs: [{role: user|assistant|admin, text, at, tools?}], thread?} — прошлый диалог в пустой чат
@@ -37,7 +38,7 @@ from pathlib import Path
 
 def rtext(p):
     """Текст файла: UTF-8 (с BOM или без); не вышло — кодировка системы. Файлы, записанные на Windows до перехода на явный
-    UTF-8 (13.12, t-2126), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
+    UTF-8 (13.12), лежат в cp1251: без запасного пути они читались бы как пустые и адреса пропадали."""
     b = Path(p).read_bytes()
     try:
         return b.decode("utf-8-sig")
@@ -167,8 +168,31 @@ def _take_retry(home: Path, q: list, pend: Path) -> list:
     return q
 
 
-def inbound(home: Path, name, kind, q, relay, owner_cred):
-    """Сервис → Сеть: message | event | import | delete."""
+FILES_MAX, FILE_MAX = 5, 20 * 2 ** 20
+
+
+def files_in(files, up) -> tuple:
+    """Вложения клиента → (id в Сети, что не дошло). Письмо из-за вложения не теряем: причину ассистент прочтёт в тексте."""
+    import base64, binascii
+    ids, bad = [], []
+    if not isinstance(files, list) or any(not isinstance(f, dict) for f in files):
+        raise ValueError("files — список [{name, mime?, data: base64}]")
+    for i, f in enumerate(files):
+        name = str(f.get("name") or f"файл {i + 1}")[:120]
+        try:
+            if i >= FILES_MAX:
+                raise ValueError(f"больше {FILES_MAX} вложений в одном сообщении")
+            data = base64.b64decode(str(f.get("data") or ""), validate=True)
+            if not data or len(data) > FILE_MAX:
+                raise ValueError("пустой файл" if not data else "файл больше 20 МБ")
+            ids.append(up(name, str(f.get("mime") or "") or None, data)["id"])
+        except (ValueError, binascii.Error, RuntimeError, OSError) as e:
+            bad.append({"name": name, "why": "data — не base64" if isinstance(e, binascii.Error) else str(e)[:200]})
+    return ids, bad
+
+
+def inbound(home: Path, name, kind, q, relay, owner_cred, up=None):
+    """Сервис → Сеть: message | event | import | delete. up(cred, name, mime, data) — заливка файла в Сеть."""
     b = load(home, name)
     if not b:
         raise LookupError(f"нет моста {name}: заведи POST /bridge {{name, assistant, webhook}}")
@@ -178,6 +202,9 @@ def inbound(home: Path, name, kind, q, relay, owner_cred):
     body = {**o, "assistant": b["assistant"], "source": b["source"], "user": q.get("user")}
     if kind == "message":
         body.update(text=q.get("text"), **({"thread": q["thread"]} if q.get("thread") else {}))
+        if q.get("files"):
+            ids, bad = files_in(q["files"], lambda *a: up(o, *a))
+            body.update(**({"files": ids} if ids else {}), **({"files_bad": bad} if bad else {}))
     elif kind == "event":
         body.update(event=q.get("event") or {"text": q.get("text")}, **({"wake": True} if q.get("wake") else {}))
     elif kind == "import":
