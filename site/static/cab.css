@@ -1242,9 +1242,11 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
 .tn-sub { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, .06); }
 .tn-sub h4 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
 .tn-ml, .tn-rl { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.tn-m { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 34px; }
-.tn-m .ent { justify-self: start; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tn-mb { display: inline-flex; gap: 6px; }
+/* имя не сжимается: не влезло — плашки и кнопки уходят на следующую строку, прижаты вправо */
+.tn-m { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; min-height: 34px; }
+.tn-ms { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.tn-m > .ent { margin-right: auto; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tn-mb { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .tn-mb { align-items: center; }
 .tn-capsel { height: 30px; font-size: 13px; padding: 0 8px; border-radius: 8px; max-width: 200px; }
 .tn-code { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -1258,8 +1260,6 @@ a[data-tab].tab-off:hover { background: none; color: inherit; }
   .tn-k { flex-basis: 100%; }
   .tn-l .acc-segw, .tn-l > .cp-seg { flex-basis: 100%; max-width: none; }
   .tn-l .cp-seg button { font-size: 12px; }
-  .tn-m { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
-  .tn-mb { grid-column: 1 / -1; justify-self: end; }
 }
 /* секция «Модель для всех собеседников»: три поля в ряд, отметка «Сохранено» у поля, галочки выбора собеседника строкой */
 .asstf .asstg.ms3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }

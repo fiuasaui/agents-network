@@ -47,6 +47,7 @@ def rtext(p):
 NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
 DEF_WINDOW, MIN_WINDOW = 200_000, 40_000
+NET_CUT = re.compile(r"\[обрезано Сетью: .{0,60} из ([\d ]+) знаков\]$")     # сколько вернула тулза, если Сеть обрезала раньше узла
 TOOL_MAX = 50_000         # потолок ответа тулзы в истории; больше — с пометкой модели
 KEEP_STEPS = 10         # сжатие: столько последних шагов ассистента (обращение к модели + его тулзы) остаётся дословно
 DIGEST_MSGS = 10        # …и столько последних сообщений (собеседник, ассистент, письма агентам и от них) — целиком в сводке
@@ -875,13 +876,14 @@ class Host:
             p["st"], p["end"] = None, True
             p["ev"].set()
 
-    def reply(self, call, a, text, blocks, usage, files=None, error=False, skip=False, model=None, ack=None):
+    def reply(self, call, a, text, blocks, usage, files=None, error=False, skip=False, model=None, ack=None, big=None):
         self.push_end(call)
         body = {**(self.cred() or {}), "call": call, **({"ack": ack} if ack else {}), "assistant": a["assistant"]["id"], "client": a["client"]["id"],
                 "thread": a.get("thread"), "text": text, "objects": to_objects(blocks, usage, a.get("show")), "files": files or [],
                 "ctx": (usage or {}).get("prompt_tokens"), "tokens": (usage or {}).get("total_tokens"), "error": error,
                 "window": cfg(self.home, a["assistant"]["id"]).get("window"),       # потолок окна к ctx — собеседнику «N из M»
-                "skip": skip, "seeded": bool(a.get("seed")) and not error, **({"model": model} if model else {})}
+                "skip": skip, "seeded": bool(a.get("seed")) and not error, **({"model": model} if model else {}),
+                **({"big": [{"tool": k, "chars": v, "shown": TOOL_MAX} for k, v in big.items()]} if big else {})}
         for i in range(8):      # готовый ответ не теряем: лимит или сбой связи — повторяем, ~5 мин (симуляция 22.11: ответ ушёл в 429)
             try:
                 r = self.relay("/v1/node/reply", body, 60)
@@ -1142,6 +1144,7 @@ class Host:
             fns = [f for f in fns if not tool_off(f["function"]["name"], t_off)]
         self.fns[aid] = fns
         blocks, files, usage, final, empty, tlog = [], [], {}, "", 0, []
+        big = {}        # тулза → знаков: ответ не влез; уходит со сдачей хода, Сеть скажет владельцу
         if resumed is not None:      # шаги, сделанные до перезапуска, — в ленту и письмо этого хода
             blocks.extend(self.past_blocks(c, aid, chat, resumed, route))
         self.blk[call] = blocks      # сорвётся ход — сделанные шаги уйдут в ленту вместе с причиной
@@ -1204,9 +1207,12 @@ class Host:
                     except ValueError:
                         rj = None
                     item["param"] = render(rt["user_text"], {**(args if isinstance(args, dict) else {}), **(rj if isinstance(rj, dict) else {})})
-                if len(res) > TOOL_MAX + 300:     # (+300 — пометка Сети, если она уже обрезала) большой ответ — проблема тулзы: модели пометка, владельцу — запись в журнал узла
+                if len(res) > TOOL_MAX + 300:     # (+300 — пометка Сети, если она уже обрезала) большой ответ — проблема тулзы: модели пометка, владельцу — письмо Сети
                     self.log("host: тулза вернула слишком много", fn, len(res))
+                    big[fn] = max(big.get(fn, 0), len(res))
                     res = res[:TOOL_MAX] + f"\n[обрезано узлом: ответ тулзы — показано {TOOL_MAX:,} из {len(res):,} знаков]".replace(",", " ")
+                elif len(res) > TOOL_MAX and (mc := NET_CUT.search(res)):
+                    big[fn] = max(big.get(fn, 0), int(mc.group(1).replace(" ", "")))
                 add(c, aid, chat, "tool", res, tool_call_id=tc["id"], turn=turn)
             self.push(call, a, busy=True, blocks=blocks, text="")
             more = self.relay("/v1/node/pending", {**(self.cred() or {}), "call": call, "assistant": aid, "client": client, "thread": a.get("thread"),
@@ -1220,7 +1226,7 @@ class Host:
             if more.get("stop"):            # владелец взял чат на себя — ход больше не нужен; модель это знает
                 add(c, aid, chat, "user", time.strftime("[%d.%m %H:%M UTC] ", time.gmtime()) + "[событие Сети — собеседник его не видит] "
                     "Владелец взял чат на себя посреди твоего хода — ход прерван, собеседнику ты в нём ничего не ответил.", turn=turn)
-                self.reply(call, a, "", blocks, usage, skip=True, ack=ack)
+                self.reply(call, a, "", blocks, usage, skip=True, ack=ack, big=big)
                 return
         else:
             final = "Не уложился в число шагов. Напиши «продолжай» — доделаю."
@@ -1230,9 +1236,9 @@ class Host:
             self.log("host: ассистент не ответил собеседнику", aid, chat, f"пусто {empty + 1} раз")
             add(c, aid, chat, "user", time.strftime("[%d.%m %H:%M UTC] ", time.gmtime()) + "[событие Сети — собеседник его не видит] "
                 f"Ты {empty + 1} раза подряд кончил ход пустым ответом; собеседнику Сеть написала от себя: «{EMPTY_TEXT}»", turn=turn)
-            self.reply(call, a, EMPTY_TEXT, blocks, usage, error=True, ack=ack)
+            self.reply(call, a, EMPTY_TEXT, blocks, usage, error=True, ack=ack, big=big)
             return
-        self.reply(call, a, final, blocks, usage, files,
+        self.reply(call, a, final, blocks, usage, files, big=big,
                    ack=ack, model=("своя: " if m.get("provider") == "own" else "") + str(m.get("model") or ""))
         # итог хода одной строкой (симуляция 01.12): без текстов — кто, сколько заняло, какие тулзы, токены
         self.log("host: ход", aid, client, f"{time.time() - turn / 1000:.1f} с", "тулзы", ",".join(tlog) or "-",

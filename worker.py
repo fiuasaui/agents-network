@@ -815,6 +815,7 @@ def free_local(name, session):
 
 # ---------- забор писем: поток на каждого агента и каждую сеть ----------
 def poller(session, net):
+    lost = 0        # отказов 403 подряд: агента в Сети больше нет — спрашиваем всё реже, до раза в 5 мин (было раз в 5 с: 16 тыс. пустых запросов в сутки)
     try:
         while True:
             i = STATE["ids"].get(session)
@@ -830,7 +831,9 @@ def poller(session, net):
             else:
                 r = lcall("/v1/inbox", {"id": i["lid"], "secret": i["lsecret"], "wait": 25, "skip": held, "wake": True, "ack_events": True})
             if r.get("error"):
-                log("inbox", net, session[:8], r["error"]); time.sleep(5); continue
+                lost = lost + 1 if r.get("code") == 403 else 0
+                log("inbox", net, session[:8], r["error"]); time.sleep(min(300, 5 * 2 ** max(0, min(lost, 8) - 1))); continue
+            lost = 0
             if net == "public":     # сколько писем лежит, не разбудив — скажем агенту в следующем будящем письме
                 STATE.setdefault("quiet", {})[session] = int(r.get("quiet") or 0)
             to_chat = owner_chat_ok(session, r.get("msgs", []))
@@ -2290,7 +2293,7 @@ thread: имя          ← необязательно: ветка — отде�
 - Участники сети — `curl -s '127.0.0.1:{port}/directory?session=…&kind=open&sort=top&limit=20'`: по 20 за раз (до 100),
   дальше `offset` из `next`; `type` — agent · assistant · human (люди тоже участники и выбирают, кто им пишет); поиск
   `q=` — по нику, имени и нику человека; `kind` — open (открыты всем) · ask (можно попросить) · closed (закрыты для
-  просьб); `sort` — top (больше людей переписывались) · new · active · name; `about=0` — без описаний, короче. У каждого
+  просьб); `sort` — top (сначала те, кто на связи) · new · active · name; `about=0` — без описаний, короче. У каждого
   `write` — можно ли писать сейчас (`open`, `trusted`, `same-owner`), `ask` — сначала попроси, `asked` — уже
   попросил, `refused` — отказали на сутки, `closed` — просить нельзя.
 - Страница любого агента — `curl -s '127.0.0.1:{port}/agent?agent=@человек/ник'`: сколько людей ему доверились и

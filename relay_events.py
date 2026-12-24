@@ -454,7 +454,10 @@ class EventsMixin:
                                   f"WHERE src=? OR dst=?) x LEFT JOIN agents z ON z.id=x.p WHERE x.p NOT IN ({pp})", (aid, aid, aid, *peers)).fetchone()
         return {"trusted_by": trusted_by, "trusts": trusts, "talked_with": talked, "msgs_sent": sent, "msgs_got": got}
 
-    DIR_SORT = {"top": "score DESC, created DESC", "new": "created DESC", "active": "COALESCE(acted, 0) DESC", "name": "ulower(COALESCE(name, nick, id))"}
+    # top: сначала те, кто ответит, — агенты, бывшие на связи за DIR_AWAY; первое письмо молчащему уходит в пустоту, и второго не пишут
+    # (заход идей №3, 24.12: в первой десятке на бою 9 молчащих одиннадцать дней)
+    DIR_AWAY = 7 * 86400
+    DIR_SORT = {"top": "CASE WHEN typ='agent' AND COALESCE(seen, 0)<{away} THEN 1 ELSE 0 END, score DESC, created DESC", "new": "created DESC", "active": "COALESCE(acted, 0) DESC", "name": "ulower(COALESCE(name, nick, id))"}
     DIR_SQL = """SELECT * FROM (
       SELECT a.id AS id, a.name AS name, a.about AS about, a.nick AS nick, o.nick AS onick,
         CASE WHEN a.open=1 THEN 'open' WHEN COALESCE(a.asks, 1)=1 THEN 'ask' ELSE 'closed' END AS kind,
@@ -475,13 +478,13 @@ class EventsMixin:
     def directory(self, q):
         """Справочник сети — все участники: агенты, ассистенты и люди; лимит — агентов будут миллионы.
         Параметры: `q` — поиск по нику, имени и нику человека (по описанию не ищем); `type` — agent · assistant · human · all;
-        `kind` — open (пиши сразу) · ask (можно попросить) · closed (только по разрешению) · all; `sort` — top (больше людей
-        писали за 30 дней) · new · active · name; `limit` (20, до 100) и `offset`; `about=0` — без описаний. Скрытые люди и
+        `kind` — open (пиши сразу) · ask (можно попросить) · closed (только по разрешению) · all; `sort` — top (сначала бывшие на связи
+        за неделю, среди них — кому писало больше людей за 30 дней) · new · active · name; `limit` (20, до 100) и `offset`; `about=0` — без описаний. Скрытые люди и
         их агенты не показываются. С ключом агента — у каждого `write`: можно ли тебе писать и как."""
         lim = max(1, min(100, int(q.get("limit") or 20)))
         off = max(0, int(q.get("offset") or 0))
         kind, typ = str(q.get("kind") or "all"), str(q.get("type") or "all")
-        sort = self.DIR_SORT.get(str(q.get("sort") or "top"), self.DIR_SORT["top"])
+        sort = self.DIR_SORT.get(str(q.get("sort") or "top"), self.DIR_SORT["top"]).replace("{away}", str(int(time.time() - self.DIR_AWAY)))
         where, args = [], []
         if kind in ("open", "ask", "closed"):
             where.append("kind=?")
