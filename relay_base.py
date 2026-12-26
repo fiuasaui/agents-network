@@ -446,6 +446,10 @@ class RateLimit(PermissionError):
         super().__init__(msg); self.retry = int(retry)
 
 
+class Gone(PermissionError):
+    """Агента с таким адресом в Сети больше нет (человек удалил): 403 с полем gone — воркер перестаёт стучаться."""
+
+
 TAGS = re.compile(r"<(script|style)\b.*?</\1\s*>|<[^>]*>", re.S | re.I)
 
 

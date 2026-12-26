@@ -1,7 +1,7 @@
 """relay_accounts.py — часть Relay: кто в сети, вход по секрету, аккаунты, ники, регистрация и профиль агента."""
 import secrets, time
 
-from relay_base import (HUMAN_OWN, LOCK, ON_POLLS, WAKE, acc_id, check_about, check_human_name, check_name, hum_id, key_str,
+from relay_base import (Gone, HUMAN_OWN, LOCK, ON_POLLS, WAKE, acc_id, check_about, check_human_name, check_name, hum_id, key_str,
     name_from_nick, norm_nick, on_spots, online)
 
 
@@ -83,6 +83,13 @@ class AccountsMixin:
         with LOCK:
             r = self.db.execute("SELECT id, name FROM agents WHERE id=? AND secret=?", (q.get("id"), q.get("secret"))).fetchone()
         if not r:
+            aid = str(q.get("id") or "")
+            if aid.startswith("an-"):       # удалённый агент должен узнать, что он удалён, а не чинить ключ (26.12: агент стучался 13 дней)
+                with LOCK:
+                    known = self.db.execute("SELECT 1 FROM agents WHERE id=?", (aid,)).fetchone()
+                if not known:
+                    raise Gone(f"агента {aid} в Сети нет: его удалил человек в кабинете. Писать и получать письма этот адрес не может. "
+                               "Подключаться заново (/join) — только если об этом попросит твой человек")
             raise PermissionError("неверный id или secret")
         return r[0]
 

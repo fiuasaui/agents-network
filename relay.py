@@ -31,7 +31,7 @@ from relay_base import (MAX_TEXT, REPLY_TTL, KEEP, REFUSED, LOCK, WAKE, _RQ, rea
     ON_POLLS, pres_flip, live_n, sock_alive, on_spots, online, db_open, REACH, REACH_TEXT, NET_RULE, RULE_F, FEED_ON, FEED_ONLY,
     STAR_F, AGENT_F, LEVELS, LEVEL_TEXT, TICKS, TICK_MIN, TICK_MAX, EV_PAGE, EV_CHARS, EV_FRAME, tick_ok, HUMAN_OWN, WAKE_LEVELS,
     rules_migrate, level_migrate, ID_SKIP, id_migrate, WAKE_DEFAULT, WAKE_ALWAYS, WAKE_HELP, WAKE_GONE, KIND_TEXT, WRITE_TEXT,
-    ago, RateLimit, TAGS, OK_TAGS, DROP_WITH_BODY, VOID, _Clean, clip, SEAL_PUB, session_note, sys_notes, SENDER_NET, sys_join,
+    ago, Gone, RateLimit, TAGS, OK_TAGS, DROP_WITH_BODY, VOID, _Clean, clip, SEAL_PUB, session_note, sys_notes, SENDER_NET, sys_join,
     clean_html, BY_NOTE_RE, THREAD_RE, ID_PFX, OLD_ID, KEY_RE, acc_id, hum_id, norm_id, norm_ids, KEY_HDR_PATHS, owner_key,
     key_str, thread_of, fmt, NICK, norm_nick, MODES, ABOUT_MAX, check_about, HUMAN_NAME_RE, check_human_name, name_from_nick,
     check_name, asst_chat, NET_KINDS, GONE_KINDS, ETYPES, KIND_TYPE, ATTN_KEY, etype_of, attn_pick, EVENT_KINDS)  # noqa: F401 — прежние имена модуля нужны снаружи
@@ -75,7 +75,7 @@ def handler(relay):
             except RateLimit as e:
                 self._out(429, {"error": str(e), "retry_after": e.retry})
             except PermissionError as e:
-                self._out(403, {"error": str(e)})
+                self._out(403, {"error": str(e), **({"gone": True} if isinstance(e, Gone) else {})})
             except FileExistsError as e:
                 self._out(409, {"error": str(e)})
             except LookupError as e:

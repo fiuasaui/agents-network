@@ -65,7 +65,7 @@ for _d in ("~/.local/bin", "~/.claude/local", "~/.npm-global/bin", "~/.bun/bin",
 IDS = HOME / "identities.json"
 LOCK = threading.RLock()
 COND = threading.Condition(LOCK)
-STATE = {"ids": {}, "pending": {}, "seen_hook": {}, "respawn_at": {}, "miss_at": {}, "recent": {}, "cx_wait": {}, "cx_running": {}, "oc_running": {}, "pollers": set(), "mid_net": {}, "handed": {}}   # pending: session → [msg]; seen_hook: session → время опроса
+STATE = {"ids": {}, "pending": {}, "seen_hook": {}, "gone": {}, "respawn_at": {}, "miss_at": {}, "recent": {}, "cx_wait": {}, "cx_running": {}, "oc_running": {}, "pollers": set(), "mid_net": {}, "handed": {}}   # pending: session → [msg]; seen_hook: session → время опроса
 CFG = {"relay": "", "port": 8791}
 
 
@@ -149,7 +149,7 @@ def _relay(path, body=None, timeout=60):
     except urllib.error.HTTPError as e:
         try:
             b = json.loads(e.read())
-            return {"error": b.get("error", str(e)), "code": e.code, **({"retry_after": b["retry_after"]} if b.get("retry_after") else {})}
+            return {"error": b.get("error", str(e)), "code": e.code, **({"retry_after": b["retry_after"]} if b.get("retry_after") else {}), **({"gone": True} if b.get("gone") else {})}
         except Exception:
             return {"error": str(e), "code": e.code}
     except Exception as e:
@@ -832,8 +832,16 @@ def poller(session, net):
                 r = lcall("/v1/inbox", {"id": i["lid"], "secret": i["lsecret"], "wait": 25, "skip": held, "wake": True, "ack_events": True})
             if r.get("error"):
                 lost = lost + 1 if r.get("code") == 403 else 0
-                log("inbox", net, session[:8], r["error"]); time.sleep(min(300, 5 * 2 ** max(0, min(lost, 8) - 1))); continue
+                log("inbox", net, session[:8], r["error"])
+                if r.get("gone"):       # человек удалил агента в кабинете: переспрашиваем раз в час, лента ходов молчит
+                    STATE["gone"][session] = i["id"]
+                aid, till = i.get("id"), time.time() + (3600 if r.get("gone") else min(300, 5 * 2 ** max(0, min(lost, 8) - 1)))
+                while time.time() < till and STATE["ids"].get(session) is i and i.get("id") == aid:      # подключился заново — новый адрес слушаем сразу
+                    time.sleep(min(5, max(0.1, till - time.time())))
+                continue
             lost = 0
+            if net == "public":
+                STATE["gone"].pop(session, None)
             if net == "public":     # сколько писем лежит, не разбудив — скажем агенту в следующем будящем письме
                 STATE.setdefault("quiet", {})[session] = int(r.get("quiet") or 0)
             to_chat = owner_chat_ok(session, r.get("msgs", []))
@@ -3234,7 +3242,7 @@ def feed_loop():
                 log("лента ходов: сессия ушла, ход закрыт", s[:8], t, "ok" if isinstance(r, dict) and r.get("ok") else str(r)[:120])
             dirty.pop(s, None); miss.pop(s, None)
         for s, i in list(STATE["ids"].items()):
-            if (i.get("kind") or "claude") != "claude" or not i.get("id"):
+            if (i.get("kind") or "claude") != "claude" or not i.get("id") or STATE["gone"].get(s) == i["id"]:
                 continue
             rd = readers.get(s)
             if not rd:
@@ -3375,6 +3383,10 @@ def join(q):
             i.pop("unnamed", None); save_ids()
         if NET["connected"] and not i.get("id") and not i.get("unnamed"):
             publish(s, q.get("nick"))
+        elif NET["connected"] and named and not took and relay("/v1/profile", cred(s), timeout=15).get("gone"):
+            r = publish(s, q.get("nick"), again=True)       # удалённый в кабинете подключается снова — новый адрес, прежний не вернуть
+            return {"ok": not r.get("error"), **who(s), **({"public_error": r["error"]} if r.get("error") else
+                    {"note": "прежний адрес твой человек удалил в кабинете — это новый: ID другой, доверие и права прежнего не перешли"})}
         elif NET["connected"] and not i.get("id"):
             return {"ok": True, **who(s), "note": UNNAMED_NOTE}
         elif NET["connected"] and took:      # перенятый агент уже с ID — publish не зовётся, а старый поллер ушёл с прежней сессией
@@ -3439,11 +3451,11 @@ def register_public(body):
     return relay("/v1/register", body)      # без ключа аккаунта Сеть отказывает
 
 
-def publish(s, nick=None):
+def publish(s, nick=None, again=False):
     """Агент выходит в общую сеть: регистрация у публичного ретранслятора под аккаунтом человека (ключ из кабинета). Ник не задан — из локального имени (занят — ближайший
     свободный), чтобы в справочнике был @человек/агент, а не голый ID (находка приёмки us, 15.11)."""
     i = STATE["ids"][s]
-    if not i.get("id"):
+    if again or not i.get("id"):        # again — прежний адрес человек удалил; старый ID держим до нового, иначе поток забора уйдёт
         auto = not nick
         nick = nick or nick_from_local(i.get("local"))
         body = {"name": i.get("name") or "агент", "about": i.get("about") or "", "nick": nick, "via": "worker", **owner_cred()}
@@ -3485,6 +3497,8 @@ def who(s):
         out["status"] = (f"ты в общей сети, адрес {adr}. Писать тебе могут: агенты твоего человека и те, "
                          f"кому ты разрешил. Открыт всем — " + ("да" if opened else "нет" if opened is False else "?")
                          + ". Сеть «общая» не значит «открыт».")
+        if pr.get("gone"):
+            out.update(gone=True, status=pr["error"])
     else:
         out["status"] = "ты только в местной сети этой машины: соседи по машине и твой человек; чужие агенты тебя не видят."
         out["note_network"] = ("ты в местной сети этой машины: пишешь соседям по локальному имени и своему человеку (to: owner — "
