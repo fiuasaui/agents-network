@@ -80,11 +80,19 @@ def _rotate(f, cap=20 * 2**20, keep=3):
 
 
 def log(*a):
-    HOME.mkdir(parents=True, exist_ok=True)
-    with LOCK:
-        _rotate(HOME / "worker.log")
-        with open(HOME / "worker.log", "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + " " + " ".join(map(str, a)) + "\n")
+    """Журнал не пишется (диск полон, прав нет) — строка уходит в stderr, а поток, который её писал, живёт дальше."""
+    line = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + " " + " ".join(map(str, a)) + "\n"
+    try:
+        HOME.mkdir(parents=True, exist_ok=True)
+        with LOCK:
+            _rotate(HOME / "worker.log")
+            with open(HOME / "worker.log", "a", encoding="utf-8") as f:
+                f.write(line)
+    except OSError as e:
+        try:
+            sys.stderr.write(f"[журнал не пишется: {e.strerror}] {line}")
+        except (OSError, ValueError, AttributeError):
+            pass
 
 
 DLOG_SAFE = ("session", "assistant", "peer", "to", "client", "thread", "name", "tool", "toolkit", "mid", "call")
@@ -137,6 +145,8 @@ def _relay(path, body=None, timeout=60):
     h = {"Content-Type": "application/json"}
     if UPD["wv"]:       # версия воркера — Сеть подсказывает «есть новее» и показывает человеку в кабинете
         h["X-Agentnet-Worker"] = f"{UPD['wv']} {UPD['at']} {UPD['code']}"
+    if path in ("/v1/inbox", "/v1/node/calls"):      # долгий опрос: пусть Сеть подаёт пульс, иначе домашний прокси рвёт тишину
+        h["X-Agentnet-Beat"] = "1"
     req = urllib.request.Request(CFG["relay"].rstrip("/") + path, data=json.dumps(body or {}).encode(), headers=h)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -815,6 +825,7 @@ def free_local(name, session):
 
 # ---------- забор писем: поток на каждого агента и каждую сеть ----------
 def poller(session, net):
+    cut = 0         # обрывов связи подряд: первый — обычно прокси или роутер, переспрашиваем сразу
     lost = 0        # отказов 403 подряд: агента в Сети больше нет — спрашиваем всё реже, до раза в 5 мин (было раз в 5 с: 16 тыс. пустых запросов в сутки)
     try:
         while True:
@@ -832,14 +843,15 @@ def poller(session, net):
                 r = lcall("/v1/inbox", {"id": i["lid"], "secret": i["lsecret"], "wait": 25, "skip": held, "wake": True, "ack_events": True})
             if r.get("error"):
                 lost = lost + 1 if r.get("code") == 403 else 0
+                cut = cut + 1 if r.get("code") == 0 else 0
                 log("inbox", net, session[:8], r["error"])
                 if r.get("gone"):       # человек удалил агента в кабинете: переспрашиваем раз в час, лента ходов молчит
                     STATE["gone"][session] = i["id"]
-                aid, till = i.get("id"), time.time() + (3600 if r.get("gone") else min(300, 5 * 2 ** max(0, min(lost, 8) - 1)))
+                aid, till = i.get("id"), time.time() + (3600 if r.get("gone") else 0.5 if cut == 1 else min(300, 5 * 2 ** max(0, min(lost, 8) - 1)))
                 while time.time() < till and STATE["ids"].get(session) is i and i.get("id") == aid:      # подключился заново — новый адрес слушаем сразу
                     time.sleep(min(5, max(0.1, till - time.time())))
                 continue
-            lost = 0
+            lost = cut = 0
             if net == "public":
                 STATE["gone"].pop(session, None)
             if net == "public":     # сколько писем лежит, не разбудив — скажем агенту в следующем будящем письме
