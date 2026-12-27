@@ -1451,7 +1451,7 @@ body.mx-drag ::selection { background: transparent; color: inherit; }     /* т�
 
 /* агент в облаке */
 .cloudrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; } .cloudrow .khm { min-width: 0; }
-#cloud-f { display: flex; gap: 10px; flex-wrap: wrap; } #cloud-n { width: 180px; flex: 0 1 180px; }
+#cloud-f { display: flex; gap: 10px; flex-wrap: wrap; } #cloud-n { width: 180px; flex: 0 1 180px; min-height: 42px; padding: 8px 14px; } #cloud-err:empty { display: none; } #cloud-err::first-letter { text-transform: uppercase; } #cloud-err .btn { display: block; margin-top: 10px; }
 .cloudbar { height: 4px; border-radius: 2px; margin-top: 12px; overflow: hidden; background: color-mix(in srgb, var(--muted) 22%, transparent); }
 .cloudbar i { display: block; height: 100%; border-radius: 2px; background: var(--acc, #d2bc94); transition: width .6s ease; }
 @media (prefers-reduced-motion: reduce) { .cloudbar i { transition: none; } }

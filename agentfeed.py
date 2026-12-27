@@ -7,7 +7,8 @@
 модели: один id — один запрос); исход вызова — tool_result;
 конец — system/turn_duration (end_turn бывает и посреди хода: хук Stop продолжает ход). turn_duration Claude Code пишет не
 на каждый ход, поэтому ход
-кончается и по end_turn без идущих вызовов: следующим письмом или тишиной IDLE секунд. В Сеть уходят только подписи вызовов и 150 знаков мышления: аргументы, вывод тулз и текст
+кончается и по end_turn / stop_sequence без идущих вызовов: следующим письмом или тишиной IDLE секунд (stop_sequence —
+финальный текст модели, остановленный стоп-последовательностью, без turn_duration: иначе ход висит и склеивает письма/1). В Сеть уходят только подписи вызовов и 150 знаков мышления: аргументы, вывод тулз и текст
 входящих сообщений остаются на машине. Подпись команды терминала — её description, без него — первая строка команды.
 Формат транскрипта Claude Code не документирован: подсказки хуков, сжатие, ошибки API и команды — событиями в ходе (EVENT_KINDS);
 вид записи без правила (не в KNOWN) считается в Reader.unknown и уходит в Сеть счётом; проверка — tools/quality/agent_feed.py.
@@ -22,7 +23,8 @@ from pathlib import Path
 SHOW = 150                  # мышление и фраза перед тулзой — 150 знаков и « «…»», как у ассистента
 MAX_BLOCKS, MAX_ITEMS = 200, 50
 LONG = "продолжение хода — шагов больше 200"     # долгий ход упёрся в потолок блоков — дальше новым ходом, иначе лента встаёт
-IDLE = 3                    # после end_turn без идущих вызовов столько секунд тишины — ход кончился: turn_duration бывает не всегда, а итог
+ENDED = ("end_turn", "stop_sequence")   # stop_reason, после которого модель встала и вызовов не просит (tool_use — не конец)
+IDLE = 3                    # после ENDED без идущих вызовов столько секунд тишины — ход кончился: turn_duration бывает не всегда, а итог
                             # в чате сессии виден сразу; блоки одного ответа пишутся в те же мс
 BIG_LINE = 200_000          # снимки промпта и картинки — не события, читаем мимо
 QUIET = {"ToolSearch", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoWrite", "ListAgents", "ExitPlanMode",
@@ -405,12 +407,12 @@ class Reader:
         self.closed = set()      # ходы, закрытые началом следующего: отдать в этом чтении
         self.calls = {}          # id вызова → (ход, пункт)
         self.gen = None          # с какого момента модель генерирует следующий блок: запрос к модели или прошлый блок ответа
-        self.ended = False       # последняя запись модели — end_turn: модель встала, ход кончится письмом или тишиной
+        self.ended = False       # последняя запись модели — stop_reason из ENDED: модель встала, ход кончится письмом или тишиной
         self.unknown = {}        # вид записи без правила показа → сколько раз; воркер шлёт и обнуляет
         self.cc = ""             # версия Claude Code из записей — к журналу неизвестных видов
 
     def _idle(self):
-        """Ход встал на end_turn, вызовов не идёт, тишина IDLE с — закрыть (turn_duration мог не прийти)."""
+        """Ход встал на ENDED, вызовов не идёт, тишина IDLE с — закрыть (turn_duration мог не прийти)."""
         c = self.cur
         if c and not c["done"] and self.ended and time.time() - c["upd"] > IDLE and not any(v[0] == c["turn"] for v in self.calls.values()):
             return self._close()
@@ -571,7 +573,7 @@ class Reader:
             lt = letter_in(d)
             it = {"emoji": trig_emoji(why), "title": why, "ts": at, **({"letter": lt} if lt else {}), **chat_of(d, why)}
             if self.cur and not self.cur["done"] and self.ended and not any(v[0] == self.cur["turn"] for v in self.calls.values()):
-                self._close()                          # модель уже встала (end_turn), а turn_duration не было — новое письмо начинает новый ход
+                self._close()                          # модель уже встала (ENDED), а turn_duration не было — новое письмо начинает новый ход
             if self.cur and not self.cur["done"] and len(self.cur["blocks"]) >= MAX_BLOCKS - 2:
                 self._turn(d, LONG)
             if self.cur and not self.cur["done"]:      # пришло посреди хода — элементом в этот ход
@@ -598,7 +600,7 @@ class Reader:
         if mid != cur.get("mid") or cur.get("req", -1) < 0:     # новый запрос к модели: у каждой записи assistant id ответа модели
             cur["mid"], cur["req"] = mid, cur.get("req", -1) + 1
         rq = cur["req"]
-        self.ended = msg.get("stop_reason") == "end_turn"
+        self.ended = msg.get("stop_reason") in ENDED
         g0, self.gen = self.gen, at       # блок ответа пишется в журнал по КОНЦУ своей генерации
 
         def put(x):           # текст, за которым пошло что-то ещё, — фраза: 150 знаков, как у ассистента
